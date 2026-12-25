@@ -12,6 +12,7 @@ from .core import (KILL_SWITCH_ENV, Budget, BudgetExceeded, CostBudget, FailureL
 from .evals import EvalCase, EvalReport, run_evals
 from .guards import (OutputRejected, OutputValidator, redact, scan_injection,
                      wrap_tool_output)
+from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
 from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
 from .sandbox import run_in_sandbox
 
@@ -28,6 +29,7 @@ __all__ = [
     "OutputValidator", "OutputRejected", "redact", "scan_injection", "wrap_tool_output",
     "AnthropicClient", "FakeModel", "ModelRefused", "OllamaClient",
     "RunResult",
+    "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals",
     "__version__",
 ]
