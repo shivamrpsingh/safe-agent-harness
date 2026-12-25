@@ -7,6 +7,10 @@ full tracing, and an eval harness.
 
 > Agent = Model + Harness. The model proposes. The harness decides what runs.
 
+It covers two things. **Safety:** the agent cannot take an action it was not allowed to
+take. **Reliability:** on long tasks you can see why a result is acceptable, what is
+unresolved when a run fails, and where to pick up when it resumes.
+
 - **Library:** `pip install safe-agent-harness`, works with Claude, Ollama (`safe-agent-harness[ollama]`), or any model
 - **Skill:** drop-in `SKILL.md` that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way
 - **Setup:** `uvx safe-agent-harness init` wires it into Claude Code, Cursor, or AGENTS.md in one step
@@ -23,7 +27,9 @@ credentials, a refund with no approval, generated code on the host, a loop with 
 a web page that says "ignore previous instructions". This library puts those controls in
 code, where a prompt can't talk its way around them.
 
-## The 10 pointers
+## The 10 safety pointers
+
+These keep the agent from doing damage. Each one is enforced by library code.
 
 | # | Pointer | What the library gives you |
 |---|---|---|
@@ -37,6 +43,26 @@ code, where a prompt can't talk its way around them.
 | 8 | Output validation | `OutputValidator`: schema, PII redaction, secret blocking |
 | 9 | Observability | `Tracer` JSON events, `FailureLog` feedback loop |
 | 10 | Evals | `EvalCase`, `run_evals(threshold=...)` as a CI gate |
+
+## The 7 reliability pointers
+
+These keep long work correct. An agent can pass its tests and still miss the task, answer
+from stale information, or repeat an action that already succeeded after a timeout. The
+skill teaches the practice for each. Where v0.2.0 has no API yet, the practice lives in
+your own code, and the table says so.
+
+| # | Pointer | The question it answers | In the library today |
+|---|---|---|---|
+| R1 | Task contract | What must be true when the agent is done? | Your own file or Pydantic model; constraints go into tools and approvers |
+| R2 | Observable tool results | Did the fix fail, or did the test database never start? | Tools return a structured result; `TransientError` for retryable failures |
+| R3 | Context, memory, state, history | Where does each kind of information live? | `checkpoint=` file for task state, `Tracer` for history; no long-term memory yet |
+| R4 | Evidence loops and honest stops | Why did the run stop: success, budget, stall, or blocked? | `BudgetExceeded`, `RunResult.status`; stall detection is yours to add |
+| R5 | Recovery as reconciliation | After a crash, what actually happened? | `checkpoint=`, `resume()`, idempotency keys on irreversible tools |
+| R6 | Verification and approval | Who checked the result, and against what? | `OutputValidator`, `EvalCase`, approvers; an independent verifier is a second `Harness` |
+| R7 | Handoffs and targeted returns | How do several agents share work without redoing it? | One `Harness` per worker; no orchestration yet |
+
+Full write-ups, with a checklist and a common mistake for each, are in
+[pointers.md](skills/safe-agent-harness/references/pointers.md).
 
 ---
 
@@ -56,6 +82,7 @@ from safe_agent_harness import (Harness, ToolRegistry, tool, Risk, Budget,
 class RefundArgs(BaseModel):
     order_id: str = Field(pattern=r"^[A-Z]\d{1,6}$")
     amount: float = Field(gt=0, le=1000)
+    idempotency_key: str = Field(min_length=8)       # required on irreversible tools
 
 @tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE)
 def refund(a: RefundArgs):
@@ -74,7 +101,17 @@ print(agent.run(user_id="u1", session_id="s1", task="Order A1 arrived broken, re
 ```
 
 Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
-the agent says what happened and returns a trace ID instead of inventing a result.
+the agent says what happened and returns a trace ID instead of inventing a result. A
+refund sent twice with the same `idempotency_key` runs once.
+
+For a long task, save progress and get a structured result:
+
+```python
+result = agent.run("u1", "s1", task, checkpoint="run.json", structured=True)
+print(result.status, result.steps, result.cost, result.trace_id)   # "ok" or "degraded"
+
+agent.resume("run.json")      # after a crash or restart, continue from the last saved step
+```
 
 ### Try it without an API key
 
@@ -83,7 +120,7 @@ git clone https://github.com/shivamrpsingh/safe-agent-harness && cd safe-agent-h
 pip install -e ".[dev]"
 python examples/support_agent.py        # scripted run, prints every trace event
 cd examples && python eval_suite.py     # 5 eval cases incl. attacks, CI-style exit code
-pytest -q                               # 15 tests
+pytest -q                               # the full test suite, offline
 ```
 
 The support agent demonstrates a DB outage falling back to a cache, a planted prompt
@@ -173,7 +210,7 @@ Copy-paste prompts for every task are in `skills/safe-agent-harness/references/p
 | `/new-agent <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4 → all |
 | `/add-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
 | `/harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
-| `/audit <path>` | Scores code against P1–P10 with evidence and a fix list | all |
+| `/audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
 | `/review-pr [diff]` | Blocking and non-blocking findings per the review checklist | all |
 | `/evals <agent>` | Generates 30 eval cases incl. attacks and a CI gate | 10 |
 | `/debug-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
@@ -186,7 +223,7 @@ your prompt or /command
         ▼
 adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
         │
-        ├─► references/pointers.md  (only the matching P# sections)
+        ├─► references/pointers.md  (only the matching P# and R# sections)
         ├─► safe_agent_harness API   (classes to use)
         └─► exit checklist           (proof it's done)
 ```
@@ -199,16 +236,19 @@ adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
 |---|---|
 | `Harness(models, tools, *, approver, system, output_validator, budget, rate_limiter, memory, tracer, failures)` | The agent loop with every control applied |
 | `Harness.run(user_id, session_id, task) -> str` | Run one task; never raises, degrades honestly |
-| `@tool(name, description, ArgsModel, risk=, fallback=, untrusted_output=)` | Define a tool |
-| `Risk.READ / WRITE / IRREVERSIBLE` | Action tiers; irreversible needs approval |
+| `Harness.run(..., checkpoint=path, structured=True) -> RunResult` | Save progress after each step; return `answer`, `trace_id`, `steps`, `cost`, `gpu_minutes`, `status` |
+| `Harness.resume(path)` | Continue a checkpointed run, including its seen idempotency keys |
+| `@tool(name, description, ArgsModel, risk=, fallback=, untrusted_output=, dollars=, gpu_minutes=)` | Define a tool |
+| `Risk.READ / WRITE / IRREVERSIBLE` | Action tiers; irreversible needs approval and an `idempotency_key` argument |
 | `deny_all`, `allow_all`, `cli_approver`, `policy_approver(rules, escalate)` | Approvers (fail closed) |
 | `run_in_sandbox(code, use_docker=True, ...)` | Isolated code execution |
-| `Budget(max_steps, max_tokens, max_seconds)`, `RateLimiter(limit, window)` | Limits |
+| `Budget(max_steps, max_tokens, max_seconds, max_dollars, max_gpu_minutes)`, also exported as `CostBudget` | Limits; a breach raises `BudgetExceeded` |
+| `RateLimiter(limit, window)` | Requests per user per window |
 | `OutputValidator(schema, redact_kinds, block_on, max_chars)` | Output checks |
 | `scan_injection(text)`, `redact(text)`, `wrap_tool_output(name, text)` | Guard helpers |
 | `Tracer(sink)`, `MemorySink`, `FailureLog(path)` | Observability |
 | `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals |
-| `AnthropicClient(model)`, `FakeModel(script)` | Model adapters |
+| `AnthropicClient(model)`, `OllamaClient(model)`, `FakeModel(script)` | Model adapters |
 
 **Other providers:** implement one method.
 ```python
