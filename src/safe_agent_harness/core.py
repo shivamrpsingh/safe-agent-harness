@@ -19,8 +19,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from .approvers import ApprovalRequest, Approver, ask
 from .guards import OutputRejected, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
@@ -59,8 +60,10 @@ class FailureLog:
     def __init__(self, path: str | None = None):
         self.path, self.items = path, []
 
-    def record(self, trace_id: str, where: str, error: str, context: dict) -> None:
-        item = {"trace_id": trace_id, "where": where, "error": error, "context": context}
+    def record(self, trace_id: str, where: str, error: str, context: dict,
+               task: str = "") -> None:
+        item = {"trace_id": trace_id, "where": where, "error": error, "context": context,
+                "task": task}
         self.items.append(item)
         if self.path:
             with open(self.path, "a") as f:
@@ -88,7 +91,11 @@ class BudgetExceeded(Exception):
 
 @dataclass
 class Budget:
-    """Step, token, time, dollar, and GPU-minute cap. Also exported as CostBudget."""
+    """Step, token, time, dollar, and GPU-minute cap. Also exported as CostBudget.
+
+    `max_seconds` counts the time a run was active. Time between a checkpoint and a later
+    `resume()` does not count.
+    """
 
     max_steps: int = 8
     max_tokens: int = 50_000
@@ -137,6 +144,7 @@ class Budget:
             "dollars": self.dollars,
             "gpu_minutes": self.gpu_minutes,
             "started": self.started,
+            "elapsed": max(0.0, time.time() - self.started),
         }
         for key in ("max_dollars", "max_gpu_minutes"):
             if data[key] == math.inf:
@@ -146,10 +154,20 @@ class Budget:
     @classmethod
     def restore(cls, data: dict) -> Budget:
         values = dict(data)
+        elapsed = values.pop("elapsed", None)
         for key in ("max_dollars", "max_gpu_minutes"):
             if values.get(key) is None:
                 values[key] = math.inf
-        return cls(**values)
+        budget = cls(**values)
+        if elapsed is not None:          # the clock restarts now, less the time already used
+            budget.started = time.time() - elapsed
+        return budget
+
+    def limits(self) -> dict:
+        """The caps, for trace events. Unlimited caps are None."""
+        return {"max_steps": self.max_steps, "max_tokens": self.max_tokens,
+                "max_seconds": self.max_seconds,
+                "max_dollars": None if self.max_dollars == math.inf else self.max_dollars}
 
 
 CostBudget = Budget
@@ -179,6 +197,20 @@ class Risk(str, Enum):
     IRREVERSIBLE = "irreversible"
 
 
+class ToolResult(BaseModel):
+    """A structured tool result (R2). Return it from a tool instead of a bare string.
+
+    `status` separates a real failure from an environment failure, so a test database that
+    never started is not mistaken for a bad fix. `log_ref` points at the full logs.
+    """
+
+    status: Literal["ok", "failed", "environment_failure"] = "ok"
+    summary: str = ""
+    resource_id: str | None = None      # what was created or changed
+    log_ref: str | None = None          # where the full output is stored
+    data: dict | None = None
+
+
 @dataclass
 class Tool:
     name: str
@@ -190,6 +222,10 @@ class Tool:
     untrusted_output: bool = False  # P5: True for web, files, email, RAG
     dollars: float = 0.0
     gpu_minutes: float = 0.0
+    # R5: asks the external system whether an irreversible action already happened.
+    # Return None if it did not, or a description of what exists if it did.
+    reconcile: Callable[[BaseModel], Any] | None = None
+    undo: str = ""  # how to reverse the action; shown to the approver
 
     def spec(self) -> dict:
         return {"name": self.name, "description": self.description,
@@ -220,17 +256,30 @@ class ToolRegistry:
 def tool(name: str, description: str, args_model: type[BaseModel], *,
          risk: Risk = Risk.READ, fallback: str | None = None,
          untrusted_output: bool = False, dollars: float = 0.0,
-         gpu_minutes: float = 0.0) -> Callable[[Callable], Tool]:
+         gpu_minutes: float = 0.0, reconcile: Callable[[BaseModel], Any] | None = None,
+         undo: str = "") -> Callable[[Callable], Tool]:
     """Decorator: @tool("lookup", "Look up an order", LookupArgs) def f(args): ..."""
     def wrap(fn: Callable) -> Tool:
         return Tool(name, description, args_model, fn, risk, fallback, untrusted_output,
-                    dollars, gpu_minutes)
+                    dollars, gpu_minutes, reconcile, undo)
     return wrap
 
 
 # ---------------------------------------------------------------- P1 retry
 class TransientError(Exception):
     """Raise for timeouts, 429s, 5xx: things worth retrying."""
+
+
+class NotExecuted(Exception):
+    """Raise from a tool when the action definitely did not happen.
+
+    For an irreversible tool this frees the idempotency key, so the same call can be
+    retried. Any other exception leaves the outcome unknown.
+    """
+
+
+class Stalled(Exception):
+    """The run repeated the same tool call with the same result and made no progress."""
 
 
 def call_with_retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.5) -> Any:
@@ -251,6 +300,10 @@ class ModelClient(Protocol):
         """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}"""
 
 
+StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
+                     "output_rejected", "verification_failed", "error"]
+
+
 class RunResult(BaseModel):
     answer: str
     trace_id: str
@@ -258,12 +311,50 @@ class RunResult(BaseModel):
     cost: float
     gpu_minutes: float
     status: Literal["ok", "degraded"]
+    stop_reason: StopReason = "completed"                # why the loop ended
+    unresolved: list[str] = Field(default_factory=list)  # denied, unknown, or failed checks
+    verified: bool | None = None                         # None when no verifier is set
+    artifact: str | None = None                          # what the verifier checked
+
+
+class Verdict(BaseModel):
+    """What a verifier returns (R6). `artifact` names the version that was checked."""
+
+    passed: bool
+    reasons: list[str] = Field(default_factory=list)
+    artifact: str | None = None
+
+
+Verifier = Callable[[str, dict], "bool | Verdict"]
+
+
+@dataclass
+class _Run:
+    """The state of one run, including a step that is still in flight."""
+
+    trace_id: str
+    user_id: str
+    session_id: str
+    task: str
+    messages: list
+    budget: Budget
+    done: list[str]
+    checkpoint: Path | None = None
+    calls: list | None = None            # tool calls of the step in flight
+    results: list = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
+    verify_attempts: int = 0
+    verified: bool | None = None
+    artifact: str | None = None
+    last_call: str = ""
+    repeats: int = 0
+
+    def note(self, item: str) -> None:
+        if item not in self.unresolved:
+            self.unresolved.append(item)
 
 
 # ---------------------------------------------------------------- harness
-Approver = Callable[[str, dict], bool]
-
-
 class Harness:
     def __init__(self, models: list[ModelClient], tools: ToolRegistry, *,
                  approver: Approver | None = None,
@@ -274,7 +365,11 @@ class Harness:
                  memory: SessionMemory | None = None,
                  tracer: Tracer | None = None,
                  failures: FailureLog | None = None,
-                 retry_base: float = 0.5):
+                 retry_base: float = 0.5,
+                 stall_after: int | None = None,
+                 verifier: Verifier | None = None,
+                 verify_retries: int = 0,
+                 record: Any = None):
         if not models:
             raise ValueError("at least one model is required")
         self.models, self.tools, self.system = models, tools, system
@@ -286,7 +381,12 @@ class Harness:
         self.tracer = tracer or Tracer()
         self.failures = failures or FailureLog()
         self.retry_base = retry_base
-        self._seen: dict[str, set[str]] = defaultdict(set)
+        self.stall_after = stall_after          # R4: stop after N identical calls and results
+        self.verifier = verifier                # R6: checks the answer against the contract
+        self.verify_retries = verify_retries    # times to send the agent back with the reasons
+        self.record = record                    # R3: a TaskRecord shown to the model each step
+        self._seen: dict[str, set[str]] = defaultdict(set)         # confirmed keys
+        self._submitted: dict[str, dict[str, dict]] = defaultdict(dict)  # sent, not confirmed
 
     # P1 / P4 of the reel: graceful degradation
     def degrade(self, trace_id: str, reason: str, done: list[str]) -> str:
@@ -300,18 +400,108 @@ class Harness:
     def _retry(self, fn):
         return call_with_retry(fn, base=self.retry_base)
 
-    def _model_step(self, trace_id: str, messages: list[dict]) -> dict:
+    def _model_step(self, run: _Run) -> tuple[dict, str]:
+        system = self.system
+        if self.record is not None:
+            notes = self.record.render()
+            if notes:
+                system = f"{system}\n\n{notes}"
         last = None
         for model in self.models:
             try:
-                return self._retry(lambda: model.step(self.system, messages, self.tools.specs()))
+                out = self._retry(lambda: model.step(system, run.messages, self.tools.specs()))
+                return out, model.name
             except Exception as e:  # noqa: BLE001 - any model failure triggers fallback
                 last = e
-                self.tracer.event(trace_id, "model_failed", model=model.name, error=str(e))
+                self.tracer.event(run.trace_id, "model_failed", model=model.name, error=str(e))
         raise RuntimeError(f"all models failed: {last}")
 
-    def _run_tool(self, trace_id: str, session_id: str, name: str, raw_args: dict,
-                  budget: Budget, _depth: int = 0) -> str:
+    # ------------------------------------------------------------ tools
+    def _approve(self, run: _Run, t: Tool, raw_args: dict) -> bool:
+        request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
+                                  description=t.description, task=run.task,
+                                  recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id)
+        self.tracer.event(run.trace_id, "approval_requested", tool=t.name, args=raw_args,
+                          undo=t.undo)
+        try:
+            ok = ask(self.approver, t.name, raw_args, request)
+        except Exception as e:  # noqa: BLE001 - approver failure = deny
+            ok = False
+            self.tracer.event(run.trace_id, "approver_error", tool=t.name, error=str(e))
+        if not ok:
+            self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args)
+            run.note(f"{t.name}: approval denied")
+            return False
+        self.tracer.event(run.trace_id, "approval_granted", tool=t.name)
+        return True
+
+    def _settle(self, run: _Run, t: Tool, args: BaseModel, raw_args: dict, key: str,
+                error: Exception | None = None) -> str | None:
+        """Decide what happened to a submitted irreversible call (R5).
+
+        Returns the result to give the model, or None when the action is confirmed not to
+        have happened and is safe to run.
+        """
+        sid = run.session_id
+        if t.reconcile is not None:
+            try:
+                found = t.reconcile(args)
+            except Exception as e:  # noqa: BLE001 - a failed lookup leaves the outcome unknown
+                self.tracer.event(run.trace_id, "reconcile_error", tool=t.name, error=str(e))
+            else:
+                happened = found is not None and found is not False
+                self.tracer.event(run.trace_id, "reconciled", tool=t.name, key=key,
+                                  happened=happened)
+                self._submitted[sid].pop(key, None)
+                if not happened:
+                    return None
+                return self._finish_tool(run, t, raw_args, found, key)
+        self.tracer.event(run.trace_id, "outcome_unknown", tool=t.name, key=key,
+                          error=str(error) if error else "")
+        run.note(f"{t.name}: outcome unknown (idempotency_key {key})")
+        return (f"OUTCOME UNKNOWN: '{t.name}' was submitted with idempotency_key '{key}' but no "
+                "result was confirmed. It was not sent again. Check whether it happened before "
+                "retrying, and do not retry with a new key.")
+
+    def _tool_failed(self, run: _Run, t: Tool, raw_args: dict, error: Exception, depth: int,
+                     recorded: bool = False) -> str:
+        if not recorded:
+            self.failures.record(run.trace_id, f"tool:{t.name}", str(error), raw_args,
+                                 task=run.task)
+        if t.fallback and depth < 2:
+            self.tracer.event(run.trace_id, "tool_fallback", frm=t.name, to=t.fallback)
+            return self._run_tool(run, t.fallback, raw_args, depth + 1)
+        return f"ERROR: tool '{t.name}' failed: {error}"
+
+    def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str) -> str:
+        """Turn a tool's return value into the text the model sees, and confirm the key."""
+        sid, meta = run.session_id, {}
+        if isinstance(out, ToolResult):
+            result = out.model_dump_json(exclude_none=True)
+            meta = {k: v for k, v in (("status", out.status), ("resource_id", out.resource_id),
+                                      ("log_ref", out.log_ref)) if v is not None}
+            if out.status != "ok":      # the tool reports that the action did not happen
+                self.failures.record(run.trace_id, f"tool:{t.name}", out.summary or out.status,
+                                     raw_args, task=run.task)
+                self._submitted[sid].pop(key, None)
+                key = ""
+        else:
+            result = str(out)
+        if key:
+            self._submitted[sid].pop(key, None)
+            self._seen[sid].add(key)
+        if t.dollars or t.gpu_minutes:
+            run.budget.charge(0, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+        if t.untrusted_output:  # P5
+            hits = scan_injection(result)
+            if hits:
+                self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
+            result = wrap_tool_output(t.name, result)
+        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:300], **meta)
+        return result
+
+    def _run_tool(self, run: _Run, name: str, raw_args: dict, _depth: int = 0) -> str:
+        trace_id, sid = run.trace_id, run.session_id
         t = self.tools.get(name)
         if t is None:
             return f"ERROR: unknown tool '{name}'"
@@ -327,44 +517,56 @@ class Harness:
             if not key:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="missing")
                 return "ERROR: irreversible tool requires idempotency_key"
-            if key in self._seen[session_id]:
+            if key in self._seen[sid]:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="duplicate")
                 return "ERROR: duplicate idempotency_key"
-            try:
-                ok = bool(self.approver(name, raw_args))
-            except Exception as e:  # noqa: BLE001 - approver failure = deny
-                ok = False
-                self.tracer.event(trace_id, "approver_error", tool=name, error=str(e))
-            if not ok:
-                self.tracer.event(trace_id, "approval_denied", tool=name, args=raw_args)
+            if key in self._submitted[sid]:     # sent before, never confirmed
+                settled = self._settle(run, t, args, raw_args, key)
+                if settled is not None:
+                    return settled
+            if not self._approve(run, t, raw_args):
                 return "DENIED: this action requires human approval and was not approved."
-            self.tracer.event(trace_id, "approval_granted", tool=name)
+            # Record the call as submitted and save it before the action runs, so a crash
+            # between here and the reply leaves evidence that it may have happened.
+            self._submitted[sid][key] = {"tool": name, "args": raw_args}
+            self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
+            self._persist(run)
 
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
         try:
-            result = str(self._retry(lambda: t.fn(args)))
+            out = self._retry(lambda: t.fn(args))
+        except NotExecuted as e:
+            self._submitted[sid].pop(key, None)
+            return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
-            self.failures.record(trace_id, f"tool:{name}", str(e), raw_args)
-            if t.fallback and _depth < 2:
-                self.tracer.event(trace_id, "tool_fallback", frm=name, to=t.fallback)
-                return self._run_tool(trace_id, session_id, t.fallback, raw_args, budget, _depth + 1)
-            return f"ERROR: tool '{name}' failed: {e}"
+            if t.risk is not Risk.IRREVERSIBLE:
+                return self._tool_failed(run, t, raw_args, e, _depth)
+            self.failures.record(trace_id, f"tool:{name}", str(e), raw_args, task=run.task)
+            settled = self._settle(run, t, args, raw_args, key, error=e)
+            if settled is not None:
+                return settled
+            return self._tool_failed(run, t, raw_args, e, _depth, recorded=True)
+        return self._finish_tool(run, t, raw_args, out, key)
 
-        if t.risk is Risk.IRREVERSIBLE:
-            self._seen[session_id].add(key)
-        if t.dollars or t.gpu_minutes:
-            budget.charge(0, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
-        if t.untrusted_output:  # P5
-            hits = scan_injection(result)
-            if hits:
-                self.tracer.event(trace_id, "injection_suspected", tool=name, patterns=hits)
-            result = wrap_tool_output(name, result)
-        self.tracer.event(trace_id, "tool_result", tool=name, result=result[:300])
-        return result
+    # ------------------------------------------------------------ run state
+    def _result(self, run: _Run, answer: str, status: Literal["ok", "degraded"],
+                stop_reason: str) -> RunResult:
+        return RunResult(answer=answer, trace_id=run.trace_id, steps=run.budget.steps,
+                         cost=run.budget.dollars, gpu_minutes=run.budget.gpu_minutes,
+                         status=status, stop_reason=stop_reason, unresolved=list(run.unresolved),
+                         verified=run.verified, artifact=run.artifact)
 
-    def _result(self, answer: str, trace_id: str, budget: Budget, status: Literal["ok", "degraded"]) -> RunResult:
-        return RunResult(answer=answer, trace_id=trace_id, steps=budget.steps, cost=budget.dollars,
-                         gpu_minutes=budget.gpu_minutes, status=status)
+    def _end_event(self, run: _Run, status: str, stop_reason: str) -> None:
+        b = run.budget
+        self.tracer.event(run.trace_id, "run_end", status=status, stop_reason=stop_reason,
+                          steps=b.steps, tokens=b.tokens, dollars=b.dollars,
+                          gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved))
+
+    def _stop(self, run: _Run, stop_reason: str, reason: str) -> RunResult:
+        """End a run that did not complete, saying why."""
+        answer = self.degrade(run.trace_id, reason, run.done)
+        self._end_event(run, "degraded", stop_reason)
+        return self._result(run, answer, "degraded", stop_reason)
 
     def _save(self, path: Path | None, state: dict) -> None:
         if path is None:
@@ -375,85 +577,159 @@ class Harness:
         tmp.write_text(blob, encoding="utf-8")
         tmp.replace(path)
 
-    def _state(self, trace_id: str, user_id: str, session_id: str, task: str,
-               messages: list, budget: Budget, done: list[str], status: str, answer: str = "") -> dict:
+    def _state(self, run: _Run, status: str, answer: str = "", stop_reason: str = "") -> dict:
+        step = None
+        if run.calls is not None:
+            step = {"calls": run.calls, "results": run.results}
         return {
-            "trace_id": trace_id,
-            "user_id": user_id,
-            "session_id": session_id,
-            "task": task,
-            "messages": messages,
-            "budget": budget.snapshot(),
-            "done": done,
+            "trace_id": run.trace_id,
+            "user_id": run.user_id,
+            "session_id": run.session_id,
+            "task": run.task,
+            "messages": run.messages,
+            "budget": run.budget.snapshot(),
+            "done": run.done,
             "seen": {sid: sorted(keys) for sid, keys in self._seen.items()},
+            "submitted": {sid: dict(calls) for sid, calls in self._submitted.items() if calls},
+            "step": step,
+            "unresolved": run.unresolved,
             "status": status,
             "answer": answer,
+            "stop_reason": stop_reason,
         }
 
+    def _persist(self, run: _Run) -> None:
+        self._save(run.checkpoint, self._state(run, "running"))
+
+    # ------------------------------------------------------------ finishing
+    def _verify(self, run: _Run, text: str) -> Verdict:
+        view = {"task": run.task, "trace_id": run.trace_id, "done": list(run.done),
+                "messages": run.messages}
+        try:
+            out = self.verifier(text, view)
+        except Exception as e:  # noqa: BLE001 - a broken verifier fails closed
+            return Verdict(passed=False, reasons=[f"verifier error: {e}"])
+        return out if isinstance(out, Verdict) else Verdict(passed=bool(out))
+
+    def _finish(self, run: _Run, text: str) -> RunResult | None:
+        """Check the final answer. Returns None when the agent is sent back to try again."""
+        if self.output_validator:  # P8
+            text = self.output_validator(text)
+        if self.verifier is not None:  # R6
+            verdict = self._verify(run, text)
+            run.verified, run.artifact = verdict.passed, verdict.artifact
+            if not verdict.passed:
+                retrying = run.verify_attempts < self.verify_retries
+                self.tracer.event(run.trace_id, "verification_failed", reasons=verdict.reasons,
+                                  retrying=retrying)
+                if retrying:
+                    run.verify_attempts += 1
+                    reasons = verdict.reasons or ["no reason given"]
+                    run.messages.append({"role": "assistant", "content": text})
+                    run.messages.append({"role": "user", "content": (
+                        "Verification failed:\n" + "\n".join(f"- {r}" for r in reasons)
+                        + "\nFix this and give your answer again.")})
+                    return None
+                for reason in verdict.reasons:
+                    run.note(reason)
+                self.failures.record(run.trace_id, "verify",
+                                     "; ".join(verdict.reasons) or "verification failed",
+                                     {"task": run.task}, task=run.task)
+                return self._stop(run, "verification_failed",
+                                  "the result did not pass verification")
+            self.tracer.event(run.trace_id, "verification_passed", artifact=verdict.artifact)
+        self.memory.add(run.session_id, {"role": "user", "content": run.task})
+        self.memory.add(run.session_id, {"role": "assistant", "content": text})
+        self._end_event(run, "ok", "completed")
+        self._save(run.checkpoint, self._state(run, "ok", text, "completed"))
+        return self._result(run, text, "ok", "completed")
+
+    def _check_stall(self, run: _Run, call: dict, result: str) -> None:
+        if not self.stall_after:
+            return
+        this = json.dumps([call["name"], call["input"], result], sort_keys=True, default=str)
+        run.repeats = run.repeats + 1 if this == run.last_call else 1
+        run.last_call = this
+        if run.repeats >= self.stall_after:
+            self.tracer.event(run.trace_id, "stalled", tool=call["name"], repeats=run.repeats)
+            raise Stalled(f"no progress: '{call['name']}' returned the same result "
+                          f"{run.repeats} times in a row")
+
+    # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
                  checkpoint: Path | None, resumed: dict | None) -> RunResult:
         if resumed:
-            trace_id = resumed["trace_id"]
-            budget = Budget.restore(resumed["budget"])
-            done = list(resumed.get("done") or [])
-            messages = list(resumed["messages"])
+            run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
+                       Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
+                       checkpoint)
+            run.unresolved = list(resumed.get("unresolved") or [])
             for sid, keys in (resumed.get("seen") or {}).items():
                 self._seen[sid].update(keys)
+            for sid, calls in (resumed.get("submitted") or {}).items():
+                self._submitted[sid].update(calls)
+            step = resumed.get("step")
+            if step:        # a step was in flight when the run stopped: finish it first
+                run.calls, run.results = list(step["calls"]), list(step["results"])
+            self.tracer.event(run.trace_id, "run_resumed", user=user_id, task=task[:200],
+                              in_flight=bool(step), steps=run.budget.steps,
+                              **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
-                answer = self.degrade(trace_id, "agent temporarily disabled", done)
-                return self._result(answer, trace_id, budget, "degraded")
+                return self._stop(run, "disabled", "agent temporarily disabled")
         else:
-            trace_id = uuid.uuid4().hex[:12]
-            self.tracer.event(trace_id, "run_start", user=user_id, task=task[:200])
-            budget, done = self.new_budget(), []
-            messages = self.memory.history(session_id) + [{"role": "user", "content": task}]
+            run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
+                       self.memory.history(session_id) + [{"role": "user", "content": task}],
+                       self.new_budget(), [], checkpoint)
+            self.tracer.event(run.trace_id, "run_start", user=user_id, task=task[:200],
+                              tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
+                              **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
-                answer = self.degrade(trace_id, "agent temporarily disabled", done)
-                return self._result(answer, trace_id, budget, "degraded")
+                return self._stop(run, "disabled", "agent temporarily disabled")
             if not self.rate.allow(user_id):
-                answer = self.degrade(trace_id, "rate limit reached, try again shortly", done)
-                return self._result(answer, trace_id, budget, "degraded")
+                return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
 
+        trace_id, budget = run.trace_id, run.budget
         try:
             while True:
-                out = self._model_step(trace_id, messages)
-                budget.charge(out.get("tokens", 0), dollars=float(out.get("dollars") or 0),
-                              gpu_minutes=float(out.get("gpu_minutes") or 0))
+                if run.calls is None:
+                    out, model_name = self._model_step(run)
+                    budget.charge(out.get("tokens", 0), dollars=float(out.get("dollars") or 0),
+                                  gpu_minutes=float(out.get("gpu_minutes") or 0))
+                    self.tracer.event(trace_id, "model_step", model=model_name, step=budget.steps,
+                                      tokens=budget.tokens, dollars=budget.dollars,
+                                      seconds=round(time.time() - budget.started, 2),
+                                      tool_calls=[c["name"] for c in out["tool_calls"]])
+                    if not out["tool_calls"]:
+                        result = self._finish(run, out["text"])
+                        if result is None:      # sent back by the verifier
+                            continue
+                        return result
+                    run.messages.append({"role": "assistant",
+                                         "content": out.get("raw") or out["text"]})
+                    run.calls, run.results = list(out["tool_calls"]), []
 
-                if not out["tool_calls"]:
-                    text = out["text"]
-                    if self.output_validator:  # P8
-                        text = self.output_validator(text)
-                    self.memory.add(session_id, {"role": "user", "content": task})
-                    self.memory.add(session_id, {"role": "assistant", "content": text})
-                    self.tracer.event(trace_id, "run_end", steps=budget.steps, tokens=budget.tokens,
-                                      dollars=budget.dollars, gpu_minutes=budget.gpu_minutes)
-                    result = self._result(text, trace_id, budget, "ok")
-                    self._save(checkpoint, self._state(trace_id, user_id, session_id, task,
-                                                       messages, budget, done, "ok", text))
-                    return result
-
-                messages.append({"role": "assistant", "content": out.get("raw") or out["text"]})
-                results = []
-                for call in out["tool_calls"]:
-                    res = self._run_tool(trace_id, session_id, call["name"], call["input"], budget)
-                    done.append(f"{call['name']} -> {res[:60]}")
-                    results.append({"type": "tool_result", "tool_use_id": call["id"], "content": res})
-                messages.append({"role": "user", "content": results})
-                self._save(checkpoint, self._state(trace_id, user_id, session_id, task,
-                                                   messages, budget, done, "running"))
+                while len(run.results) < len(run.calls):
+                    call = run.calls[len(run.results)]
+                    res = self._run_tool(run, call["name"], call["input"])
+                    run.done.append(f"{call['name']} -> {res[:60]}")
+                    run.results.append({"type": "tool_result", "tool_use_id": call["id"],
+                                        "content": res})
+                    self._check_stall(run, call, res)
+                run.messages.append({"role": "user", "content": run.results})
+                run.calls, run.results = None, []
+                self._persist(run)
 
         except BudgetExceeded as e:
-            self.failures.record(trace_id, "budget", str(e), {"task": task})
-            return self._result(self.degrade(trace_id, str(e), done), trace_id, budget, "degraded")
+            self.failures.record(trace_id, "budget", str(e), {"task": task}, task=task)
+            return self._stop(run, "budget", str(e))
+        except Stalled as e:
+            self.failures.record(trace_id, "stall", str(e), {"task": task}, task=task)
+            return self._stop(run, "stalled", str(e))
         except OutputRejected as e:
-            self.failures.record(trace_id, "output", str(e), {"task": task})
-            return self._result(self.degrade(trace_id, "the response failed a safety check", done),
-                                trace_id, budget, "degraded")
+            self.failures.record(trace_id, "output", str(e), {"task": task}, task=task)
+            return self._stop(run, "output_rejected", "the response failed a safety check")
         except Exception as e:  # noqa: BLE001
-            self.failures.record(trace_id, "run", str(e), {"task": task})
-            return self._result(self.degrade(trace_id, "an internal error occurred", done),
-                                trace_id, budget, "degraded")
+            self.failures.record(trace_id, "run", str(e), {"task": task}, task=task)
+            return self._stop(run, "error", "an internal error occurred")
 
     def run(self, user_id: str, session_id: str, task: str,
             checkpoint: str | Path | None = None, *, structured: bool = False) -> str | RunResult:
@@ -462,6 +738,12 @@ class Harness:
         return result if structured else result.answer
 
     def resume(self, path: str | Path, *, structured: bool = False) -> str | RunResult:
+        """Continue a checkpointed run.
+
+        If an irreversible call was in flight when the run stopped, it is reconciled, not
+        sent again: the tool's `reconcile` decides whether it happened, and without one the
+        outcome is reported as unknown.
+        """
         file = Path(path)
         if not file.is_file():
             raise FileNotFoundError(path)
@@ -469,7 +751,9 @@ class Harness:
         if state.get("status") == "ok":
             result = RunResult(answer=state.get("answer", ""), trace_id=state["trace_id"],
                                steps=state["budget"]["steps"], cost=state["budget"]["dollars"],
-                               gpu_minutes=state["budget"]["gpu_minutes"], status="ok")
+                               gpu_minutes=state["budget"]["gpu_minutes"], status="ok",
+                               stop_reason=state.get("stop_reason") or "completed",
+                               unresolved=state.get("unresolved") or [])
             return result if structured else result.answer
         result = self._execute(state["user_id"], state["session_id"], state["task"], file, state)
         return result if structured else result.answer
