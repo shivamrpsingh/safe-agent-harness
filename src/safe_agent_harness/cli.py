@@ -82,12 +82,32 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--all", action="store_true")
     i.add_argument("--path", default=".", help="repo root (default: current dir)")
     sub.add_parser("version")
+    e = sub.add_parser("evals-from-failures",
+                       help="turn a failures.jsonl file into draft eval cases")
+    e.add_argument("failures", help="path of the FailureLog file")
+    e.add_argument("-o", "--output", help="write the cases here (default: print them)")
+    w = sub.add_parser("watch", help="show runs live in the browser")
+    w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
+    w.add_argument("--port", type=int, default=8765)
+    w.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     a = p.parse_args(argv)
 
     if a.cmd == "version":
         from . import __version__
         print(__version__)
         return 0
+    if a.cmd == "evals-from-failures":
+        from .evals import draft_cases_from_failures
+        source = draft_cases_from_failures(a.failures)
+        if a.output:
+            Path(a.output).write_text(source, encoding="utf-8")
+            print(f"wrote {a.output}")
+        else:
+            print(source)
+        return 0
+    if a.cmd == "watch":
+        from .viz import watch
+        return watch(a.trace, port=a.port, open_browser=not a.no_browser)
     if a.cmd != "init":
         p.print_help()
         return 1
