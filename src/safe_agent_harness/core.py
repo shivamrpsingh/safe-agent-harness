@@ -556,16 +556,17 @@ class Harness:
                          status=status, stop_reason=stop_reason, unresolved=list(run.unresolved),
                          verified=run.verified, artifact=run.artifact)
 
-    def _end_event(self, run: _Run, status: str, stop_reason: str) -> None:
+    def _end_event(self, run: _Run, status: str, stop_reason: str, answer: str) -> None:
         b = run.budget
         self.tracer.event(run.trace_id, "run_end", status=status, stop_reason=stop_reason,
                           steps=b.steps, tokens=b.tokens, dollars=b.dollars,
-                          gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved))
+                          gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved),
+                          answer=answer[:500])      # after output validation, so redacted
 
     def _stop(self, run: _Run, stop_reason: str, reason: str) -> RunResult:
         """End a run that did not complete, saying why."""
         answer = self.degrade(run.trace_id, reason, run.done)
-        self._end_event(run, "degraded", stop_reason)
+        self._end_event(run, "degraded", stop_reason, answer)
         return self._result(run, answer, "degraded", stop_reason)
 
     def _save(self, path: Path | None, state: dict) -> None:
@@ -640,7 +641,7 @@ class Harness:
             self.tracer.event(run.trace_id, "verification_passed", artifact=verdict.artifact)
         self.memory.add(run.session_id, {"role": "user", "content": run.task})
         self.memory.add(run.session_id, {"role": "assistant", "content": text})
-        self._end_event(run, "ok", "completed")
+        self._end_event(run, "ok", "completed", text)
         self._save(run.checkpoint, self._state(run, "ok", text, "completed"))
         return self._result(run, text, "ok", "completed")
 
