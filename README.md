@@ -14,6 +14,7 @@ unresolved when a run fails, and where to pick up when it resumes.
 - **Library:** `pip install safe-agent-harness`, works with Claude, Ollama (`safe-agent-harness[ollama]`), or any model
 - **Skill:** drop-in `SKILL.md` that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way
 - **Setup:** `uvx safe-agent-harness init` wires it into Claude Code, Cursor, or AGENTS.md in one step
+- **Live view:** `safe-agent-harness watch` opens a page that shows a run as it happens
 - **Commands:** `/new-agent`, `/add-tool`, `/harden`, `/audit`, `/review-pr`, `/evals`, `/debug-trace`
 
 Only dependency: Pydantic. MIT licensed.
@@ -48,17 +49,17 @@ These keep the agent from doing damage. Each one is enforced by library code.
 
 These keep long work correct. An agent can pass its tests and still miss the task, answer
 from stale information, or repeat an action that already succeeded after a timeout. The
-skill teaches the practice for each. Where v0.2.0 has no API yet, the practice lives in
-your own code, and the table says so.
+skill teaches the practice for each, and since 0.3.0 the library backs most of them with
+code. Where it has no API yet, the practice lives in your own code, and the table says so.
 
 | # | Pointer | The question it answers | In the library today |
 |---|---|---|---|
-| R1 | Task contract | What must be true when the agent is done? | Your own file or Pydantic model; constraints go into tools and approvers |
-| R2 | Observable tool results | Did the fix fail, or did the test database never start? | Tools return a structured result; `TransientError` for retryable failures |
-| R3 | Context, memory, state, history | Where does each kind of information live? | `checkpoint=` file for task state, `Tracer` for history; no long-term memory yet |
-| R4 | Evidence loops and honest stops | Why did the run stop: success, budget, stall, or blocked? | `BudgetExceeded`, `RunResult.status`; stall detection is yours to add |
-| R5 | Recovery as reconciliation | After a crash, what actually happened? | `checkpoint=`, `resume()`, idempotency keys on irreversible tools |
-| R6 | Verification and approval | Who checked the result, and against what? | `OutputValidator`, `EvalCase`, approvers; an independent verifier is a second `Harness` |
+| R1 | Task contract | What must be true when the agent is done? | Your own file or Pydantic model; acceptance conditions go to `verifier=` |
+| R2 | Observable tool results | Did the fix fail, or did the test database never start? | `ToolResult(status=, resource_id=, log_ref=)` |
+| R3 | Context, memory, state, history | Where does each kind of information live? | `TaskRecord`, `MemoryStore`, `checkpoint=`, `Tracer` |
+| R4 | Evidence loops and honest stops | Why did the run stop, and what is unresolved? | `RunResult.stop_reason`, `.unresolved`, `stall_after=` |
+| R5 | Recovery as reconciliation | After a crash, what actually happened? | `checkpoint=`, `resume()`, `reconcile=`, `NotExecuted` |
+| R6 | Verification and approval | Who checked the result, and against what? | `verifier=`, `Verdict`, `ApprovalRequest` |
 | R7 | Handoffs and targeted returns | How do several agents share work without redoing it? | One `Harness` per worker; no orchestration yet |
 
 Full write-ups, with a checklist and a common mistake for each, are in
@@ -108,10 +109,41 @@ For a long task, save progress and get a structured result:
 
 ```python
 result = agent.run("u1", "s1", task, checkpoint="run.json", structured=True)
-print(result.status, result.steps, result.cost, result.trace_id)   # "ok" or "degraded"
+print(result.status, result.stop_reason)   # "ok" "completed", or "degraded" "budget", ...
+print(result.unresolved)                   # what was denied, unknown, or failed a check
 
 agent.resume("run.json")      # after a crash or restart, continue from the last saved step
 ```
+
+If the run died while an irreversible tool was in flight, `resume()` does not send it again.
+Give the tool a `reconcile=` function that asks the external system whether the action
+happened; without one, the outcome is reported as unknown and listed in `unresolved`.
+
+### Watch it live
+
+```bash
+safe-agent-harness watch                # plays six demo runs, no API key
+python examples/live_view.py            # the support agent, step by step
+```
+
+![The live view showing a completed refund run](docs/live-view.png)
+
+The page shows where the run is in the pipeline (task, model, gate, tool, checks, answer),
+each step as a plain sentence, how much of the budget is used, and why the run stopped. To
+watch your own agent, pass a `LiveView` to the tracer:
+
+```python
+from safe_agent_harness import LiveView, Tracer
+
+view = LiveView()
+print(view.serve())                                  # http://127.0.0.1:8765/
+agent = Harness(models, tools, tracer=Tracer(view))
+```
+
+Already sending traces somewhere? `Tracer(view.tee(your_sink))` feeds both. For an agent in
+another process, write events with `Tracer(FileSink("trace.jsonl"))` and run
+`safe-agent-harness watch trace.jsonl`. The server listens on this machine only: trace
+events contain tool arguments and results, so do not expose it publicly.
 
 ### Try it without an API key
 
@@ -234,20 +266,27 @@ adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
 
 | Object | Purpose |
 |---|---|
-| `Harness(models, tools, *, approver, system, output_validator, budget, rate_limiter, memory, tracer, failures)` | The agent loop with every control applied |
+| `Harness(models, tools, *, approver, system, output_validator, budget, rate_limiter, memory, tracer, failures, stall_after, verifier, verify_retries, record)` | The agent loop with every control applied |
 | `Harness.run(user_id, session_id, task) -> str` | Run one task; never raises, degrades honestly |
-| `Harness.run(..., checkpoint=path, structured=True) -> RunResult` | Save progress after each step; return `answer`, `trace_id`, `steps`, `cost`, `gpu_minutes`, `status` |
-| `Harness.resume(path)` | Continue a checkpointed run, including its seen idempotency keys |
-| `@tool(name, description, ArgsModel, risk=, fallback=, untrusted_output=, dollars=, gpu_minutes=)` | Define a tool |
+| `Harness.run(..., checkpoint=path, structured=True) -> RunResult` | Save progress; return `answer`, `trace_id`, `steps`, `cost`, `gpu_minutes`, `status`, `stop_reason`, `unresolved`, `verified`, `artifact` |
+| `Harness.resume(path)` | Continue a checkpointed run. An irreversible call that was in flight is reconciled, not resent |
+| `@tool(name, description, ArgsModel, risk=, fallback=, untrusted_output=, dollars=, gpu_minutes=, reconcile=, undo=)` | Define a tool |
+| `ToolResult(status, summary, resource_id, log_ref, data)` | A structured tool result; `status` is `ok`, `failed`, or `environment_failure` |
+| `NotExecuted` | Raise from a tool when the action definitely did not happen |
 | `Risk.READ / WRITE / IRREVERSIBLE` | Action tiers; irreversible needs approval and an `idempotency_key` argument |
 | `deny_all`, `allow_all`, `cli_approver`, `policy_approver(rules, escalate)` | Approvers (fail closed) |
+| `ApprovalRequest` | Passed to an approver that takes a third argument: task, description, recent steps, undo |
+| `Verdict(passed, reasons, artifact)` | What a `verifier(answer, run)` returns |
 | `run_in_sandbox(code, use_docker=True, ...)` | Isolated code execution |
 | `Budget(max_steps, max_tokens, max_seconds, max_dollars, max_gpu_minutes)`, also exported as `CostBudget` | Limits; a breach raises `BudgetExceeded` |
 | `RateLimiter(limit, window)` | Requests per user per window |
 | `OutputValidator(schema, redact_kinds, block_on, max_chars)` | Output checks |
 | `scan_injection(text)`, `redact(text)`, `wrap_tool_output(name, text)` | Guard helpers |
 | `Tracer(sink)`, `MemorySink`, `FailureLog(path)` | Observability |
-| `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals |
+| `LiveView().serve()`, `FileSink(path)` | The live page, and a JSONL sink it can follow |
+| `TaskRecord(path)`, `MemoryStore(root, session_id, transcript_id)` | What a task has learned; tiered long-term memory |
+| `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals; the report has steps, cost, and stop reason per case |
+| `draft_cases_from_failures(log_or_path)` | Draft eval cases from a `FailureLog` |
 | `AnthropicClient(model)`, `OllamaClient(model)`, `FakeModel(script)` | Model adapters |
 
 **Other providers:** implement one method.
@@ -279,13 +318,13 @@ lacks the permission.
 ## Repo layout
 
 ```
-src/safe_agent_harness/   library (core, guards, sandbox, approvers, models, evals, cli)
+src/safe_agent_harness/   library (core, guards, sandbox, approvers, models, evals, memory, viz, cli)
 docs/                     applying-the-skill.md
 slides/                   safe-agent-harness.pptx
 skills/safe-agent-harness/ SKILL.md + references/ (pointers, prompts)
 commands/                 slash commands for Claude Code and Cursor
 adapters/                 CLAUDE.md, Cursor rule, AGENTS.md snippets
-examples/                 support_agent.py, eval_suite.py
+examples/                 support_agent.py, eval_suite.py, live_view.py
 tests/                    pytest suite
 ```
 

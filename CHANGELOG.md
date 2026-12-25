@@ -1,6 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Two bugs fixed, each reproduced by a failing test first:
+
+- **An irreversible action could run twice.** If the external system acted but the reply was lost, or the process died before the step was saved, nothing recorded the action, so a resume or a same-key retry ran it again. The key is now recorded as submitted, and the checkpoint saved, before the tool runs. Afterwards the call is reconciled, not resent.
+  - `Tool(reconcile=fn)` asks the external system. Return `None` if the action did not happen, or a description if it did.
+  - Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is listed in `RunResult.unresolved`.
+  - A tool can raise `NotExecuted` when the action definitely did not happen. That frees the key.
+- **A resumed run could fail at once on the time limit.** `max_seconds` counted from the original start, including time spent paused. It now counts active time only.
+
+Added:
+
+- `RunResult.stop_reason`: `completed`, `budget`, `stalled`, `rate_limited`, `disabled`, `output_rejected`, `verification_failed`, or `error`. `RunResult.unresolved` lists what was denied, unknown, or failed a check. Every run ends with a `run_end` trace event.
+- `Harness(stall_after=N)` stops a run that makes the same call and gets the same result N times in a row. Off by default.
+- `ToolResult(status, summary, resource_id, log_ref, data)`: a structured tool result that separates a real failure from an environment failure.
+- `Harness(verifier=fn, verify_retries=N)`: `fn(answer, run)` returns a bool or a `Verdict`. A failed verdict sends the agent back with the reasons, then ends the run as `verification_failed`.
+- An approver that takes a third argument receives an `ApprovalRequest`: the task, what the tool does, recent steps, and `Tool(undo=...)`.
+- `MemoryStore`: tiered, hash-verified Markdown memory with proposals, history, rollback, and an audit log. Entries can carry a `source` and an `expires` date. Works on Windows.
+- `TaskRecord`: confirmed facts, rejected hypotheses, next steps, and unverified items for one task. `Harness(record=...)` shows it to the model at every step.
+- `run_evals` reports steps, cost, time, and stop reason per case, and `EvalReport.totals()` sums them.
+- `draft_cases_from_failures()` and `safe-agent-harness evals-from-failures` turn a `FailureLog` into draft eval cases.
+- `LiveView`: a local page that shows a run as it happens. `safe-agent-harness watch` plays a demo or follows a JSONL trace file written with `FileSink`.
+- New trace events: `model_step`, `run_resumed`, `approval_requested`, `tool_submitted`, `reconciled`, `outcome_unknown`, `stalled`, `verification_passed`, `verification_failed`. `run_start` now lists the tools and the limits.
+
+Changed:
+
+- `FailureLog` items include the task.
+- `EvalReport.summary()` adds the per-case numbers and a totals line.
+
+Also in this release:
+
 
 - The skill gains seven reliability pointers, R1–R7: task contract, observable tool results, state and memory, evidence loops, recovery, verification, and handoffs. They sit beside the ten safety pointers. No library code changed; each pointer says where v0.2.0 has no API and the practice lives in your code.
   - `prompts.md` adds prompts 13–19, one per reliability task.

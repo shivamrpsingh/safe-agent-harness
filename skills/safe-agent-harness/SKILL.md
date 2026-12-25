@@ -37,7 +37,9 @@ from safe_agent_harness import (
     Tracer, MemorySink, FailureLog,                     # P9
     EvalCase, run_evals, FakeModel,                     # P10
     AnthropicClient, OllamaClient,                      # model adapters
-    RunResult,                                          # structured run
+    RunResult, ToolResult, Verdict, ApprovalRequest,    # R2 R4 R6
+    NotExecuted, TaskRecord, MemoryStore,               # R3 R5
+    LiveView, draft_cases_from_failures,                # P9 P10
 )
 
 @tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE)
@@ -48,9 +50,13 @@ agent = Harness([AnthropicClient("claude-sonnet-5")], ToolRegistry([refund]),
                 output_validator=OutputValidator(),
                 budget=lambda: CostBudget(max_steps=6, max_dollars=1))
 agent.run(user_id, session_id, task)                 # str, unchanged
-agent.run(user_id, session_id, task, structured=True)  # RunResult, status "ok" | "degraded"
+agent.run(user_id, session_id, task, structured=True)  # RunResult: status, stop_reason, unresolved
 agent.run(user_id, session_id, task, checkpoint="run.json")
-agent.resume("run.json")
+agent.resume("run.json")                             # an in-flight irreversible call is reconciled
+
+# reliability options, all off by default
+Harness(models, tools, stall_after=3, verifier=check, verify_retries=1,
+        record=TaskRecord("task.json"), tracer=Tracer(LiveView()))
 ```
 
 ## Routing table: task → pointers → API
@@ -58,19 +64,19 @@ agent.resume("run.json")
 | If the task is... | Pointers | Read in pointers.md | Use |
 |---|---|---|---|
 | Starting a new agent | 1, 2, 4, R1 | P1, P2, P4, R1 | `Harness`, `ToolRegistry`, `system=`, a task contract |
-| Adding or changing a tool | 3, 4, 5, R2 | P3, P4, P5, R2 | `@tool(...)`, Pydantic args, `risk=`, structured results |
-| Tool sends, deletes, pays, writes externally | 4, R5 | P4, R5 | `Risk.IRREVERSIBLE`, `policy_approver`, reconcile before retry |
+| Adding or changing a tool | 3, 4, 5, R2 | P3, P4, P5, R2 | `@tool(...)`, Pydantic args, `risk=`, `ToolResult` |
+| Tool sends, deletes, pays, writes externally | 4, R5 | P4, R5 | `Risk.IRREVERSIBLE`, `policy_approver`, `reconcile=`, `undo=` |
 | Agent reads web, files, email, RAG | 5 | P5 | `untrusted_output=True` |
 | Agent runs code or shell | 6 | P6 | `run_in_sandbox(use_docker=True)` |
-| Cost, loops, abuse | 7, R4 | P7, R4 | `CostBudget`, `RateLimiter`, `AGENT_KILL_SWITCH=1`, stall stop |
+| Cost, loops, abuse | 7, R4 | P7, R4 | `CostBudget`, `RateLimiter`, `AGENT_KILL_SWITCH=1`, `stall_after=` |
 | Output goes to DB, API, customer | 8 | P8 | `OutputValidator(schema=..., block_on=...)` |
-| "What did the agent do?" | 9 | P9 | `Tracer(sink=...)`, `FailureLog(path=...)` |
+| "What did the agent do?" | 9 | P9 | `Tracer(sink=...)`, `FailureLog(path=...)`, `LiveView` |
 | Model or prompt change, release | 10 | P10 | `EvalCase`, `run_evals(threshold=...)` |
 | Flaky tools or model outage | 1, R2 | P1, R2 | `TransientError`, `fallback=`, model list |
 | Different LLM provider | 1 | P1 | `OllamaClient` or implement `ModelClient.step()` |
-| Agent says "done" but the task isn't | R1, R6 | R1, R6 | Acceptance conditions, independent check |
-| Agent repeats work, forgets, or uses stale facts | R3 | R3 | Task record, scoped memory, live lookups |
-| Run must survive a restart, timeout, or long wait | R5 | R5 | `checkpoint=`, `resume`, idempotency keys |
+| Agent says "done" but the task isn't | R1, R6 | R1, R6 | `verifier=`, `Verdict`, `verify_retries=` |
+| Agent repeats work, forgets, or uses stale facts | R3 | R3 | `TaskRecord`, `MemoryStore`, live lookups |
+| Run must survive a restart, timeout, or long wait | R5 | R5 | `checkpoint=`, `resume`, `reconcile=`, `NotExecuted` |
 | Several agents, parallel work, or handoffs | R7 | R7 | One `Harness` per worker, work packages |
 | PR review of agent code | all | P-all | whole API |
 
@@ -132,7 +138,7 @@ change a requirement, stop and ask; don't fold it into a revised plan.
 - Every new agent ships with a written contract (R1).
 - Every new tool ships with a Pydantic args model, a risk tier, and at least one `EvalCase`.
 - Tests use `FakeModel` so they run offline and deterministically.
-- Every run ends in one named outcome: success, blocked, budget, or stalled.
+- Every run is read with `structured=True`: report its `stop_reason` and anything in `unresolved`.
 - End the response with the exit checklist, marking each item done, n/a, or TODO.
 
 ## Exit checklist
@@ -154,7 +160,7 @@ Reliability:
 - [ ] Contract with acceptance conditions written before building (R1)
 - [ ] Tool results separate environment failures from real failures (R2)
 - [ ] Task record kept outside the context window; memory has a source and an expiry (R3)
-- [ ] Run reports success, blocked, budget, or stalled, never just "finished" (R4)
+- [ ] Caller reads `stop_reason` and `unresolved`, never just the answer text (R4)
 - [ ] Writes are reconciled, not blindly retried; resume re-checks its assumptions (R5)
 - [ ] Acceptance check is independent of the executor and tied to an artifact version (R6)
 - [ ] Handoffs use work packages; merge rule decided up front (R7, multi-agent only)

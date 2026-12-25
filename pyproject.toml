@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "safe-agent-harness"
-version = "0.2.0"
+version = "0.3.0"
 description = "A safe, secure, observable harness for LLM agents: risk-tiered tools, approvals, sandboxing, limits, guards, tracing, and evals."
 readme = "README.md"
 requires-python = ">=3.10"

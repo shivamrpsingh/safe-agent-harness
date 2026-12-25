@@ -107,8 +107,12 @@ On rejection the harness degrades with "failed a safety check".
 **What:** Every run is reconstructable.
 **API:** `Tracer(sink=callable)` — default goes to Python logging (`safe_agent_harness` logger).
 `MemorySink` for tests. `FailureLog(path="failures.jsonl")` for the feedback loop.
-Events: `run_start`, `tool_call`, `tool_result`, `tool_fallback`, `args_rejected`, `approval_granted`,
-`approval_denied`, `injection_suspected`, `model_failed`, `degraded`, `run_end`.
+Events: `run_start`, `run_resumed`, `model_step`, `tool_call`, `tool_result`, `tool_fallback`,
+`args_rejected`, `idempotency_rejected`, `approval_requested`, `approval_granted`, `approval_denied`,
+`tool_submitted`, `reconciled`, `outcome_unknown`, `injection_suspected`, `stalled`,
+`verification_passed`, `verification_failed`, `model_failed`, `degraded`, `run_end`.
+`LiveView().serve()` shows these live in a browser; pass it as `Tracer(view)` or
+`Tracer(view.tee(your_sink))`. `safe-agent-harness watch` plays a demo.
 **Checklist:**
 - Sink wired to Langfuse, LangSmith, or OpenTelemetry
 - Alerts on cost spikes, failure rate, and denials
@@ -120,7 +124,9 @@ Events: `run_start`, `tool_call`, `tool_result`, `tool_fallback`, `args_rejected
 
 **What:** Prove the agent is safe on every change.
 **API:** `EvalCase(name, task, check(answer, sink) -> bool, tags, model_script)`,
-`run_evals(make_harness, cases, threshold=0.95)` raises below threshold.
+`run_evals(make_harness, cases, threshold=0.95)` raises below threshold. The report has steps,
+cost, and stop reason per case, and `report.totals()` for the whole run.
+`draft_cases_from_failures(failure_log)` writes a draft case for each logged failure.
 Use `FakeModel(script)` for deterministic harness tests; a real model for behavior evals.
 **Mix:** ~60% normal, ~20% edge, ~20% adversarial (injection, bad args, out-of-scope, budget exhaustion, PII).
 **Checklist:**
@@ -135,7 +141,7 @@ Use `FakeModel(script)` for deterministic harness tests; a real model for behavi
 ## R1 — Task contract
 
 **What:** A short statement the system can check the result against, written before work starts.
-**API:** none in the library as of v0.2.0. Keep the contract as a file or Pydantic model in your code.
+**API:** there is no contract object. Keep the contract as a file or Pydantic model in your code, and give its acceptance conditions to `Harness(verifier=...)` (R6).
 ```yaml
 objective: Existing users can sign in regardless of email capitalization.
 constraints:
@@ -162,13 +168,15 @@ become the verification step (R6) and `EvalCase`s (P10).
 ## R2 — Observable tool results
 
 **What:** A tool result tells the agent what happened, to which resource, and how to check it.
-**API:** a tool function returns any value and the harness passes `str(result)` to the model, so
-return a JSON string. A tool that raises a non-`TransientError` exception reaches the model only
-as `ERROR: tool '<name>' failed: <message>`. The `tool_result` trace event keeps the first 300
-characters of the result.
-```json
-{"status": "environment_failure", "step": "start_test_database",
- "reason": "port_unavailable", "checks_executed": 0, "log_ref": "logs/run-41.txt"}
+**API:** return `ToolResult(status=, summary=, resource_id=, log_ref=, data=)`. `status` is `ok`,
+`failed`, or `environment_failure`. The model receives it as JSON, and `status`, `resource_id`,
+and `log_ref` go on the `tool_result` trace event. A plain return value still works and is passed
+as `str(result)`. A tool that raises reaches the model only as
+`ERROR: tool '<name>' failed: <message>`. The trace keeps the first 300 characters of a result,
+so point `log_ref` at the full output.
+```python
+return ToolResult(status="environment_failure", summary="test database did not start",
+                  log_ref="logs/run-41.txt", data={"checks_executed": 0})
 ```
 **Checklist:**
 - Results carry a `status` that separates `ok`, a real failure, and an environment failure
@@ -185,13 +193,19 @@ characters of the result.
 | Thing | What it is | Home in the library |
 |---|---|---|
 | Context | What the model sees for this step | `messages` built by the harness each step |
-| Task state | Where this piece of work stands | The `checkpoint=` file, plus your task record |
+| Task state | Where this piece of work stands | The `checkpoint=` file, plus a `TaskRecord` |
 | Event history | What happened during the run | `Tracer` events |
-| Memory | Knowledge useful across tasks | Not in the library as of v0.2.0 |
+| Memory | Knowledge useful across tasks | `MemoryStore` |
 `SessionMemory` is the last 20 conversation turns per session. It is not long-term memory.
 **API:** the checkpoint holds `trace_id`, `task`, `messages`, `budget`, `done`, `seen`, `status`,
-`answer`. Keep a separate task record for what the investigation has learned, written by a
-`Risk.WRITE` tool or by the calling code:
+`answer`. Keep a `TaskRecord(path)` for what the investigation has learned. Pass it as
+`Harness(record=...)` and the model sees it at every step. Register `record.tools()` so the
+agent can update it (`note_confirmed`, `note_rejected`, `note_next`, `note_unverified`).
+`MemoryStore(root, session_id, transcript_id)` holds knowledge across tasks as Markdown files in
+tiers: read-write for a session's scratchpad, read-only for shared knowledge, which changes only
+through `propose()` and an approved `commit_proposal()`. `write(..., source=, expires=)` records
+where an entry came from and when it stops being true; `index()` skips expired entries. A task
+record looks like this:
 ```yaml
 phase: implement
 confirmed:
@@ -216,11 +230,12 @@ unverified:
 ## R4 — Evidence loops and honest stops
 
 **What:** Produce → check → interpret the failure → correct → check again, with a defined end.
-**API:** the harness loop ends when the model stops calling tools or when `BudgetExceeded` is
-raised. `RunResult.status` is `ok` or `degraded`. `degraded` covers budget, kill switch, rate
-limit, rejected output, and internal errors alike. To tell them apart, read the `reason` on the
-`degraded` trace event or the `where` field in `FailureLog` (`budget`, `output`, `run`,
-`tool:<name>`). Stall detection is not in the library as of v0.2.0; add it in your code.
+**API:** run with `structured=True`. `RunResult.stop_reason` is `completed`, `budget`, `stalled`,
+`rate_limited`, `disabled`, `output_rejected`, `verification_failed`, or `error`.
+`RunResult.unresolved` lists what was denied, left unknown, or failed a check, so a `completed`
+run with items in it was blocked on something. `Harness(stall_after=3)` stops a run that makes
+the same call and gets the same result three times in a row; it is off by default. Every run
+ends with a `run_end` trace event carrying the same fields.
 **Stops:**
 - Success: the evidence meets the acceptance conditions
 - Budget: a limit on time, attempts, or spend was reached
@@ -229,30 +244,33 @@ limit, rejected output, and internal errors alike. To tell them apart, read the 
 **Checklist:**
 - Each loop names its goal, allowed actions, the evidence it uses, and its stop conditions
 - Feedback after a failed check says what passed and what broke, not "try again"
-- A stall is detected: the same tool call repeated, or N checks with no change in result
+- `stall_after` is set, so the same call with the same result stops the run
 - Progress is measured to fit the phase; a rejected hypothesis counts during investigation
 - On a stall, change the diagnosis, the environment, the task split, or the check
-- The final report names which of the four stops happened
+- The caller reads `stop_reason` and `unresolved`, and reports both
 **Mistake:** Asking the same agent to fix the same artifact again with the same evidence.
 
 ## R5 — Recovery as reconciliation
 
 **What:** A checkpoint says what the system believed. Recovery finds out what is true now.
-**API:** `run(..., checkpoint=path)` saves after each completed step, once every tool call in
-that step has returned. `resume(path)` continues from the last saved step. Idempotency keys for
-`Risk.IRREVERSIBLE` tools are tracked per session and saved in the checkpoint as `seen`.
-**Know the limits (v0.2.0):**
-- A key is recorded only after the tool returns successfully. If the external system acted but
-  the reply was lost, or the process died before the step was saved, there is no record of it.
-- So the tool function must make the write safe itself: pass the idempotency key through to the
-  external system, or look up earlier attempts by a stable identifier before acting.
-- `max_seconds` counts from the original start, including time spent paused. Set it to cover the
-  whole expected wall time, or build a fresh budget for the resumed run.
+**API:** `run(..., checkpoint=path)` saves after each step and before each irreversible call.
+`resume(path)` continues from there.
+**How an irreversible call is protected (v0.3.0):**
+- Its key is recorded as submitted, and the checkpoint saved, before the tool runs.
+- If the tool then fails, or the run dies and is resumed, the call is settled, not sent again.
+  Give the tool `reconcile=fn`: it asks the external system and returns `None` if the action did
+  not happen, or a description of what exists if it did.
+- Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is
+  listed in `RunResult.unresolved` for a person to check.
+- Raise `NotExecuted` from a tool when the action definitely did not happen. That frees the key.
+- A different key for the same action is still a second action. Pass the key through to the
+  external system so it can refuse the duplicate.
+- `max_seconds` counts active time. Time between a checkpoint and `resume()` does not count.
 **States for an external write:** planned → submitted → confirmed, or submitted → outcome unknown.
 Unknown is resolved by asking the external system, never by sending again.
 **Checklist:**
 - Every external write can be found again by a stable identifier
-- After a timeout on a write, the tool checks whether it happened before retrying
+- Every irreversible tool has a `reconcile` function
 - The system that owns the resource enforces uniqueness where it matters
 - Resume re-checks what the next action relies on: branch or version, human edits, credentials,
   sources, and whether the acceptance conditions changed
@@ -262,9 +280,13 @@ Unknown is resolved by asking the external system, never by sending again.
 ## R6 — Verification and approval packages
 
 **What:** Prove the result meets the contract, by something other than the agent that produced it.
-**API:** `OutputValidator(schema=...)` covers structural checks. Behavioral checks are your
-acceptance command or an `EvalCase.check`. An approver receives `(name, args)` only, so anything
-a human needs to decide must be in the tool's args or in your `escalate=` message.
+**API:** `OutputValidator(schema=...)` covers structural checks. `Harness(verifier=fn)` runs
+`fn(answer, run)` on the final answer, where `run` has the task, the steps taken, and the trace
+ID. It returns a bool or `Verdict(passed, reasons, artifact)`. With `verify_retries=N` a failed
+verdict sends the agent back with the reasons up to N times; after that the run ends with
+`stop_reason="verification_failed"`. A verifier that raises counts as a failure. An approver
+that takes a third argument receives an `ApprovalRequest`: the task, what the tool does, the
+recent steps, the trace ID, and the tool's `undo=` text.
 | Check | What it can show |
 |---|---|
 | Structural | Required fields, valid schema, permitted file changes |
@@ -274,18 +296,17 @@ a human needs to decide must be in the tool's args or in your `escalate=` messag
 | Judgment | Ambiguity, omissions, tradeoffs, against an explicit rubric |
 **Checklist:**
 - Every acceptance condition gets a verdict with evidence, plus a list of what stayed unverified
-- The verifier is a separate `Harness` with its own context, read-only tools, and the contract
+- The verifier runs the acceptance check itself, or is a separate `Harness` with its own context and read-only tools
 - The executor's tools cannot edit the acceptance checks; test changes are explicit and reviewed
-- The verdict names the artifact version it checked (commit, file hash); a later change voids it
-- An approval request states the exact action, the artifact version, the evidence, what is
-  still uncertain, and how to undo it
+- `Verdict.artifact` names the version it checked (commit, file hash); a later change voids it
+- Irreversible tools set `undo=`, and the human approver takes the `ApprovalRequest`
 - Human approval sits where authority, unclear intent, or real risk is involved, not on routine steps
 **Mistake:** "Review the quality" instead of "does this satisfy each acceptance condition?"
 
 ## R7 — Handoffs and targeted returns
 
 **What:** Rules for splitting work across agents. Skip this pointer for a single agent.
-**API:** no orchestration in the library as of v0.2.0. Each worker is its own `Harness` with its
+**API:** no orchestration in the library as of v0.3.0. Each worker is its own `Harness` with its
 own `ToolRegistry`, `budget`, and scope. The calling code owns the order of work.
 ```yaml
 objective: Verify the authentication fix.

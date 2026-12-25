@@ -72,7 +72,7 @@ On failure: retry once, then degrade().
 
 ```
 Using safe-agent-harness P9, set the Tracer sink with <Langfuse /
-LangSmith / OpenTelemetry>. Add alerts for cost spikes, tool failure rate over
+LangSmith / OpenTelemetry>, and tee it to a LiveView for local runs. Add alerts for cost spikes, tool failure rate over
 <N>%, and approval denials. Keep secrets and raw PII out of traces.
 ```
 
@@ -125,51 +125,50 @@ enforced in code and where (tool registry, args model, approver).
 
 ```
 Using safe-agent-harness R2, rework the results of <tool or all tools> in
-<path>. Each result is JSON with a status that separates ok, a real failure,
-and an environment failure. Create tools return the resource ID. Check tools
-keep the exit code and failing output. Store full logs at <location> and
-return a short summary with a reference.
+<path> to return ToolResult. status separates ok, a real failure, and an
+environment failure. Create tools set resource_id. Check tools keep the exit
+code and failing output in data. Store full logs at <location> and set
+log_ref.
 ```
 
 ## 15. Add a task record and memory (R3)
 
 ```
-Using safe-agent-harness R3, add a durable task record to this agent with
-confirmed facts, rejected hypotheses and their evidence, next steps, and
-unverified items. Store it at <path / table>. Say which facts are looked up
-live by a tool instead of remembered. Give each memory entry a scope, a
-source, a date, and an expiry.
+Using safe-agent-harness R3, add a TaskRecord at <path> to this agent, pass it
+as Harness(record=...), and register record.tools(). For knowledge that
+outlasts a task, add a MemoryStore at <path> and give each entry a source and
+an expires date. Say which facts are looked up live by a tool instead of
+remembered.
 ```
 
 ## 16. Stop honestly (R4)
 
 ```
-Using safe-agent-harness R4, make this agent end every run in one named
-outcome: success, blocked, budget, or stalled. Derive budget and error stops
-from the degraded trace event and FailureLog. Add stall detection: stop after
-<N> repeated identical tool calls or <N> checks with no change. Feedback after
-a failed check must say what passed and what broke.
+Using safe-agent-harness R4, make the caller of this agent run it with
+structured=True and report RunResult.stop_reason and RunResult.unresolved, not
+just the answer text. Set stall_after=<N> on the Harness. Feedback after a
+failed check must say what passed and what broke.
 ```
 
 ## 17. Make recovery safe (R5)
 
 ```
 Using safe-agent-harness R5, make <tool> safe to retry and this agent safe to
-resume. Pass the idempotency key through to <external system>, or look up
-earlier attempts by <stable identifier> before acting. Run with checkpoint=
-and show the resume path. Before the next action after a resume, re-check
-<branch / version / credentials / acceptance conditions>.
+resume. Add a reconcile= function that looks up earlier attempts in
+<external system> by <stable identifier>, and pass the idempotency key through
+to it. Raise NotExecuted where the action definitely did not happen. Set undo=.
+Run with checkpoint= and show the resume path. Before the next action after a
+resume, re-check <branch / version / credentials / acceptance conditions>.
 ```
 
 ## 18. Verify independently (R6)
 
 ```
-Using safe-agent-harness R6, add a verification step for this agent. The
-verifier is a separate Harness with read-only tools. It gets the contract at
-<path> and the artifact reference, and returns a verdict per acceptance
-condition, evidence references, and what it could not verify. The executor's
-tools must not be able to edit <acceptance checks path>. Record the artifact
-version the verdict applies to.
+Using safe-agent-harness R6, add Harness(verifier=...) to this agent. The
+verifier checks the contract at <path> by <running a command / a separate
+read-only Harness> and returns a Verdict with a reason for each failed
+acceptance condition and the artifact version it checked. Set verify_retries
+to <N>. The executor's tools must not be able to edit <acceptance checks path>.
 ```
 
 ## 19. Split work across agents (R7)
