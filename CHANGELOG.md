@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The skill gains seven reliability pointers, R1–R7: task contract, observable tool results, state and memory, evidence loops, recovery, verification, and handoffs. They sit beside the ten safety pointers. No library code changed; each pointer says where v0.2.0 has no API and the practice lives in your code.
+  - `prompts.md` adds prompts 13–19, one per reliability task.
+  - `/audit` scores R1–R7 as well as P1–P10.
+  - The README documents `checkpoint=`, `resume()`, `RunResult`, `CostBudget`, and `OllamaClient`, and its quick start passes an `idempotency_key`.
 - `AnthropicClient` prices every current Claude model: Fable 5.1/5, Opus 5.5/5/4.8/4.7/4.6, Sonnet 5.5/5/4.6/4.5, and Haiku 4.5.
   - Sonnet 5 was listed at $3/$15; it is $2/$10.
   - Cache reads and writes are billed. Writes cost 1.25x input.

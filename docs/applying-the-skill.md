@@ -5,7 +5,7 @@ Agent = Model + Harness. The model proposes actions. The harness decides what ru
 This note is the helper layer on top of the skill. The rules themselves stay in:
 
 - [SKILL.md](../skills/safe-agent-harness/SKILL.md) — routing, library API, build order, exit checklist
-- [pointers.md](../skills/safe-agent-harness/references/pointers.md) — P1–P10, read only the sections the routing table names
+- [pointers.md](../skills/safe-agent-harness/references/pointers.md) — safety pointers P1–P10 and reliability pointers R1–R7, read only the sections the routing table names
 - [prompts.md](../skills/safe-agent-harness/references/prompts.md) — copy-paste prompts for each task
 - [Slide deck](../slides/safe-agent-harness.pptx) — the same material, with speaker notes
 
@@ -57,6 +57,23 @@ Use the skill whenever the task involves an agent, even if you never say "safety
 
 Also use it for MCP tools, function calling, agent loops, human-in-the-loop approval, and PII in agent output.
 
+### When the problem is reliability, not safety
+
+The ten pointers above stop an agent doing damage. Seven more keep long work correct. Use them when the agent is safe but the result still cannot be trusted:
+
+| If you see... | Pointer | What to do |
+|---|---|---|
+| The agent says "done" but the task is not | R1, R6 | Write acceptance conditions first; check them with something other than the agent that did the work |
+| A failed check that might be a broken environment | R2 | Return structured tool results that separate a real failure from an environment failure |
+| The agent repeats work, forgets, or uses stale facts | R3 | Keep a task record outside the context window; look up fast-changing facts with a tool |
+| A run that ends with no clear reason | R4 | Name the stop: success, budget, stall, or blocked |
+| A duplicate action after a timeout or restart | R5 | Find out whether the write happened before sending it again; `checkpoint=` and `resume()` |
+| Several agents overlapping or redoing each other's work | R7 | Hand over a small work package; send back only the unit that failed |
+
+v0.2.0 has no API for some of these, such as a contract object, stall detection, or orchestration. Each pointer in [pointers.md](../skills/safe-agent-harness/references/pointers.md) says what the library gives you and what belongs in your own code.
+
+Start small: one contract, one agent, a reproducible environment, a task record, a bounded loop, one verification command, and a delivery with evidence. Add workers or a workflow engine only to fix a failure you can name.
+
 Risk tier, when the blast radius is unclear: ask "Can this be undone without contacting anyone?" Yes → `Risk.WRITE`. No → `Risk.IRREVERSIBLE`.
 
 In Cursor, after `init --cursor`, type `/` for the commands or mention `@safe-agent-harness`. The rule also attaches when you edit agent or tool files. You can paste a prompt from [prompts.md](../skills/safe-agent-harness/references/prompts.md) and fill the angle brackets.
@@ -82,7 +99,7 @@ Follow this order. Each step is a pointer the skill already defines. Extend the 
 | `/new-agent <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4, then the rest |
 | `/add-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
 | `/harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
-| `/audit <path>` | Scores code against P1–P10 with evidence and a fix list | all |
+| `/audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
 | `/review-pr [diff]` | Blocking and non-blocking findings | all |
 | `/evals <agent>` | Generates about 30 eval cases, including attacks, and a CI gate | 10 |
 | `/debug-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
@@ -110,6 +127,15 @@ Mark each item done, n/a, or TODO before you call the agent finished:
 - [ ] `OutputValidator` on the harness (P8)
 - [ ] Tracer sink is a real backend; failures persisted (P9)
 - [ ] Eval suite with attack cases gates CI (P10)
+
+For long or multi-step work, also:
+
+- [ ] Contract with acceptance conditions written before building (R1)
+- [ ] Tool results separate environment failures from real failures (R2)
+- [ ] Task record kept outside the context window (R3)
+- [ ] Run reports success, blocked, budget, or stalled (R4)
+- [ ] Writes are reconciled, not blindly retried (R5)
+- [ ] Acceptance check is independent of the executor (R6)
 
 ## Worked application: the support agent
 
