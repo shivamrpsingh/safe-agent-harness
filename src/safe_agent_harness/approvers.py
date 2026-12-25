@@ -1,26 +1,75 @@
-"""P4 approvers for irreversible actions. Every approver fails closed."""
+"""P4 approvers for irreversible actions. Every approver fails closed.
+
+An approver is called as `approver(tool, args)`. One that takes a third argument also
+receives an `ApprovalRequest`: the task, what the tool does, the recent steps, and how to
+undo the action, so a person can decide on evidence.
+"""
 
 from __future__ import annotations
 
+import inspect
 from typing import Callable
 
-Approver = Callable[[str, dict], bool]
+from pydantic import BaseModel, Field
+
+Approver = Callable[..., bool]
 
 
-def deny_all(tool: str, args: dict) -> bool:
+class ApprovalRequest(BaseModel):
+    """What a person needs to see before saying yes."""
+
+    tool: str
+    args: dict
+    risk: str = "irreversible"
+    description: str = ""                               # what the tool does
+    task: str = ""                                      # what the agent was asked to do
+    recent: list[str] = Field(default_factory=list)     # the last steps the agent took
+    undo: str = ""                                      # how to reverse it, if that is possible
+    trace_id: str = ""
+
+
+def accepts_request(fn: Callable) -> bool:
+    """True if `fn` takes a third positional argument for the ApprovalRequest."""
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind is p.VAR_POSITIONAL for p in params):
+        return True
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 3
+
+
+def ask(approver: Callable, tool: str, args: dict, request: ApprovalRequest | None) -> bool:
+    """Call an approver with or without the request, whichever it accepts."""
+    if accepts_request(approver):
+        return bool(approver(tool, args, request))
+    return bool(approver(tool, args))
+
+
+def deny_all(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
     """Default. Nothing irreversible ever runs."""
     return False
 
 
-def allow_all(tool: str, args: dict) -> bool:
+def allow_all(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
     """Tests and local development only. Never use in production."""
     return True
 
 
-def cli_approver(tool: str, args: dict) -> bool:
+def cli_approver(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
     """Ask in the terminal. Anything but 'y' denies."""
+    lines = [f"\nApprove {tool}({args})?"]
+    if request is not None:
+        if request.task:
+            lines.append(f"  Task:         {request.task}")
+        if request.description:
+            lines.append(f"  What it does: {request.description}")
+        for step in request.recent:
+            lines.append(f"  Earlier step: {step}")
+        lines.append(f"  Undo:         {request.undo or 'not stated'}")
     try:
-        answer = input(f"\nApprove {tool}({args})? [y/N] ")
+        answer = input("\n".join(lines) + "\n[y/N] ")
     except EOFError:
         return False
     return answer.strip().lower() == "y"
@@ -32,12 +81,12 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
 
     Example: policy_approver({"refund": lambda a: a["amount"] <= 50}, escalate=cli_approver)
     """
-    def approve(tool: str, args: dict) -> bool:
+    def approve(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
         rule = rules.get(tool)
         try:
             if rule and rule(args):
                 return True
         except Exception:  # noqa: BLE001 - a broken rule escalates, never approves
             pass
-        return escalate(tool, args)
+        return ask(escalate, tool, args, request)
     return approve
