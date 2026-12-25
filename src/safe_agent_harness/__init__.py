@@ -15,8 +15,9 @@ from .guards import (OutputRejected, OutputValidator, redact, scan_injection,
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
 from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
 from .sandbox import run_in_sandbox
+from .viz import FileSink, LiveView
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Harness", "Tool", "ToolRegistry", "tool", "Risk",
@@ -31,5 +32,6 @@ __all__ = [
     "RunResult",
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
+    "LiveView", "FileSink",
     "__version__",
 ]
