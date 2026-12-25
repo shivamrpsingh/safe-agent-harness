@@ -9,7 +9,7 @@ from .core import (KILL_SWITCH_ENV, Budget, BudgetExceeded, CostBudget, FailureL
                    MemorySink, NotExecuted, Risk, RateLimiter, RunResult, SessionMemory, Stalled,
                    Tool, ToolRegistry, ToolResult, Tracer, TransientError, Verdict,
                    call_with_retry, tool)
-from .evals import EvalCase, EvalReport, run_evals
+from .evals import EvalCase, EvalReport, draft_cases_from_failures, run_evals
 from .guards import (OutputRejected, OutputValidator, redact, scan_injection,
                      wrap_tool_output)
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
@@ -30,6 +30,6 @@ __all__ = [
     "AnthropicClient", "FakeModel", "ModelRefused", "OllamaClient",
     "RunResult",
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
-    "EvalCase", "EvalReport", "run_evals",
+    "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
     "__version__",
 ]
