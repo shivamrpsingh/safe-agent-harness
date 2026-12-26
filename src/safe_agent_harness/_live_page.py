@@ -84,7 +84,8 @@ h2 { font-size: 12px; margin: 0 0 10px; font-weight: 600; color: var(--ink-2);
 .ic.info { background: transparent; border: 1.5px solid var(--axis); color: var(--ink-2); }
 
 /* story */
-.rows { list-style: none; margin: 0; padding: 0; }
+.rows { list-style: none; margin: 0; padding: 0 6px 0 0; max-height: max(240px, calc(100vh - 425px));
+  overflow-y: auto; }  /* the newest step stays on screen without scrolling the page */
 .row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px;
   padding: 9px 0; border-top: 1px solid var(--grid); }
 .row:first-child { border-top: 0; }
@@ -173,6 +174,7 @@ const LABEL = { good: "OK", bad: "Blocked or failed", warn: "Warning", wait: "Wa
 
 const runs = new Map();
 let order = [], selected = null, follow = true, queued = false;
+let stick = true, storyTop = 0;      // keep the newest step in view unless the reader scrolled up
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -319,7 +321,7 @@ function render() {
   bar.replaceChildren(...order.slice(-12).reverse().map((id) => {
     const r = runs.get(id), o = outcome(r);
     return h("button", { class: "run", "aria-pressed": String(id === selected),
-                         title: r.task, onclick: () => { selected = id; follow = id === order[order.length - 1]; render(); } },
+                         title: r.task, onclick: () => { selected = id; follow = id === order[order.length - 1]; stick = true; render(); } },
              o.big + ": " + short(r.task || id, 44));
   }));
   const r = runs.get(selected);
@@ -337,7 +339,7 @@ function render() {
              h("div", { class: "now" }, i === idx ? (r.status === "degraded" ? "Stopped here" : r.note) : ""));
   }));
 
-  const story = h("ol", { class: "rows" }, r.rows.map((x) =>
+  const story = h("ol", { class: "rows", id: "story", tabindex: "0", "aria-label": "Steps, oldest first" }, r.rows.map((x) =>
     h("li", { class: "row" }, icon(x.kind),
       h("div", {}, h("div", { class: "text" }, x.text, x.chip ? h("span", { class: "chip " + x.chip }, x.chip) : null),
         x.detail ? h("div", { class: "detail" + (x.mono ? " mono" : "") }, x.detail) : null),
@@ -371,6 +373,11 @@ function render() {
   document.getElementById("app").replaceChildren(
     h("div", { class: "card" }, h("p", { class: "task" }, h("b", {}, "Task: "), r.task || "(none)"), pipe),
     h("div", { class: "cols" }, h("div", { class: "card" }, h("h2", {}, "What happened"), story, table), rail));
+  story.scrollTop = stick ? story.scrollHeight : storyTop;
+  story.addEventListener("scroll", () => {
+    storyTop = story.scrollTop;
+    stick = story.scrollHeight - story.scrollTop - story.clientHeight < 40;
+  });
 }
 
 function onEvent(e) {
