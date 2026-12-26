@@ -1,7 +1,7 @@
 ---
 description: Review agent code changes against the P-all checklist
 ---
-Use the safe-agent-harness skill, P-all section of references/pointers.md.
+Use the sarathi skill, P-all section of references/pointers.md.
 
 Review: $ARGUMENTS (or the current diff if empty)
 

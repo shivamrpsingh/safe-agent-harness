@@ -1,7 +1,7 @@
 ---
-description: Scaffold a new safe agent with safe-agent-harness
+description: Scaffold a new safe agent with the safe_agent_harness library
 ---
-Use the safe-agent-harness skill (skills/safe-agent-harness/SKILL.md).
+Use the sarathi skill.
 
 Scaffold a new agent for: $ARGUMENTS
 

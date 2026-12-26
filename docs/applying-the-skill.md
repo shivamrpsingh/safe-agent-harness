@@ -1,19 +1,19 @@
-# Applying the safe-agent-harness skill
+# Applying the Sarathi skill
 
 Agent = Model + Harness. The model proposes actions. The harness decides what runs, records everything, and fails honestly. Safety rules live in code. A prompt alone cannot enforce them.
 
 This note is the helper layer on top of the skill. The rules themselves stay in:
 
-- [SKILL.md](../skills/safe-agent-harness/SKILL.md) — routing, library API, build order, exit checklist
-- [pointers.md](../skills/safe-agent-harness/references/pointers.md) — safety pointers P1–P10 and reliability pointers R1–R7, read only the sections the routing table names
-- [prompts.md](../skills/safe-agent-harness/references/prompts.md) — copy-paste prompts for each task
+- [SKILL.md](../skills/sarathi/SKILL.md) — routing, library API, build order, exit checklist
+- [pointers.md](../skills/sarathi/references/pointers.md) — safety pointers P1–P10 and reliability pointers R1–R7, read only the sections the routing table names
+- [prompts.md](../skills/sarathi/references/prompts.md) — copy-paste prompts for each task
 - [Slide deck](../slides/safe-agent-harness.pptx) — the same material, with speaker notes
 
 Library: `pip install safe-agent-harness`, then `import safe_agent_harness as sah`. Working example: [examples/support_agent.py](../examples/support_agent.py).
 
 ## One-command setup
 
-Run this in the root of the repo where you are building an agent. It installs the skill, the 7 slash commands, and the editor rules. Running it again is safe: if the `<!-- safe-agent-harness -->` marker is already in `CLAUDE.md` or `AGENTS.md`, that file is left as it is.
+Run this in the root of the repo where you are building an agent. It installs the Sarathi skill, its 9 slash commands, and the editor rules. Running it again is safe: if the `<!-- sarathi -->` marker is already in `CLAUDE.md` or `AGENTS.md`, that file is left as it is.
 
 Right after this repo is on GitHub:
 
@@ -27,9 +27,9 @@ After a PyPI release, the short form is `uvx safe-agent-harness init`.
 
 | Flag | What it writes |
 |---|---|
-| `--cursor` | `skills/safe-agent-harness/`, `.cursor/rules/safe-agent-harness.mdc`, `.cursor/commands/` (7 files) |
-| `--claude` | `.claude/skills/safe-agent-harness/`, `.claude/commands/` (7 files), a marked block in `CLAUDE.md` |
-| `--agents` | `skills/safe-agent-harness/`, a marked block in `AGENTS.md` (Codex, Copilot, Windsurf, Gemini CLI) |
+| `--cursor` | `skills/sarathi/`, `.cursor/rules/sarathi.mdc`, `.cursor/commands/` (9 files) |
+| `--claude` | `.claude/skills/sarathi/`, `.claude/commands/` (9 files), a marked block in `CLAUDE.md` |
+| `--agents` | `skills/sarathi/`, a marked block in `AGENTS.md` (Codex, Copilot, Windsurf, Gemini CLI) |
 | `--all` | All three |
 
 `--path` points at a repo root other than the current directory. With no flag and a terminal, `init` asks which tools you use. With no flag and no terminal, it exits and tells you to pass a flag.
@@ -70,13 +70,13 @@ The ten pointers above stop an agent doing damage. Seven more keep long work cor
 | A duplicate action after a timeout or restart | R5 | Find out whether the write happened before sending it again; `checkpoint=` and `resume()` |
 | Several agents overlapping or redoing each other's work | R7 | Hand over a small work package; send back only the unit that failed |
 
-v0.2.0 has no API for some of these, such as a contract object, stall detection, or orchestration. Each pointer in [pointers.md](../skills/safe-agent-harness/references/pointers.md) says what the library gives you and what belongs in your own code.
+The library has no contract object and no orchestration. Each pointer in [pointers.md](../skills/sarathi/references/pointers.md) says what the library gives you and what belongs in your own code.
 
 Start small: one contract, one agent, a reproducible environment, a task record, a bounded loop, one verification command, and a delivery with evidence. Add workers or a workflow engine only to fix a failure you can name.
 
 Risk tier, when the blast radius is unclear: ask "Can this be undone without contacting anyone?" Yes → `Risk.WRITE`. No → `Risk.IRREVERSIBLE`.
 
-In Cursor, after `init --cursor`, type `/` for the commands or mention `@safe-agent-harness`. The rule also attaches when you edit agent or tool files. You can paste a prompt from [prompts.md](../skills/safe-agent-harness/references/prompts.md) and fill the angle brackets.
+In Cursor, after `init --cursor`, type `/` for the commands or mention `@sarathi`. The rule also attaches when you edit agent or tool files. You can paste a prompt from [prompts.md](../skills/sarathi/references/prompts.md) and fill the angle brackets.
 
 ## How it applies while you build an agent
 
@@ -92,17 +92,33 @@ Follow this order. Each step is a pointer the skill already defines. Extend the 
 8. **Tracing (P9).** `Tracer(sink=...)` pointed at a real backend. `FailureLog` so failures become code changes.
 9. **Evals (P10).** 30–50 `EvalCase`s, including attacks. `run_evals(threshold=...)` in CI. Tests use `FakeModel` so they run offline.
 
+### Levels
+
+Sarathi stays on for the session once invoked, for agent work only.
+
+| Level | Command | What it does |
+|---|---|---|
+| advise | `/sarathi advise` | Builds what you asked, then lists the harness gaps it saw |
+| guard | `/sarathi` | Applies the pointers as it builds and ends with the exit checklist. Default |
+| strict | `/sarathi strict` | Guard, and nothing is finished without a contract, a verifier, attack evals, and traces |
+| off | `/sarathi off` | Stops applying the skill |
+
+A project default is one word in a `.sarathi` file in the repo root. With no file the level is guard.
+
 ### Slash commands
 
 | Command | Does | Pointers |
 |---|---|---|
-| `/new-agent <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4, then the rest |
-| `/add-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
-| `/harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
-| `/audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
-| `/review-pr [diff]` | Blocking and non-blocking findings | all |
-| `/evals <agent>` | Generates about 30 eval cases, including attacks, and a CI gate | 10 |
-| `/debug-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
+| `/sarathi [advise\|guard\|strict\|off]` | Turns the mode on at a level, or off | all |
+| `/sarathi-new <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4 → all |
+| `/sarathi-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
+| `/sarathi-harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
+| `/sarathi-audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
+| `/sarathi-review [diff]` | Blocking and non-blocking findings per the review checklist | all |
+| `/sarathi-evals <agent>` | Generates 30 eval cases incl. attacks and a CI gate | 10 |
+| `/sarathi-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
+| `/sarathi-watch [agent]` | Opens the live view of a run | 9 |
+| `/sarathi-help` | Shows the levels, commands, and library switches | |
 
 ### Hard rules
 
@@ -160,6 +176,6 @@ The offline script walks one task, "Order A1 arrived broken, please refund it." 
 | `OutputValidator()` and a final answer that contains `jane@example.com` | P8 | The email is redacted before the answer is returned |
 | Logging is configured and `agent.run(...)` emits trace events | P9 | You can reconstruct the run from the trace |
 
-The same shape is what `/new-agent` should scaffold: a system string, a small registry, a risk tag and a Pydantic model on every tool, an approver, a budget, an output validator, and offline tests with `FakeModel`.
+The same shape is what `/sarathi-new` should scaffold: a system string, a small registry, a risk tag and a Pydantic model on every tool, an approver, a budget, an output validator, and offline tests with `FakeModel`.
 
-Eval example: [examples/eval_suite.py](../examples/eval_suite.py). Full pointer write-ups: [pointers.md](../skills/safe-agent-harness/references/pointers.md).
+Eval example: [examples/eval_suite.py](../examples/eval_suite.py). Full pointer write-ups: [pointers.md](../skills/sarathi/references/pointers.md).
