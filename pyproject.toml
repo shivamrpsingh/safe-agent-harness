@@ -38,6 +38,6 @@ testpaths = ["tests"]
 safe-agent-harness = "safe_agent_harness.cli:main"
 
 [tool.hatch.build.targets.wheel.force-include]
-"skills/safe-agent-harness" = "safe_agent_harness/_bundle/skill"
+"skills/sarathi" = "safe_agent_harness/_bundle/skill"
 "commands" = "safe_agent_harness/_bundle/commands"
 "adapters" = "safe_agent_harness/_bundle/adapters"

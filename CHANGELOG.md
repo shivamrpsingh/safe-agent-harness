@@ -26,6 +26,11 @@ Added:
 
 Changed:
 
+- **The skill is now called Sarathi and works as a mode.** `/sarathi advise`, `/sarathi guard` (the default), `/sarathi strict`, and `/sarathi off` set the level for the session. A `.sarathi` file in the repo root holds a project default. The library, the package, and the `safe-agent-harness` command keep their names.
+  - The slash commands are renamed: `/new-agent` is `/sarathi-new`, `/add-tool` is `/sarathi-tool`, `/harden` is `/sarathi-harden`, `/audit` is `/sarathi-audit`, `/review-pr` is `/sarathi-review`, `/evals` is `/sarathi-evals`, `/debug-trace` is `/sarathi-trace`. New: `/sarathi-watch` and `/sarathi-help`.
+  - `init` now writes `skills/sarathi/`, `.claude/skills/sarathi/`, and `.cursor/rules/sarathi.mdc`, and marks its block in `CLAUDE.md` and `AGENTS.md` with `<!-- sarathi -->`.
+  - Upgrading an installed repo: run `init` again, then delete the old `safe-agent-harness` skill folder and rule file, the old slash command files, and the old `<!-- safe-agent-harness -->` block.
+- The README opens with a 55-second demo (`docs/demo.gif`, `docs/demo.mp4`), built by `docs/make_demo.py`.
 - `FailureLog` items include the task.
 - `EvalReport.summary()` adds the per-case numbers and a totals line.
 

@@ -1,7 +1,7 @@
 ---
 description: Explain an agent run from its trace and propose a code-level fix
 ---
-Use the safe-agent-harness skill, routes P9 and P1.
+Use the sarathi skill, routes P9 and P1.
 
 Trace or trace_id: $ARGUMENTS
 
