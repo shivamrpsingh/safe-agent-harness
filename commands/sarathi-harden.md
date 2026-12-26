@@ -1,7 +1,7 @@
 ---
 description: Harden an existing agent against injection, runaway cost, and data leaks
 ---
-Use the safe-agent-harness skill, routes P5, P6, P7, P8.
+Use the sarathi skill, routes P5, P6, P7, P8.
 
 Harden: $ARGUMENTS
 

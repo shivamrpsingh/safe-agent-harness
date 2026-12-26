@@ -1,9 +1,13 @@
 ---
-name: safe-agent-harness
-description: Design, build, review, test, or harden an LLM agent so it is safe, observable, and reliable on long tasks, using the safe_agent_harness Python library, with 10 safety pointers (harness, scope, least privilege, risk tiers, input distrust, sandboxing, hard limits, output validation, observability, evals) and 7 reliability pointers (task contract, observable tool results, state and memory, evidence loops, recovery, verification, handoffs). Use whenever the task involves an AI agent, tool calling, MCP tools, agent loops, prompt injection, sandboxing, cost or rate limits, human approval, PII redaction, agent evals, checkpoints or resuming a run, duplicate or retried actions, agent memory, multi-agent handoffs, or an agent that says "done" without proof, even if the user doesn't say "safety" or "harness". Also use it when reviewing a PR that adds or changes agent tools.
+name: sarathi
+description: Sarathi mode for LLM agents. Design, build, review, test, or harden an agent so it is safe, observable, and reliable on long tasks, using the safe_agent_harness Python library, with 10 safety pointers (harness, scope, least privilege, risk tiers, input distrust, sandboxing, hard limits, output validation, observability, evals) and 7 reliability pointers (task contract, observable tool results, state and memory, evidence loops, recovery, verification, handoffs). Use whenever the task involves an AI agent, tool calling, MCP tools, agent loops, prompt injection, sandboxing, cost or rate limits, human approval, PII redaction, agent evals, checkpoints or resuming a run, duplicate or retried actions, agent memory, multi-agent handoffs, or an agent that says "done" without proof, even if the user doesn't say "safety" or "harness". Also use it when reviewing a PR that adds or changes agent tools. Levels are advise, guard (default), strict.
+argument-hint: "[advise|guard|strict|off]"
 ---
 
-# Safe agent harness
+# Sarathi
+
+A sarathi is a charioteer: one driver, many horses, every rein in hand. The horses here are an
+agent's tools, and the reins are the harness.
 
 Agent = Model + Harness. The model proposes actions. The harness decides what runs,
 records everything, and fails honestly. Safety rules live in code, never only in a prompt.
@@ -14,6 +18,40 @@ without anyone reconstructing the work.
 
 Library: `pip install safe-agent-harness` → `import safe_agent_harness as sah`.
 Working example: `examples/support_agent.py`. Eval example: `examples/eval_suite.py`.
+
+## Mode
+
+Sarathi stays on for the whole session once it is invoked. It applies to agent work only and
+does not change how you handle unrelated code.
+
+| Level | Behavior |
+|---|---|
+| **advise** | Build what was asked and do not restructure it. End with a short list of the harness gaps you saw, each with its pointer. |
+| **guard** | The default. Apply the pointers as you build: every tool gets a strict schema and a risk tier, irreversible tools get an approver and a `reconcile`, every run gets a budget. End with the exit checklist. |
+| **strict** | Guard, and nothing is called finished without a written contract, a verifier, eval cases that include attacks, and a trace sink. Push back on any tool wider than the agent's purpose. In a review, a blocking item blocks. |
+
+- Switch level with `/sarathi advise`, `/sarathi guard`, or `/sarathi strict`.
+- Turn it off with `/sarathi off`, "stop sarathi", or "normal mode". `/sarathi` turns it back on.
+- The project default is one word in a `.sarathi` file in the repo root: `advise`, `guard`,
+  `strict`, or `off`. With no file, the level is `guard`. Write the file only when the user
+  asks to make a level the default.
+- When the level changes, say so in one line and carry on.
+- Off means off: do not apply the pointers or add the checklist. If you then see an
+  irreversible action with no approval step, say so once, in one line.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `/sarathi-new <description>` | Scaffolds a complete agent plus offline tests |
+| `/sarathi-tool <description>` | Adds a validated, risk-tiered tool plus eval cases |
+| `/sarathi-harden <path>` | Adds injection handling, sandbox, limits, output validation |
+| `/sarathi-audit <path>` | Scores code against P1–P10 and R1–R7 with evidence |
+| `/sarathi-review [diff]` | Blocking and non-blocking findings on a change |
+| `/sarathi-evals <agent>` | Generates eval cases, including attacks, and a CI gate |
+| `/sarathi-trace <trace>` | Explains a run and proposes a code-level fix |
+| `/sarathi-watch [agent]` | Opens the live view of a run |
+| `/sarathi-help` | Shows the levels, commands, and library switches |
 
 ## How to use this skill
 
