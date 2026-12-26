@@ -18,9 +18,10 @@ def _bundle():
     if b.is_dir():
         return {"skill": b / "skill", "commands": b / "commands", "adapters": b / "adapters"}
     repo = Path(__file__).resolve().parents[2]
-    return {"skill": repo / "skills" / "safe-agent-harness",
+    return {"skill": repo / "skills" / SKILL,
             "commands": repo / "commands", "adapters": repo / "adapters"}
-MARK = "<!-- safe-agent-harness -->"
+SKILL = "sarathi"
+MARK = "<!-- sarathi -->"
 
 
 def _copy_tree(src, dst: Path) -> None:
@@ -45,20 +46,21 @@ def install(root: Path, claude: bool, cursor: bool, agents: bool) -> list[str]:
     done = []
     B = _bundle()
     adapters = B["adapters"]
+    count = sum(1 for _ in B["commands"].iterdir())
     if cursor or agents:
-        _copy_tree(B["skill"], root / "skills" / "safe-agent-harness")
-        done.append("skills/safe-agent-harness/")
+        _copy_tree(B["skill"], root / "skills" / SKILL)
+        done.append(f"skills/{SKILL}/")
     if claude:
-        _copy_tree(B["skill"], root / ".claude" / "skills" / "safe-agent-harness")
+        _copy_tree(B["skill"], root / ".claude" / "skills" / SKILL)
         _copy_tree(B["commands"], root / ".claude" / "commands")
         r = _append_once(root / "CLAUDE.md", (adapters / "CLAUDE.md.snippet").read_text())
-        done += [".claude/skills/safe-agent-harness/", ".claude/commands/ (7)", f"CLAUDE.md ({r})"]
+        done += [f".claude/skills/{SKILL}/", f".claude/commands/ ({count})", f"CLAUDE.md ({r})"]
     if cursor:
         rules = root / ".cursor" / "rules"
         rules.mkdir(parents=True, exist_ok=True)
-        (rules / "safe-agent-harness.mdc").write_text((adapters / "cursor-rule.mdc").read_text())
+        (rules / f"{SKILL}.mdc").write_text((adapters / "cursor-rule.mdc").read_text())
         _copy_tree(B["commands"], root / ".cursor" / "commands")
-        done += [".cursor/rules/safe-agent-harness.mdc", ".cursor/commands/ (7)"]
+        done += [f".cursor/rules/{SKILL}.mdc", f".cursor/commands/ ({count})"]
     if agents:
         r = _append_once(root / "AGENTS.md", (adapters / "AGENTS.md.snippet").read_text())
         done.append(f"AGENTS.md ({r})")
@@ -124,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(a.path).resolve()
     for line in install(root, claude, cursor, agents):
         print(f"  + {line}")
-    print("\nDone. Try: /new-agent a support agent that looks up orders and issues refunds")
+    print("\nDone. Try: /sarathi-new a support agent that looks up orders and issues refunds\n      /sarathi-help lists the levels and commands.")
     return 0
 
 

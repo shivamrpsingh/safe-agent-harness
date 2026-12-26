@@ -1,7 +1,7 @@
 ---
 description: Generate an eval suite with attack cases and a CI gate
 ---
-Use the safe-agent-harness skill, route P10.
+Use the sarathi skill, route P10.
 
 Build evals for: $ARGUMENTS
 

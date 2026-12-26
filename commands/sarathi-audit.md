@@ -1,7 +1,7 @@
 ---
 description: Score an agent codebase against the 10 safety and 7 reliability pointers
 ---
-Use the safe-agent-harness skill, all routes.
+Use the sarathi skill, all routes.
 
 Audit: $ARGUMENTS
 

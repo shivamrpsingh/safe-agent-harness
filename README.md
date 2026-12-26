@@ -7,15 +7,20 @@ full tracing, and an eval harness.
 
 > Agent = Model + Harness. The model proposes. The harness decides what runs.
 
+![A 55-second tour: the code for a refund tool, then three runs in the live view](docs/demo.gif)
+
+The same tour as a [video file](docs/demo.mp4). It is built by `python docs/make_demo.py`
+from the real live view and needs no API key.
+
 It covers two things. **Safety:** the agent cannot take an action it was not allowed to
 take. **Reliability:** on long tasks you can see why a result is acceptable, what is
 unresolved when a run fails, and where to pick up when it resumes.
 
 - **Library:** `pip install safe-agent-harness`, works with Claude, Ollama (`safe-agent-harness[ollama]`), or any model
-- **Skill:** drop-in `SKILL.md` that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way
+- **Sarathi:** the skill that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way. It is a mode you switch on, off, or to a stricter level
 - **Setup:** `uvx safe-agent-harness init` wires it into Claude Code, Cursor, or AGENTS.md in one step
 - **Live view:** `safe-agent-harness watch` opens a page that shows a run as it happens
-- **Commands:** `/new-agent`, `/add-tool`, `/harden`, `/audit`, `/review-pr`, `/evals`, `/debug-trace`
+- **Commands:** `/sarathi`, `/sarathi-new`, `/sarathi-tool`, `/sarathi-harden`, `/sarathi-audit`, `/sarathi-review`, `/sarathi-evals`, `/sarathi-trace`, `/sarathi-watch`, `/sarathi-help`
 
 Only dependency: Pydantic. MIT licensed.
 
@@ -63,7 +68,7 @@ code. Where it has no API yet, the practice lives in your own code, and the tabl
 | R7 | Handoffs and targeted returns | How do several agents share work without redoing it? | One `Harness` per worker; no orchestration yet |
 
 Full write-ups, with a checklist and a common mistake for each, are in
-[pointers.md](skills/safe-agent-harness/references/pointers.md).
+[pointers.md](skills/sarathi/references/pointers.md).
 
 ---
 
@@ -164,7 +169,7 @@ Live with Claude: `export ANTHROPIC_API_KEY=...` then
 
 ---
 
-## Use it as a skill in your AI coding tool
+## Sarathi: use it as a skill in your AI coding tool
 
 The skill teaches your assistant to build agents with this library and these rules.
 It activates automatically on agent-related work, or you can call it directly.
@@ -196,18 +201,19 @@ and then `safe-agent-harness init`. Safe to rerun: it won't duplicate entries.
 
 ```bash
 mkdir -p .claude/skills .claude/commands
-cp -r skills/safe-agent-harness .claude/skills/
+cp -r skills/sarathi .claude/skills/
 cp commands/*.md .claude/commands/
 cat adapters/CLAUDE.md.snippet >> CLAUDE.md
 ```
 
 Call it:
 ```
-/new-agent a support agent that looks up orders and issues refunds
-/add-tool send_invoice that emails an invoice through SendGrid
-/audit src/agents/
+/sarathi-new a support agent that looks up orders and issues refunds
+/sarathi-tool send_invoice that emails an invoice through SendGrid
+/sarathi-audit src/agents/
+/sarathi strict
 ```
-Or just ask: "Use the safe-agent-harness skill to add a web search tool."
+Or just ask: "Use the sarathi skill to add a web search tool."
 </details>
 
 <details><summary>Cursor</summary>
@@ -215,12 +221,12 @@ Or just ask: "Use the safe-agent-harness skill to add a web search tool."
 
 ```bash
 mkdir -p .cursor/rules .cursor/commands
-cp adapters/cursor-rule.mdc .cursor/rules/safe-agent-harness.mdc
+cp adapters/cursor-rule.mdc .cursor/rules/sarathi.mdc
 cp commands/*.md .cursor/commands/
 ```
-Keep `skills/safe-agent-harness/` in the repo root; the rule points there. The rule
+Keep `skills/sarathi/` in the repo root; the rule points there. The rule
 auto-attaches when you edit agent or tool files. Type `/` in chat for the commands, or
-mention `@safe-agent-harness`.
+mention `@sarathi`.
 </details>
 
 <details><summary>Codex, GitHub Copilot, Windsurf, Gemini CLI, others</summary>
@@ -230,22 +236,41 @@ cat adapters/AGENTS.md.snippet >> AGENTS.md
 # Copilot without AGENTS.md support:
 # cat adapters/AGENTS.md.snippet >> .github/copilot-instructions.md
 ```
-Then prompt: "Using safe-agent-harness, harden src/agent.py."
+Then prompt: "Using sarathi, harden src/agent.py."
 </details>
 
-Copy-paste prompts for every task are in `skills/safe-agent-harness/references/prompts.md`.
+Copy-paste prompts for every task are in `skills/sarathi/references/prompts.md`.
 
-### Available skill commands
+### Sarathi mode
+
+A sarathi is a charioteer: one driver, many horses, every rein in hand. The skill is named
+for that. Once invoked it stays on for the session, for agent work only, at one of three
+levels.
+
+| Level | Command | What it does |
+|---|---|---|
+| advise | `/sarathi advise` | Builds what you asked, then lists the harness gaps it saw |
+| guard | `/sarathi` | Applies the pointers as it builds and ends with the exit checklist. Default |
+| strict | `/sarathi strict` | Guard, and nothing is finished without a contract, a verifier, attack evals, and traces |
+| off | `/sarathi off` | Stops applying the skill. "stop sarathi" and "normal mode" also work |
+
+To set a default for a project, ask for it: the level is kept as one word in a `.sarathi`
+file in the repo root. With no file the level is guard.
+
+### Commands
 
 | Command | Does | Pointers |
 |---|---|---|
-| `/new-agent <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4 → all |
-| `/add-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
-| `/harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
-| `/audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
-| `/review-pr [diff]` | Blocking and non-blocking findings per the review checklist | all |
-| `/evals <agent>` | Generates 30 eval cases incl. attacks and a CI gate | 10 |
-| `/debug-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
+| `/sarathi [advise\|guard\|strict\|off]` | Turns the mode on at a level, or off | all |
+| `/sarathi-new <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4 → all |
+| `/sarathi-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
+| `/sarathi-harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
+| `/sarathi-audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
+| `/sarathi-review [diff]` | Blocking and non-blocking findings per the review checklist | all |
+| `/sarathi-evals <agent>` | Generates 30 eval cases incl. attacks and a CI gate | 10 |
+| `/sarathi-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
+| `/sarathi-watch [agent]` | Opens the live view of a run | 9 |
+| `/sarathi-help` | Shows the levels, commands, and library switches | |
 
 ### How the skill routes a request
 
@@ -319,10 +344,10 @@ lacks the permission.
 
 ```
 src/safe_agent_harness/   library (core, guards, sandbox, approvers, models, evals, memory, viz, cli)
-docs/                     applying-the-skill.md
+docs/                     applying-the-skill.md, demo.gif, demo.mp4, make_demo.py
 slides/                   safe-agent-harness.pptx
-skills/safe-agent-harness/ SKILL.md + references/ (pointers, prompts)
-commands/                 slash commands for Claude Code and Cursor
+skills/sarathi/           SKILL.md + references/ (pointers, prompts)
+commands/                 the sarathi-* slash commands for Claude Code and Cursor
 adapters/                 CLAUDE.md, Cursor rule, AGENTS.md snippets
 examples/                 support_agent.py, eval_suite.py, live_view.py
 tests/                    pytest suite
