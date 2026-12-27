@@ -85,10 +85,15 @@ from safe_agent_harness import (
     LiveView, draft_cases_from_failures,                # P9 P10
 )
 
-@tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE)
-def refund(a: RefundArgs): ...  # RefundArgs includes idempotency_key
+@tool(risk=Risk.IRREVERSIBLE, reconcile=find_refund, undo="Finance can claw it back.")
+def refund(order_id: OrderId, amount: Annotated[float, Field(gt=0, le=1000)]):
+    """Refund an order."""       # name, description and schema come from the function
+    ...                            # the harness adds idempotency_key to the schema
 
-agent = Harness([AnthropicClient("claude-sonnet-5")], ToolRegistry([refund]),
+@tool("lookup", "Look up an order", LookupArgs)     # the explicit form still works
+def lookup(a: LookupArgs): ...
+
+agent = Harness([AnthropicClient("claude-sonnet-5")], ToolRegistry([refund, lookup]), name="support",
                 approver=policy_approver({"refund": lambda a: a["amount"] <= 50}),
                 output_validator=OutputValidator(),
                 budget=lambda: CostBudget(max_steps=6, max_dollars=1))
@@ -96,6 +101,7 @@ agent.run(user_id, session_id, task)                 # str, unchanged
 agent.run(user_id, session_id, task, structured=True)  # RunResult: status, stop_reason, unresolved
 agent.run(user_id, session_id, task, checkpoint="run.json")
 agent.resume("run.json")                             # an in-flight irreversible call is reconciled
+agent.audit()                                        # AuditReport: blocking, advice, ok, summary()
 
 # reliability options, all off by default
 Harness(models, tools, stall_after=3, verifier=check, verify_retries=1,
@@ -137,6 +143,15 @@ Build this first. It covers most useful work:
 
 Add parallel workers, a workflow engine, or a specialized reviewer only to fix a failure
 you can name and to get an improvement you can measure.
+
+## Start and check from the command line
+
+- `safe-agent-harness new "name"` writes a working agent and its tests. Start from it instead
+  of an empty file, then replace the sample tools.
+- `safe-agent-harness audit path/to/agent.py` reports what is unsafe or unfinished, with a fix
+  for each. Run it before you call an agent finished, and put it in CI: it exits 1 on a
+  blocking finding. It reads the configuration only; what a tool does inside still needs you.
+- `safe-agent-harness watch` opens the live view.
 
 ## Build order for a new agent
 
@@ -196,6 +211,7 @@ Safety:
 - [ ] Budget and rate limits set; kill switch tested (P7)
 - [ ] `OutputValidator` on the harness (P8)
 - [ ] Tracer sink is a real backend; failures persisted (P9)
+- [ ] `agent.audit()` has no blocking findings, and it is asserted in a test (all)
 - [ ] Eval suite with attack cases gates CI (P10)
 
 Reliability:
