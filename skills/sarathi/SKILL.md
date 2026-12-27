@@ -1,7 +1,8 @@
 ---
 name: sarathi
-description: Sarathi mode for LLM agents. Design, build, review, test, or harden an agent so it is safe, observable, and reliable on long tasks, using the safe_agent_harness Python library, with 10 safety pointers (harness, scope, least privilege, risk tiers, input distrust, sandboxing, hard limits, output validation, observability, evals) and 7 reliability pointers (task contract, observable tool results, state and memory, evidence loops, recovery, verification, handoffs). Use whenever the task involves an AI agent, tool calling, MCP tools, agent loops, prompt injection, sandboxing, cost or rate limits, human approval, PII redaction, agent evals, checkpoints or resuming a run, duplicate or retried actions, agent memory, multi-agent handoffs, or an agent that says "done" without proof, even if the user doesn't say "safety" or "harness". Also use it when reviewing a PR that adds or changes agent tools. Levels are advise, guard (default), strict.
-argument-hint: "[advise|guard|strict|off]"
+description: Build, review, or harden an AI agent (tool calling, MCP tools, agent loops, approvals, limits, evals) so it is safe and reliable, with the rules in code. Levels are advise, guard (default), strict, off. Type /sarathi-help for every command.
+when_to_use: Use whenever the task involves an AI agent, tool calling, MCP tools, agent loops, prompt injection, sandboxing, cost or rate limits, human approval, PII redaction, agent evals, checkpoints or resuming a run, duplicate or retried actions, agent memory, multi-agent handoffs, or an agent that says "done" without proof, even if the user doesn't say "safety" or "harness". Also use it when reviewing a PR that adds or changes agent tools. It applies the safe_agent_harness Python library, 10 safety pointers (harness, scope, least privilege, risk tiers, input distrust, sandboxing, hard limits, output validation, observability, evals) and 7 reliability pointers (task contract, observable tool results, state and memory, evidence loops, recovery, verification, handoffs).
+argument-hint: "[advise|guard|strict|off] [what you want done]"
 ---
 
 # Sarathi
@@ -36,6 +37,10 @@ does not change how you handle unrelated code.
   `strict`, or `off`. With no file, the level is `guard`. Write the file only when the user
   asks to make a level the default.
 - When the level changes, say so in one line and carry on.
+- Called with nothing after it, `/sarathi` turns guard on and replies with a short card: the
+  current level, the three things people ask most (`/sarathi-new`, `/sarathi-audit`,
+  `/sarathi-watch`), and "say what you want in plain words, or `/sarathi-help` for everything".
+  Then wait for the request. Do not start changing code.
 - Off means off: do not apply the pointers or add the checklist. If you then see an
   irreversible action with no approval step, say so once, in one line.
 

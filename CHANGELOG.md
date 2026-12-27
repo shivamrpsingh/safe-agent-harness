@@ -30,6 +30,7 @@ Changed:
   - The slash commands are renamed: `/new-agent` is `/sarathi-new`, `/add-tool` is `/sarathi-tool`, `/harden` is `/sarathi-harden`, `/audit` is `/sarathi-audit`, `/review-pr` is `/sarathi-review`, `/evals` is `/sarathi-evals`, `/debug-trace` is `/sarathi-trace`. New: `/sarathi-watch` and `/sarathi-help`.
   - `init` now writes `skills/sarathi/`, `.claude/skills/sarathi/`, and `.cursor/rules/sarathi.mdc`, and marks its block in `CLAUDE.md` and `AGENTS.md` with `<!-- sarathi -->`.
   - Upgrading an installed repo: run `init` again, then delete the old `safe-agent-harness` skill folder and rule file, the old slash command files, and the old `<!-- safe-agent-harness -->` block.
+- Every `/sarathi` command now has a short description and an argument hint for the slash menu, and shows how and when to use it if called with nothing after it. The trigger words that tell an assistant when to load the skill moved to `when_to_use`.
 - The README opens with a 55-second demo (`docs/demo.gif`, `docs/demo.mp4`), built by `docs/make_demo.py`.
 - `FailureLog` items include the task.
 - `EvalReport.summary()` adds the per-case numbers and a totals line.

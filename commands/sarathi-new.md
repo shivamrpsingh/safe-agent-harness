@@ -1,6 +1,21 @@
 ---
-description: Scaffold a new safe agent with the safe_agent_harness library
+description: Create a new AI agent with scoped tools, approvals, limits, and offline tests. Use when starting an agent from scratch.
+argument-hint: "<what the agent should do>"
 ---
+What I typed after the command: "$ARGUMENTS"
+
+If those quotes are empty, do not start. Show me the usage block below as it is, then ask me for what the agent should do, what it must never do, and which tools it needs.
+
+Usage: `/sarathi-new <what the agent should do>`
+
+Use it when you are starting a new agent and want it safe from the first commit.
+
+Examples:
+- `/sarathi-new a support agent that looks up orders and issues refunds`
+- `/sarathi-new an agent that triages GitHub issues and labels them`
+
+Otherwise, do this:
+
 Use the sarathi skill.
 
 Scaffold a new agent for: $ARGUMENTS

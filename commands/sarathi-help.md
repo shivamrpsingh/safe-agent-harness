@@ -1,5 +1,5 @@
 ---
-description: Show the Sarathi levels, commands, and switches
+description: Show what Sarathi is, its levels, and every command with when to use it and an example.
 ---
 Show this card as it is. Do not change the level or write any file.
 
@@ -22,17 +22,20 @@ to a `.sarathi` file in the repo root. With no file the level is guard.
 
 ## Commands
 
-| Command | Does |
-|---|---|
-| `/sarathi-new <description>` | Scaffolds a complete agent plus offline tests |
-| `/sarathi-tool <description>` | Adds a validated, risk-tiered tool plus eval cases |
-| `/sarathi-harden <path>` | Adds injection handling, sandbox, limits, output validation |
-| `/sarathi-audit <path>` | Scores code against all 17 pointers with evidence |
-| `/sarathi-review [diff]` | Blocking and non-blocking findings on a change |
-| `/sarathi-evals <agent>` | Generates eval cases, including attacks, and a CI gate |
-| `/sarathi-trace <trace>` | Explains a run and proposes a code-level fix |
-| `/sarathi-watch [agent]` | Opens the live view of a run |
-| `/sarathi-help` | This card |
+| Command | Use it when | Example |
+|---|---|---|
+| `/sarathi-new` | You are starting an agent | `/sarathi-new a support agent that looks up orders and issues refunds` |
+| `/sarathi-tool` | An agent needs a new action | `/sarathi-tool send_invoice that emails an invoice through SendGrid` |
+| `/sarathi-harden` | An agent works and is about to go live | `/sarathi-harden src/agents/support.py` |
+| `/sarathi-audit` | You want a report card and a fix list | `/sarathi-audit src/agents/` |
+| `/sarathi-review` | A change to an agent is about to merge | `/sarathi-review` |
+| `/sarathi-evals` | You are releasing, or changing the model or prompt | `/sarathi-evals src/agents/support.py` |
+| `/sarathi-trace` | A run went wrong and you want to know why | `/sarathi-trace trace.jsonl` |
+| `/sarathi-watch` | You want to see or show a run live | `/sarathi-watch` |
+| `/sarathi-help` | You want this card | `/sarathi-help` |
+
+Not sure which one? Type `/sarathi` and say what you want in plain words, such as
+"make the refund tool safe to retry".
 
 ## Library switches
 

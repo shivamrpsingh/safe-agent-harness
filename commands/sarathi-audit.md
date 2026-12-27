@@ -1,6 +1,21 @@
 ---
-description: Score an agent codebase against the 10 safety and 7 reliability pointers
+description: Score an agent's code against all 17 pointers and list what to fix first. Use to find out where an agent stands.
+argument-hint: "<path to the agent code>"
 ---
+What I typed after the command: "$ARGUMENTS"
+
+If those quotes are empty, do not start. Show me the usage block below as it is, then ask me for the path of the agent code to audit.
+
+Usage: `/sarathi-audit <path to the agent code>`
+
+Use it when you inherited an agent, or want a report card before deciding what to work on. It changes nothing.
+
+Examples:
+- `/sarathi-audit src/agents/`
+- `/sarathi-audit agents/support_agent.py`
+
+Otherwise, do this:
+
 Use the sarathi skill, all routes.
 
 Audit: $ARGUMENTS
