@@ -8,7 +8,10 @@ Live with Claude (needs ANTHROPIC_API_KEY):
     python examples/support_agent.py --live "Refund order A1, it arrived broken"
 
 Exercises: risk tiers + policy approval (P4), fallback tools (P1), untrusted web
-content (P5), sandboxed code (P6), limits (P7), output redaction (P8), tracing (P9).
+content (P5), sandboxed code (P6), limits (P7), output redaction (P8), tracing (P9),
+a stall stop (R4), reconciling a refund after a lost reply (R5), and a verifier (R6).
+
+Check it against the pointers:  safe-agent-harness audit examples/support_agent.py
 """
 from __future__ import annotations
 
@@ -17,8 +20,8 @@ import sys
 
 from pydantic import BaseModel, Field
 
-from safe_agent_harness import (AnthropicClient, Budget, FakeModel, Harness,
-                                OutputValidator, Risk, ToolRegistry, TransientError,
+from safe_agent_harness import (AnthropicClient, Budget, FailureLog, FakeModel, Harness,
+                                OutputValidator, Risk, ToolRegistry, TransientError, Verdict,
                                 cli_approver, policy_approver, run_in_sandbox, tool)
 
 # P2: scope. One job, explicit never-do list.
@@ -60,9 +63,20 @@ def lookup_order_cache(a: OrderArgs):
     return ORDERS.get(a.order_id, "not found")
 
 
-@tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE)
+REFUNDS: dict[str, str] = {}  # stands in for the payment provider's records
+
+
+def find_refund(a: RefundArgs):
+    """R5: after a lost reply, ask the provider. None means the refund did not happen."""
+    return REFUNDS.get(a.order_id)
+
+
+# The harness adds idempotency_key to this tool's schema, so the model knows to send one.
+@tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE, reconcile=find_refund,
+      undo="Cannot be undone here. Finance can claw it back within 30 days.")
 def refund(a: RefundArgs):
-    return f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
+    REFUNDS[a.order_id] = f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
+    return REFUNDS[a.order_id]
 
 
 @tool("fetch_policy_page", "Fetch the store's return policy page", UrlArgs, untrusted_output=True)
@@ -82,10 +96,22 @@ TOOLS = ToolRegistry([lookup_order, lookup_order_cache, refund, fetch_policy_pag
 APPROVER = policy_approver({"refund": lambda a: a["amount"] <= 50}, escalate=cli_approver)
 
 
-def build(models) -> Harness:
-    return Harness(models, TOOLS, approver=APPROVER, system=SYSTEM,
-                   output_validator=OutputValidator(),          # P8
-                   budget=lambda: Budget(max_steps=6))          # P7
+def check(answer: str, run: dict) -> Verdict:
+    """R6: if a refund ran, the customer must be told."""
+    refunded = any(step.startswith("refund -> Refunded") for step in run["done"])
+    if refunded and "refund" not in answer.lower():
+        return Verdict(passed=False, reasons=["a refund ran but the answer does not say so"])
+    return Verdict(passed=True)
+
+
+def build(models=None) -> Harness:
+    return Harness(models or [FakeModel(OFFLINE_SCRIPT)], TOOLS, name="support",
+                   approver=APPROVER, system=SYSTEM,
+                   output_validator=OutputValidator(),                       # P8
+                   budget=lambda: Budget(max_steps=6, max_dollars=1.0),      # P7
+                   stall_after=3,                                            # R4
+                   verifier=check, verify_retries=1,                         # R6
+                   failures=FailureLog("failures.jsonl"))                    # P9
 
 
 OFFLINE_SCRIPT = [
@@ -105,4 +131,6 @@ if __name__ == "__main__":
     else:
         task = "Order A1 arrived broken, please refund it."
         agent = build([FakeModel(OFFLINE_SCRIPT)])
-    print("\nANSWER:", agent.run("customer-1", "session-1", task))
+    result = agent.run("customer-1", "session-1", task, structured=True)
+    print("\nANSWER:", result.answer)
+    print("STOPPED BECAUSE:", result.stop_reason, "| UNRESOLVED:", result.unresolved or "nothing")

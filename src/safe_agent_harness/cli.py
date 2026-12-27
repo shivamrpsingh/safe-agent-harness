@@ -67,6 +67,63 @@ def install(root: Path, claude: bool, cursor: bool, agents: bool) -> list[str]:
     return done
 
 
+def _load_agent(target: str):
+    """Import `path.py[:name]` or `module[:name]` and return the Harness it holds."""
+    import importlib
+    import importlib.util
+
+    from .core import Harness
+
+    name = ""
+    if not Path(target).is_file():
+        left, _, right = target.rpartition(":")
+        if left and (Path(left).is_file() or "/" not in right and "\\" not in right):
+            target, name = left, right
+    if Path(target).is_file():
+        path = Path(target).resolve()
+        sys.path.insert(0, str(path.parent))            # so the file can import its neighbours
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[path.stem] = module
+        spec.loader.exec_module(module)
+    else:
+        module = importlib.import_module(target)
+    names = [name] if name else ["agent", "harness", "build", "make_agent", "create_agent"]
+    for candidate in names:
+        value = getattr(module, candidate, None)
+        if value is None:
+            continue
+        if not isinstance(value, Harness) and callable(value):
+            value = value()
+        if isinstance(value, Harness):
+            return value
+    raise SystemExit(f"No Harness found in {target}. Name it, as in {target}:my_agent, or give "
+                     "a function that takes no arguments and returns one.")
+
+
+def _slug(text: str) -> str:
+    import re
+    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    if not slug or slug[0].isdigit():
+        raise SystemExit("Give the agent a name that starts with a letter.")
+    return slug[:-6] if slug.endswith("_agent") else slug
+
+
+def scaffold(name: str, root: Path) -> list[Path] | None:
+    """Write `<name>_agent.py` and its test. Returns None if either file already exists."""
+    from ._templates import AGENT, TEST
+    slug = _slug(name)
+    title = slug.replace("_", " ").capitalize()
+    files = {root / f"{slug}_agent.py": AGENT, root / f"test_{slug}_agent.py": TEST}
+    if any(path.exists() for path in files):
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    for path, text in files.items():
+        path.write_text(text.replace("__SLUG__", slug).replace("__TITLE__", title),
+                        encoding="utf-8")
+    return list(files)
+
+
 def _ask(q: str) -> bool:
     try:
         return input(f"{q} [Y/n] ").strip().lower() in ("", "y", "yes")
@@ -88,6 +145,13 @@ def main(argv: list[str] | None = None) -> int:
                        help="turn a failures.jsonl file into draft eval cases")
     e.add_argument("failures", help="path of the FailureLog file")
     e.add_argument("-o", "--output", help="write the cases here (default: print them)")
+    n = sub.add_parser("new", help="write a working agent and its tests to start from")
+    n.add_argument("name", help="what to call the agent, for example 'invoice helper'")
+    n.add_argument("--path", default=".", help="folder to write into (default: current dir)")
+    au = sub.add_parser("audit", help="check an agent's configuration against the pointers")
+    au.add_argument("target", help="path/to/agent.py or module, optionally :name of the Harness")
+    au.add_argument("--ignore", nargs="*", default=[], metavar="ID",
+                    help="finding ids to accept, for example P1.single-model")
     w = sub.add_parser("watch", help="show runs live in the browser")
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
@@ -107,6 +171,22 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(source)
         return 0
+    if a.cmd == "new":
+        written = scaffold(a.name, Path(a.path))
+        if written is None:
+            print("Those files already exist. Nothing was written.")
+            return 1
+        agent_file, test_file = written
+        print(f"  + {agent_file}\n  + {test_file}\n")
+        print(f"Run it:    python {agent_file.name}")
+        print(f"Watch it:  WATCH=1 python {agent_file.name}")
+        print(f"Check it:  safe-agent-harness audit {agent_file.name}")
+        print(f"Test it:   pytest -q {test_file.name}")
+        return 0
+    if a.cmd == "audit":
+        report = _load_agent(a.target).audit(ignore=a.ignore)
+        print(report.summary())
+        return 0 if report.ok else 1
     if a.cmd == "watch":
         from .viz import watch
         return watch(a.trace, port=a.port, open_browser=not a.no_browser)
