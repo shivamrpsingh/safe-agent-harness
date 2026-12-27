@@ -5,6 +5,7 @@ Agent = Model + Harness. The model proposes; the harness decides.
 
 from .approvers import (ApprovalRequest, allow_all, cli_approver, deny_all,
                         policy_approver)
+from .audit import AuditReport, Finding
 from .core import (KILL_SWITCH_ENV, Budget, BudgetExceeded, CostBudget, FailureLog, Harness,
                    MemorySink, NotExecuted, Risk, RateLimiter, RunResult, SessionMemory, Stalled,
                    Tool, ToolRegistry, ToolResult, Tracer, TransientError, Verdict,
@@ -17,7 +18,7 @@ from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
 from .sandbox import run_in_sandbox
 from .viz import FileSink, LiveView
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "Harness", "Tool", "ToolRegistry", "tool", "Risk",
@@ -33,5 +34,6 @@ __all__ = [
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
     "LiveView", "FileSink",
+    "AuditReport", "Finding",
     "__version__",
 ]

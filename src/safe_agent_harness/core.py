@@ -6,6 +6,7 @@ traces, and fails honestly.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -17,12 +18,12 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol, get_type_hints
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, create_model
 
 from .approvers import ApprovalRequest, Approver, ask
-from .guards import OutputRejected, scan_injection, wrap_tool_output
+from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
 
@@ -43,13 +44,32 @@ class MemorySink:
         return [e for e in self.events if e["event"] == kind]
 
 
-class Tracer:
-    """Emits one JSON line per event. Point `sink` at Langfuse, OTel, etc."""
+def _scrub(value: Any) -> Any:
+    """Redact PII and secrets in every string of a trace event."""
+    if isinstance(value, str):
+        return redact(value)[0]
+    if isinstance(value, dict):
+        return {k: _scrub(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v) for v in value]
+    return value
 
-    def __init__(self, sink: Callable[[str], None] | None = None):
+
+class Tracer:
+    """Emits one JSON line per event. Point `sink` at Langfuse, OTel, etc.
+
+    Events are redacted before they reach the sink, so traces hold no emails, card numbers,
+    or keys. Pass `redact=False` only for a sink that is allowed to hold them.
+    """
+
+    def __init__(self, sink: Callable[[str], None] | None = None, redact: bool = True):
+        self.default_sink = sink is None
         self.sink = sink or (lambda line: log.info(line))
+        self.redact = redact
 
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
+        if self.redact:
+            data = _scrub(data)
         rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data}
         self.sink(json.dumps(rec, default=str))
 
@@ -211,6 +231,10 @@ class ToolResult(BaseModel):
     data: dict | None = None
 
 
+KEY_HELP = ("A unique key for this one intended action, for example 'refund-A1-1'. Use the same "
+            "key if you retry the same action. Never reuse it for a different action.")
+
+
 @dataclass
 class Tool:
     name: str
@@ -227,9 +251,20 @@ class Tool:
     reconcile: Callable[[BaseModel], Any] | None = None
     undo: str = ""  # how to reverse the action; shown to the approver
 
+    def takes_key(self) -> bool:
+        """True when the args model declares idempotency_key itself."""
+        return "idempotency_key" in self.args_model.model_fields
+
     def spec(self) -> dict:
-        return {"name": self.name, "description": self.description,
-                "input_schema": self.args_model.model_json_schema()}
+        schema = self.args_model.model_json_schema()
+        if self.risk is Risk.IRREVERSIBLE and not self.takes_key():
+            # The model can only send a key it has been told about.
+            schema = dict(schema)
+            schema["properties"] = {**schema.get("properties", {}),
+                                    "idempotency_key": {"type": "string", "minLength": 4,
+                                                        "description": KEY_HELP}}
+            schema["required"] = [*schema.get("required", []), "idempotency_key"]
+        return {"name": self.name, "description": self.description, "input_schema": schema}
 
 
 class ToolRegistry:
@@ -253,16 +288,67 @@ class ToolRegistry:
         return iter(self._tools.values())
 
 
-def tool(name: str, description: str, args_model: type[BaseModel], *,
+def _model_from_signature(fn: Callable) -> type[BaseModel]:
+    """Build the args model from a function's typed parameters."""
+    try:
+        hints = get_type_hints(fn, include_extras=True)
+    except Exception:  # noqa: BLE001 - fall back to the raw annotations
+        hints = dict(getattr(fn, "__annotations__", {}))
+    fields: dict[str, Any] = {}
+    for name, param in inspect.signature(fn).parameters.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            raise TypeError(f"tool '{fn.__name__}': name every parameter; *args and **kwargs "
+                            "cannot be validated")
+        if name not in hints:
+            raise TypeError(f"tool '{fn.__name__}': give parameter '{name}' a type, so its "
+                            "value can be validated before the tool runs")
+        default = ... if param.default is param.empty else param.default
+        fields[name] = (hints[name], default)
+    title = "".join(part.title() for part in fn.__name__.split("_")) + "Args"
+    return create_model(title, **fields)
+
+
+def tool(name: str | Callable | None = None, description: str | None = None,
+         args_model: type[BaseModel] | None = None, *,
          risk: Risk = Risk.READ, fallback: str | None = None,
          untrusted_output: bool = False, dollars: float = 0.0,
          gpu_minutes: float = 0.0, reconcile: Callable[[BaseModel], Any] | None = None,
-         undo: str = "") -> Callable[[Callable], Tool]:
-    """Decorator: @tool("lookup", "Look up an order", LookupArgs) def f(args): ..."""
-    def wrap(fn: Callable) -> Tool:
-        return Tool(name, description, args_model, fn, risk, fallback, untrusted_output,
+         undo: str = "") -> Any:
+    """Turn a function into a Tool.
+
+    From a typed function, where the name, description, and argument schema come from the
+    function itself and it is called with keyword arguments:
+
+        @tool(risk=Risk.WRITE)
+        def set_status(order_id: Annotated[str, Field(pattern=r"^[A-Z]\\d+$")], status: str):
+            \"\"\"Set an order's status.\"\"\"
+
+    Or with an explicit model, where the function receives the model instance:
+
+        @tool("lookup", "Look up an order", LookupArgs)
+        def lookup(args): ...
+    """
+    def build(fn: Callable, tool_name: str | None) -> Tool:
+        tool_name = tool_name or fn.__name__
+        text = description or (inspect.getdoc(fn) or "").strip().split("\n")[0]
+        if not text:
+            raise ValueError(f"tool '{tool_name}' needs a description: pass one, or give the "
+                             "function a docstring")
+        if args_model is not None:
+            return Tool(tool_name, text, args_model, fn, risk, fallback, untrusted_output,
+                        dollars, gpu_minutes, reconcile, undo)
+        model = _model_from_signature(fn)
+
+        def call(args: BaseModel) -> Any:
+            return fn(**{field: getattr(args, field) for field in model.model_fields})
+
+        call.__wrapped__ = fn  # type: ignore[attr-defined]
+        return Tool(tool_name, text, model, call, risk, fallback, untrusted_output,
                     dollars, gpu_minutes, reconcile, undo)
-    return wrap
+
+    if callable(name):                      # bare @tool
+        return build(name, None)
+    return lambda fn: build(fn, name)
 
 
 # ---------------------------------------------------------------- P1 retry
@@ -369,10 +455,13 @@ class Harness:
                  stall_after: int | None = None,
                  verifier: Verifier | None = None,
                  verify_retries: int = 0,
-                 record: Any = None):
+                 record: Any = None,
+                 name: str = "agent"):
         if not models:
             raise ValueError("at least one model is required")
         self.models, self.tools, self.system = models, tools, system
+        self.name = name                        # shown in traces and the live view
+        self.default_approver = approver is None
         self.approver: Approver = approver or (lambda name, args: False)  # deny by default
         self.output_validator = output_validator
         self.new_budget = budget
@@ -505,8 +594,11 @@ class Harness:
         t = self.tools.get(name)
         if t is None:
             return f"ERROR: unknown tool '{name}'"
+        payload = raw_args
+        if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
+            payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
         try:
-            args = t.args_model(**raw_args)
+            args = t.args_model(**payload)
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
@@ -656,6 +748,17 @@ class Harness:
             raise Stalled(f"no progress: '{call['name']}' returned the same result "
                           f"{run.repeats} times in a row")
 
+    def _plan(self, call: dict) -> dict:
+        """One call the model has asked for and the harness has not yet decided on."""
+        t = self.tools.get(call["name"])
+        return {"tool": call["name"], "risk": t.risk.value if t else "unknown",
+                "args": call.get("input") or {}}
+
+    def audit(self, ignore: list[str] | tuple[str, ...] = ()) -> Any:
+        """Check this agent's configuration against the pointers. See `audit.py`."""
+        from .audit import audit
+        return audit(self, ignore)
+
     # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
                  checkpoint: Path | None, resumed: dict | None) -> RunResult:
@@ -671,7 +774,8 @@ class Harness:
             step = resumed.get("step")
             if step:        # a step was in flight when the run stopped: finish it first
                 run.calls, run.results = list(step["calls"]), list(step["results"])
-            self.tracer.event(run.trace_id, "run_resumed", user=user_id, task=task[:200],
+            self.tracer.event(run.trace_id, "run_resumed", agent=self.name, user=user_id,
+                              task=task[:200],
                               in_flight=bool(step), steps=run.budget.steps,
                               **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
@@ -680,7 +784,8 @@ class Harness:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
                        self.memory.history(session_id) + [{"role": "user", "content": task}],
                        self.new_budget(), [], checkpoint)
-            self.tracer.event(run.trace_id, "run_start", user=user_id, task=task[:200],
+            self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
+                              task=task[:200],
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
                               **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
@@ -698,7 +803,8 @@ class Harness:
                     self.tracer.event(trace_id, "model_step", model=model_name, step=budget.steps,
                                       tokens=budget.tokens, dollars=budget.dollars,
                                       seconds=round(time.time() - budget.started, 2),
-                                      tool_calls=[c["name"] for c in out["tool_calls"]])
+                                      tool_calls=[c["name"] for c in out["tool_calls"]],
+                                      planned=[self._plan(c) for c in out["tool_calls"]])
                     if not out["tool_calls"]:
                         result = self._finish(run, out["text"])
                         if result is None:      # sent back by the verifier

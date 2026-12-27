@@ -1,0 +1,169 @@
+"""Check a configured agent against the pointers, in code.
+
+    report = agent.audit()
+    print(report.summary())
+    assert report.ok                 # no blocking findings; use this in a test or CI
+
+A finding is `blocking` when the configuration is unsafe as it stands, and `advice` when
+something is unfinished. The audit reads the Harness object. It cannot see inside a tool
+function, so credentials, sandbox use, and what a tool really does still need a review.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .approvers import allow_all
+from .core import Harness, Risk
+
+# A read tool runs with no approval, so a tool whose name starts with one of these and is
+# tagged read is the classic mis-tiering mistake.
+WRITE_VERBS = {"send", "delete", "pay", "refund", "charge", "transfer", "remove", "drop",
+               "cancel", "publish", "deploy", "write", "update", "create", "post", "execute",
+               "purchase", "buy", "email", "merge", "close", "revoke", "grant", "set"}
+# Words that suggest a tool returns content written by someone else.
+OUTSIDE = ("fetch", "web", "url", "http", "browse", "scrape", "download", "search", "inbox",
+           "email", "file", "document", "retriev", "rag", "page", "crawl")
+DEFAULT_SYSTEM = "You are a helpful agent. Use tools when needed."
+
+
+class Finding(BaseModel):
+    id: str                                   # stable, so it can be ignored by name
+    pointer: str                              # P1-P10 or R1-R7
+    severity: Literal["blocking", "advice"]
+    message: str
+    fix: str
+
+
+class AuditReport(BaseModel):
+    agent: str = "agent"
+    findings: list[Finding] = Field(default_factory=list)
+
+    @property
+    def blocking(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "blocking"]
+
+    @property
+    def advice(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "advice"]
+
+    @property
+    def ok(self) -> bool:
+        return not self.blocking
+
+    def summary(self) -> str:
+        if not self.findings:
+            return f"{self.agent}: no findings."
+        lines = []
+        for f in sorted(self.findings, key=lambda f: (f.severity != "blocking", f.pointer, f.id)):
+            lines.append(f"{f.severity:<8}  {f.id}")
+            lines.append(f"          {f.message}")
+            lines.append(f"          fix: {f.fix}")
+        lines.append(f"{self.agent}: {len(self.blocking)} blocking, {len(self.advice)} advice")
+        return "\n".join(lines)
+
+
+def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditReport:
+    """Return what is unsafe or unfinished in this agent's configuration."""
+    found: list[Finding] = []
+
+    def add(id: str, severity: str, message: str, fix: str) -> None:
+        if id not in ignore:
+            found.append(Finding(id=id, pointer=id.split(".")[0], severity=severity,
+                                 message=message, fix=fix))
+
+    tools = list(harness.tools)
+    irreversible = [t for t in tools if t.risk is Risk.IRREVERSIBLE]
+
+    # P1 harness
+    if len(harness.models) < 2:
+        add("P1.single-model", "advice", "There is one model, so a model outage stops the agent.",
+            "Pass a second model in the list as a fallback.")
+
+    # P2 scope
+    if harness.system == DEFAULT_SYSTEM or "never" not in harness.system.lower():
+        add("P2.no-never-list", "advice",
+            "The system prompt does not say what the agent must never do.",
+            "State the purpose and a never-do list in system=.")
+    if len(tools) > 12:
+        add("P2.many-tools", "advice", f"The agent has {len(tools)} tools, which is hard to test.",
+            "Split it into narrower agents, or remove tools the purpose does not need.")
+
+    for t in tools:
+        # P3 least privilege: a free-text argument on a tool that changes something
+        if t.risk is not Risk.READ:
+            for name, field in t.args_model.model_fields.items():
+                if name != "idempotency_key" and field.annotation is str and not field.metadata:
+                    add(f"P3.unconstrained:{t.name}.{name}", "advice",
+                        f"{t.name}.{name} accepts any string.",
+                        "Constrain it with Field(pattern=...), max_length=, or an Enum.")
+        # P4 risk tiers
+        if t.risk is Risk.READ and t.name.split("_")[0].lower() in WRITE_VERBS:
+            add(f"P4.read-named-write:{t.name}", "blocking",
+                f"{t.name} is tagged read, so it runs with no approval, but its name says it "
+                "changes something.",
+                "Tag it Risk.WRITE or Risk.IRREVERSIBLE. If it only reads, rename it or "
+                "ignore this finding by id.")
+        # P5 input distrust
+        text = f"{t.name} {t.description}".lower()
+        if not t.untrusted_output and any(word in text for word in OUTSIDE):
+            add(f"P5.untrusted:{t.name}", "advice",
+                f"{t.name} looks like it returns content written by someone else.",
+                "Set untrusted_output=True so its output is treated as data.")
+        # R5 recovery, R6 approval package
+        if t.risk is Risk.IRREVERSIBLE:
+            if t.reconcile is None:
+                add(f"R5.no-reconcile:{t.name}", "advice",
+                    f"{t.name} cannot tell whether it already happened, so a lost reply ends "
+                    "as 'outcome unknown' for a person to check.",
+                    "Add reconcile=fn that asks the external system and returns None if the "
+                    "action did not happen.")
+            if not t.undo:
+                add(f"R6.no-undo:{t.name}", "advice",
+                    f"An approver is not told how to reverse {t.name}.",
+                    "Set undo= to one sentence on how a person can reverse it.")
+
+    # P4 approvals
+    if harness.approver is allow_all:
+        add("P4.allow-all", "blocking", "The approver approves every irreversible action.",
+            "Use policy_approver with a human escalate=. allow_all is for tests only.")
+    elif irreversible and harness.default_approver:
+        add("P4.no-approver", "advice",
+            "There is no approver, so every irreversible action will be denied.",
+            "Pass approver=policy_approver({...}, escalate=<a human channel>).")
+
+    # P7 limits
+    budget = harness.new_budget()
+    if budget.max_dollars == math.inf:
+        add("P7.no-dollar-cap", "advice", "A run has no spending limit.",
+            "Set max_dollars on the budget.")
+    if budget.max_steps > 50:
+        add("P7.many-steps", "advice", f"A run may take {budget.max_steps} steps.",
+            "Lower max_steps to a little above what real runs need.")
+
+    # P8 output
+    if harness.output_validator is None:
+        add("P8.no-output-validator", "advice", "Answers leave the agent unchecked.",
+            "Pass output_validator=OutputValidator().")
+
+    # P9 observability
+    if harness.tracer.default_sink:
+        add("P9.default-sink", "advice", "Traces go only to Python logging.",
+            "Pass tracer=Tracer(sink) pointing at a trace backend, or a LiveView.")
+    if harness.failures.path is None:
+        add("P9.failures-in-memory", "advice", "Failures are kept in memory and lost on exit.",
+            "Pass failures=FailureLog('failures.jsonl').")
+
+    # R4 loops, R6 verification
+    if not harness.stall_after:
+        add("R4.no-stall-stop", "advice", "A run that repeats itself continues until the budget.",
+            "Set stall_after=3.")
+    if harness.verifier is None:
+        add("R6.no-verifier", "advice",
+            "Nothing checks the final answer against what was asked.",
+            "Pass verifier=fn that returns a Verdict.")
+
+    return AuditReport(agent=harness.name, findings=found)
