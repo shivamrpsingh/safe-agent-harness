@@ -20,5 +20,6 @@ Use the sarathi skill, all routes.
 
 Audit: $ARGUMENTS
 
-Score each pointer P1–P10 and R1–R7 as done, partial, or missing with file and line evidence.
+First run `safe-agent-harness audit <path>` and use its findings as evidence. It reads the
+configuration only, so also read the tool functions. Then score each pointer P1–P10 and R1–R7 as done, partial, or missing with file and line evidence.
 Then give a prioritized fix list in SKILL.md build order.

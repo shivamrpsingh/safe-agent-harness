@@ -37,7 +37,7 @@ P-all Review checklist
 ## P3 — Least-privilege tools
 
 **What:** Minimum access per tool, under the agent's own identity.
-**API:** each tool function builds its own scoped client; strict Pydantic fields (`pattern=`, `gt=`, `le=`, `max_length=`).
+**API:** each tool function builds its own scoped client; strict Pydantic fields (`pattern=`, `gt=`, `le=`, `max_length=`). With `@tool` on a typed function, put the constraints in the type: `order_id: Annotated[str, Field(pattern=r"^[A-Z]\d+$")]`.
 **Checklist:**
 - No shared, personal, or admin credentials
 - Separate dev and prod keys, loaded from env or a vault
@@ -54,7 +54,7 @@ Any approver exception is treated as a denial.
 **Checklist:**
 - Every tool tagged
 - Production escalation goes to a real human channel (Slack, UI)
-- Writes carry idempotency keys. `Risk.IRREVERSIBLE` requires `idempotency_key` in the raw args. A missing or duplicate key does not call the tool and is traced as `idempotency_rejected`.
+- Writes carry idempotency keys. `Risk.IRREVERSIBLE` requires `idempotency_key`. The harness adds it to the tool's schema so the model sends one; you do not need to declare the field. A missing or duplicate key does not call the tool and is traced as `idempotency_rejected`.
 **Decision rule:** "Can it be undone without contacting anyone?" No → `IRREVERSIBLE`.
 **Mistake:** Sending emails or deleting records with no approval step.
 
@@ -111,13 +111,19 @@ Events: `run_start`, `run_resumed`, `model_step`, `tool_call`, `tool_result`, `t
 `args_rejected`, `idempotency_rejected`, `approval_requested`, `approval_granted`, `approval_denied`,
 `tool_submitted`, `reconciled`, `outcome_unknown`, `injection_suspected`, `stalled`,
 `verification_passed`, `verification_failed`, `model_failed`, `degraded`, `run_end`.
-`LiveView().serve()` shows these live in a browser; pass it as `Tracer(view)` or
-`Tracer(view.tee(your_sink))`. `safe-agent-harness watch` plays a demo.
+Every event is redacted (emails, card numbers, keys) before it reaches the sink; pass
+`Tracer(sink, redact=False)` only for a sink that may hold them. `model_step` carries `planned`:
+the calls the model asked for, with risk and arguments, before the harness decides.
+`LiveView().serve()` shows all of this live in a browser: the agents around the harness, what
+each is about to do, and each run step by step. Pass it as `Tracer(view)` or
+`Tracer(view.tee(your_sink))`, and name agents with `Harness(name=...)`.
+`safe-agent-harness watch` plays a demo.
 **Checklist:**
 - Sink wired to Langfuse, LangSmith, or OpenTelemetry
 - Alerts on cost spikes, failure rate, and denials
 - Weekly review of `FailureLog`, each finding turned into code
 - Each new rule records why it exists and which runs justify it, so it can be retired later
+- `agent.audit()` is asserted clean of blocking findings in a test
 **Mistake:** Logging only final answers.
 
 ## P10 — Evals and red-teaming

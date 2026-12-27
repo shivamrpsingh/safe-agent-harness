@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0
+
+Found by auditing the library and its example agent with Sarathi:
+
+- **Traces could hold PII.** Trace events carried raw tool arguments and results, against the rule that no PII or secrets go into traces. `Tracer` now redacts every event. Pass `Tracer(sink, redact=False)` only for a sink that may hold them. Tools still receive the real values.
+- **The model was never told to send an idempotency key.** An irreversible tool requires one, but it was not in the tool's schema unless the developer added the field, so a real model's first call was rejected. The harness now adds `idempotency_key` to the schema of every irreversible tool that does not declare it.
+- **The example agent used none of the 0.3.0 reliability features.** It now has a `reconcile`, an `undo` note, a stall stop, a spending cap, and a verifier.
+
+For developers:
+
+- `agent.audit()` returns an `AuditReport`: what is unsafe (`blocking`) or unfinished (`advice`), each with a fix and a stable id that `ignore=[...]` accepts. `safe-agent-harness audit file.py[:name]` prints it and exits 1 on a blocking finding.
+- `safe-agent-harness new "name"` writes a working agent and offline tests that pass their own audit.
+- `@tool` and `@tool(risk=...)` build a tool from a typed function with a docstring. The name, description, and argument schema come from the function, and it is called with keyword arguments. The explicit form, `@tool(name, description, ArgsModel)`, is unchanged.
+- `Harness(name=...)` labels an agent in traces and the live view.
+- The package ships `py.typed`.
+
+Live view:
+
+- **A scene of the agents.** Each agent spins up out of the harness and takes a place around it with its tools. A tool's shape is its risk. Calls travel along the link to their tool and stop at a closed gate while waiting for approval. Drag to turn it; click an agent to open it. It is drawn on a canvas with no library, and holds still for people who ask for reduced motion.
+- **What an agent is about to do.** The `model_step` event now carries `planned`: each call the model asked for, with its risk and arguments, before the harness decides. The page lists them with their state: waiting its turn, waiting for approval, running, done, or blocked.
+- `safe-agent-harness watch` runs the six demo agents side by side.
+- The demo video and screenshot are rebuilt from the new page.
+
 ## 0.3.0
 
 Two bugs fixed, each reproduced by a failing test first:

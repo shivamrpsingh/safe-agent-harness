@@ -48,7 +48,11 @@ Each is off until you set it on the `Harness`.
 | `verifier=fn`, `verify_retries=1` | Checking the answer, and sending the agent back once |
 | `record=TaskRecord("task.json")` | Showing the model what the task has already learned |
 | `tracer=Tracer(LiveView())` | The live view |
+| `name="billing"` | A label for the agent in traces and the live view |
 | `reconcile=fn` on a tool | Checking whether an irreversible action already happened |
+
+From a terminal: `safe-agent-harness new "name"` writes a starter agent, `safe-agent-harness audit
+file.py` checks one, and `safe-agent-harness watch` opens the live view.
 
 Emergency stop for every agent on the machine: set the environment variable
 `AGENT_KILL_SWITCH=1`.
