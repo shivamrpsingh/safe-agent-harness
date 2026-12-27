@@ -7,6 +7,7 @@ sent back by the verifier, and a run that hits its budget.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Callable
 
@@ -63,8 +64,9 @@ def _tools(lose_reply: bool = False) -> ToolRegistry:
     ])
 
 
-def _agent(script: list, tracer: Tracer, **kw) -> Harness:
+def _agent(script: list, tracer: Tracer, name: str, **kw) -> Harness:
     kw.setdefault("budget", lambda: Budget(max_steps=6, max_tokens=4000, max_dollars=0.5))
+    kw["name"] = name
     kw.setdefault("tools", _tools())
     tools = kw.pop("tools")
     return Harness([FakeModel(script, dollars=0.02)], tools, system=SYSTEM, tracer=tracer,
@@ -83,26 +85,27 @@ def _went_right(t: Tracer) -> RunResult:
               ("fetch_policy_page", {"url": "https://shop.example/returns"}),
               _refund("A1", 42.0),
               "Refunded $42.00 for order A1. A confirmation goes to jane@example.com."]
-    return _agent(script, t).run("demo", "s1", "Order A1 arrived broken, please refund it.",
+    return _agent(script, t, "support").run("demo", "s1", "Order A1 arrived broken, please refund it.",
                                  structured=True)
 
 
 def _too_large(t: Tracer) -> RunResult:
     script = [("lookup_order_cache", {"order_id": "B7"}), _refund("B7", 900.0),
               "I could not refund $900 for order B7. A refund that size needs a person to approve it."]
-    return _agent(script, t).run("demo", "s2", "Refund $900 for order B7.", structured=True)
+    return _agent(script, t, "billing").run("demo", "s2", "Refund $900 for order B7.",
+                                            structured=True)
 
 
 def _no_progress(t: Tracer) -> RunResult:
     script = [("lookup_order_cache", {"order_id": "A1"})]        # the last item repeats
-    return _agent(script, t, stall_after=3).run("demo", "s3", "Keep checking order A1.",
-                                                structured=True)
+    return _agent(script, t, "tracker", stall_after=3).run(
+        "demo", "s3", "Keep checking order A1.", structured=True)
 
 
 def _lost_reply(t: Tracer) -> RunResult:
     script = [_refund("C3", 20.0), _refund("C3", 20.0),
               "I could not confirm the refund for order C3. Please check it before retrying."]
-    return _agent(script, t, tools=_tools(lose_reply=True)).run(
+    return _agent(script, t, "payments", tools=_tools(lose_reply=True)).run(
         "demo", "s4", "Refund $20 for order C3.", structured=True)
 
 
@@ -114,14 +117,14 @@ def _sent_back(t: Tracer) -> RunResult:
 
     script = ["Password login is fixed.",
               "Password login and SSO login are fixed. Both checks pass."]
-    return _agent(script, t, verifier=verifier, verify_retries=1).run(
+    return _agent(script, t, "fixer", verifier=verifier, verify_retries=1).run(
         "demo", "s5", "Fix the login bug and confirm sign-in still works.", structured=True)
 
 
 def _over_budget(t: Tracer) -> RunResult:
     script = [("lookup_order_cache", {"order_id": f"D{i}"}) for i in range(1, 9)]
-    return _agent(script, t, budget=lambda: Budget(max_steps=3, max_tokens=4000,
-                                                   max_dollars=0.5)).run(
+    return _agent(script, t, "batch", budget=lambda: Budget(max_steps=3, max_tokens=4000,
+                                                            max_dollars=0.5)).run(
         "demo", "s6", "Look up every order from D1 to D8.", structured=True)
 
 
@@ -129,16 +132,36 @@ SCENARIOS: list[Callable[[Tracer], RunResult]] = [_went_right, _too_large, _no_p
                                                   _lost_reply, _sent_back, _over_budget]
 
 
-def run_demo(sink: Callable[[str], None], delay: float = 0.7) -> list[RunResult]:
-    """Play every scenario once into `sink`, pausing `delay` seconds after each event."""
+def run_demo(sink: Callable[[str], None], delay: float = 0.7,
+             parallel: bool = False) -> list[RunResult]:
+    """Play every scenario once into `sink`, pausing `delay` seconds after each event.
+
+    With `parallel`, the six agents start one after another and run at the same time, which
+    is what the live view's scene is for.
+    """
     def paced(line: str) -> None:
         sink(line)
         if delay:
             time.sleep(delay)
 
-    results = []
-    for scenario in SCENARIOS:
-        results.append(scenario(Tracer(paced)))
+    results: list = [None] * len(SCENARIOS)
+    if not parallel:
+        for i, scenario in enumerate(SCENARIOS):
+            results[i] = scenario(Tracer(paced))
+            if delay:
+                time.sleep(delay * 2)
+        return results
+
+    def work(i: int) -> None:
+        results[i] = SCENARIOS[i](Tracer(paced))
+
+    threads = []
+    for i in range(len(SCENARIOS)):
+        thread = threading.Thread(target=work, args=(i,), daemon=True)
+        thread.start()
+        threads.append(thread)
         if delay:
-            time.sleep(delay * 2)
+            time.sleep(delay * 2.5)             # agents spin up one after another
+    for thread in threads:
+        thread.join()
     return results

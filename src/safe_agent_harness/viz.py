@@ -1,8 +1,9 @@
 """P9: watch a run as it happens.
 
 `LiveView` is a tracer sink with a small web server behind it. Point a harness at it and
-open the page: it shows where the run is in the pipeline, each step in a plain sentence,
-how much of the budget is used, and why the run stopped.
+open the page: it shows every agent around the harness, what each is about to do, where
+the run is in the pipeline, each step in a plain sentence, how much of the budget is used,
+and why the run stopped.
 
     from safe_agent_harness import Harness, LiveView, Tracer
 
@@ -207,8 +208,8 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True)
             from ._demo import run_demo
             print("No trace file given: playing the demo.")
             while True:
-                run_demo(view, delay=0.7)
-                time.sleep(3)
+                run_demo(view, delay=0.8, parallel=True)
+                time.sleep(6)
     except KeyboardInterrupt:
         pass
     finally:

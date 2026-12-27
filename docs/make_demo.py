@@ -174,7 +174,8 @@ def shot(url: str, out: Path, profile: Path, wait_ms: int) -> None:
 def live_page(events: list[dict]) -> str:
     """The live view page with these events already loaded, so a screenshot never races it."""
     data = json.dumps(events).replace("</", "<\\/")       # tool output can contain markup
-    feed = (f"const EVENTS = {data}; EVENTS.forEach(onEvent); render();"
+    feed = (f"window.SARATHI_FREEZE = true; const EVENTS = {data}; EVENTS.forEach(onEvent);"
+            "render(); drawScene();"
             "document.getElementById('conn').classList.add('on');"
             "document.getElementById('connText').textContent = 'Live';")
     assert "connect();\n</script>" in PAGE

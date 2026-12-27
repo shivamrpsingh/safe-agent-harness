@@ -102,3 +102,20 @@ def test_the_demo_shows_each_way_a_run_can_end():
     kinds = {e["event"] for e in v.events}
     assert {"tool_fallback", "injection_suspected", "approval_granted", "approval_denied",
             "stalled", "outcome_unknown", "verification_failed", "verification_passed"} <= kinds
+
+
+def test_the_page_draws_the_agents_and_lists_what_each_is_about_to_do(view):
+    page = get(view.url)
+    assert '<canvas id="scene"' in page and "is about to do" in page
+    assert "prefers-reduced-motion" in page              # the scene does not spin for those who ask
+
+
+def test_the_demo_can_run_its_agents_side_by_side():
+    v = LiveView()
+    results = run_demo(v, delay=0, parallel=True)
+    assert sorted(r.stop_reason for r in results) == ["budget", "completed", "completed",
+                                                      "completed", "completed", "stalled"]
+    starts = [e for e in v.events if e["event"] == "run_start"]
+    assert {e["agent"] for e in starts} == {"support", "billing", "tracker", "payments", "fixer",
+                                            "batch"}
+    assert any(e.get("planned") for e in v.events if e["event"] == "model_step")
