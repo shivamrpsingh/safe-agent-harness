@@ -348,8 +348,24 @@ levels.
 | strict | `/sarathi strict` | Guard, and nothing is finished without a contract, a verifier, attack evals, and traces |
 | off | `/sarathi off` | Stops applying the skill. "stop sarathi" and "normal mode" also work |
 
-To set a default for a project, ask for it: the level is kept as one word in a `.sarathi`
-file in the repo root. With no file the level is guard.
+To set a default for a project, ask for it: the level is kept on the first line of a
+`.sarathi` file in the repo root. With no file the level is guard.
+
+The same file switches the live working view on or off:
+
+```
+safe-agent-harness live on      # or: off, or nothing to see the setting
+```
+
+```python
+from safe_agent_harness import live
+view = live(agent)              # None when the switch is off, so the line can stay
+```
+
+Switched on, every run goes to the page and to `runs.jsonl`, each tool step and each
+finished run gets a free check (`step_check`, no model call), and corrections wait on the
+page for a person. `SARATHI_LIVE=on` or `off` overrides the file for one run. The approver
+is not changed for you: pass `approver=view.approver` to approve on the page.
 
 ### Commands
 

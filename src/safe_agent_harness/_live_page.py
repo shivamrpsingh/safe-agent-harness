@@ -260,7 +260,7 @@ const STOPS = {
 };
 const TOKEN = "__TOKEN__";
 const AGENTS = "__AGENTS__";          // agents this page may start runs on
-const WHERE = { step: "Check during the run", final: "Check of the answer" };
+const WHERE = { step: "Check during the run", final: "Check of the answer", after: "Check after the work" };
 const GLYPH = { good: "\u2713", bad: "\u2715", warn: "!", wait: "\u2026", info: "\u00b7" };
 const LABEL = { good: "OK", bad: "Blocked or failed", warn: "Warning", wait: "Waiting", info: "Step" };
 
@@ -370,8 +370,8 @@ function reduce(r, e) {
       row(r, e, "warn", "The monitor failed. The run continues without its check.", e.error); break;
     case "eval":
       r.evals.push({ where: e.where, passed: e.passed, score: e.score, reasons: e.reasons || [] });
-      if (e.where === "step")
-        row(r, e, e.passed ? "good" : "warn", e.passed ? "Check during the run: passed" : "Check during the run: found a problem",
+      if (e.where === "step" || e.where === "after")
+        row(r, e, e.passed ? "good" : "warn", WHERE[e.where] + (e.passed ? ": passed" : ": found a problem"),
             (e.reasons || []).join("; "));
       break;
     case "correction_suggested":

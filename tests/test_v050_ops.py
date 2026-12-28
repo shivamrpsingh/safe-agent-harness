@@ -471,6 +471,57 @@ def test_a_run_can_be_started_from_the_page_only_with_the_token(view):
         assert 'const AGENTS = ["support"];' in r.read().decode()
 
 
+def test_the_live_switch_is_off_until_the_project_or_the_environment_turns_it_on(
+        tmp_path, monkeypatch):
+    import safe_agent_harness as sah
+    from safe_agent_harness.cli import main
+
+    monkeypatch.delenv("SARATHI_LIVE", raising=False)
+    assert sah.live_switch(tmp_path) is False
+    (tmp_path / ".sarathi").write_text("strict\n")
+    assert main(["live", "on", "--path", str(tmp_path)]) == 0
+    assert (tmp_path / ".sarathi").read_text() == "strict\nlive on\n"    # the level is kept
+    assert sah.live_switch(tmp_path) is True
+    sah.set_live(False, tmp_path)
+    assert (tmp_path / ".sarathi").read_text() == "strict\nlive off\n"
+    monkeypatch.setenv("SARATHI_LIVE", "on")                              # the environment wins
+    assert sah.live_switch(tmp_path) is True
+
+    monkeypatch.setenv("SARATHI_LIVE", "off")
+    quiet = agent([CALL, "done"])
+    sink = quiet.tracer.sink
+    assert sah.live(quiet, root=tmp_path) is None                        # off changes nothing
+    assert quiet.monitor is None and quiet.reviewer is None and quiet.tracer.sink is sink
+
+
+def test_switched_on_a_run_is_traced_and_checked_at_each_step_and_after_the_work(
+        tmp_path, monkeypatch):
+    import safe_agent_harness as sah
+
+    monkeypatch.setenv("SARATHI_LIVE", "on")
+    h = agent([CALL, "done"])
+    v = sah.live(h, store=tmp_path / "runs.jsonl", port=0)
+    try:
+        assert h.run("u", "s", "t") == "done"
+        checks = [(e["where"], e["passed"]) for e in v.events if e["event"] == "eval"]
+        assert checks == [("step", True), ("after", True)]
+        assert [e["event"] for e in v.events][0] == "run_start"
+        assert "run_end" in (tmp_path / "runs.jsonl").read_text()        # results are kept
+        assert h.approver is not v.approver                              # never changed for you
+    finally:
+        v.close()
+
+
+def test_the_free_step_check_flags_failures_in_a_row_and_circles():
+    from safe_agent_harness import step_check
+
+    assert step_check({"done": ["lookup -> ok"]}).passed
+    failing = step_check({"done": ["a -> tool failed: x", "b -> tool failed: y"]})
+    assert not failing.passed and "Do not repeat" in failing.suggestion
+    circling = step_check({"done": ["lookup -> same"] * 3})
+    assert not circling.passed and circling.suggestion
+
+
 # ---------------------------------------------------------------- a model as judge
 def judge_says(reply):
     return Judge(FakeModel([reply], dollars=0.25), level="process")

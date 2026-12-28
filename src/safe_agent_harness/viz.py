@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import secrets
 import threading
 import time
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Callable
 
 from ._live_page import PAGE
-from .core import _scrub
+from .core import Verdict, _scrub
 
 LOCAL = ("127.0.0.1", "localhost", "::1")
 
@@ -75,6 +76,7 @@ class LiveView:
         self._pending: dict[str, dict] = {}     # decisions the page has been asked for
         self._agents: dict[str, tuple] = {}     # agents the page may start runs on
         self._active = 0
+        self.review_after = False           # add a free check of each run when it ends
         self._store: FileSink | None = None
         if store is not None:
             path = Path(store)
@@ -100,6 +102,18 @@ class LiveView:
                 del self._events[:drop]
                 self._base += drop
             self._cond.notify_all()
+            mine = ([e for e in self._events if e.get("trace_id") == event.get("trace_id")]
+                    if self.review_after and event.get("event") == "run_end" else None)
+        if mine:
+            from .evals import process_report
+            look = process_report(mine)["look_at"]
+            done = event.get("stop_reason") == "completed"
+            reasons = look or (["finished with nothing to flag"] if done else [])
+            if not done:
+                reasons = [f"stopped early: {event.get('stop_reason')}", *reasons]
+            self(json.dumps({"ts": round(time.time(), 3), "trace_id": event.get("trace_id"),
+                             "event": "eval", "where": "after", "passed": done and not look,
+                             "score": None, "reasons": reasons}))
 
     @property
     def events(self) -> list[dict]:
@@ -347,6 +361,84 @@ class LiveView:
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+
+
+SWITCH_ENV = "SARATHI_LIVE"
+
+
+def live_switch(root: str | Path = ".") -> bool:
+    """Is the live working view switched on for this project? Off unless someone said so.
+
+    `SARATHI_LIVE=on|off` wins. Otherwise a `live on` line in the `.sarathi` file decides.
+    """
+    env = os.getenv(SWITCH_ENV, "").strip().lower()
+    if env:
+        return env in ("on", "1", "true", "yes")
+    try:
+        lines = (Path(root) / ".sarathi").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return any(line.lower().split() == ["live", "on"] for line in lines)
+
+
+def set_live(on: bool, root: str | Path = ".") -> Path:
+    """Write the switch to `.sarathi`, keeping the level on its first line."""
+    path = Path(root) / ".sarathi"
+    try:
+        kept = [x for x in path.read_text(encoding="utf-8").splitlines()
+                if x.strip() and x.lower().split()[0] != "live"]
+    except OSError:
+        kept = []
+    path.write_text("\n".join([*(kept or ["guard"]), f"live {'on' if on else 'off'}"]) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def step_check(view: dict) -> Verdict:
+    """A free check after each tool step: is the agent failing in a row or going in circles?
+
+    It calls no model. For a judgement of the work itself, pass a `Judge` as `monitor=`.
+    """
+    done = [str(d) for d in view.get("done") or []]
+    last = done[-3:]
+    if len(last) >= 2 and all("-> tool failed" in d for d in last[-2:]):
+        return Verdict(passed=False, score=0.2, reasons=["two tool calls in a row failed"],
+                       suggestion="Two tool calls in a row failed. Do not repeat the same call. "
+                                  "Try another way, or stop and say what is blocking you.")
+    if len(last) == 3 and len(set(last)) == 1:
+        return Verdict(passed=False, score=0.3,
+                       reasons=["the same call gave the same result three times"],
+                       suggestion="You made the same call three times and got the same result. "
+                                  "Use that result, or stop and say what is missing.")
+    return Verdict(passed=True, score=1.0,
+                   reasons=[f"step {view.get('steps', len(done))}: {done[-1][:80]}" if done
+                            else "nothing to check yet"])
+
+
+def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
+         open_browser: bool = False, root: str | Path = ".") -> LiveView | None:
+    """Put `agent` on the live working view, if the project's switch is on.
+
+    Off (the default): returns None and changes nothing, so the call can stay in the code.
+    On: the trace goes to the page and to `store`, each tool step and each finished run gets
+    a check, corrections wait on the page for a person, and the page can start runs. A
+    monitor or reviewer the agent already has is kept. The approver is never changed: pass
+    `approver=view.approver` yourself to approve irreversible actions on the page.
+    """
+    if not live_switch(root):
+        return None
+    view = LiveView(store=store)
+    view.review_after = True
+    agent.tracer.sink = view.tee(agent.tracer.sink)
+    agent.tracer.default_sink = agent.tracer.default_sink and store is None
+    agent.monitor = agent.monitor or step_check
+    agent.reviewer = agent.reviewer or view.reviewer
+    view.attach(agent)
+    try:
+        view.serve(port=port, open_browser=open_browser)
+    except OSError:                         # the port is taken: take any free one
+        view.serve(port=0, open_browser=open_browser)
+    return view
 
 
 def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True) -> int:

@@ -8,5 +8,5 @@ Follow `skills/sarathi/SKILL.md`:
 2. Read only the matching sections of `skills/sarathi/references/pointers.md`.
 3. Build with the `safe_agent_harness` library (`pip install safe-agent-harness`).
 4. Obey the hard rules. Safety goes in code, not prompts.
-5. Use the level in the `.sarathi` file (`advise`, `guard`, `strict`, `off`); `guard` if absent.
+5. Use the level in the `.sarathi` file (`advise`, `guard`, `strict`, `off`); `guard` if absent. A line `live on` or `live off` there switches the live working view.
 6. End with the exit checklist.

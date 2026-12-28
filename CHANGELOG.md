@@ -36,6 +36,7 @@ Live evaluation and approved corrections (O4):
 - `Verdict` gains `score`, `suggestion`, `tokens`, and `dollars`. The cost of a check is charged to the run's budget.
 - `Judge(model, level="result"|"process"|"design", rubric=...)`: a model-backed check for `verifier=` or `monitor=`. It reads the run as data and fails closed on an unreadable reply.
 - `LiveView(store="runs.jsonl")` keeps every event and loads them on start. `view.approver` and `view.reviewer` hold the run until someone answers on the page; no answer within `decide_timeout` seconds is a no.
+- **One switch for the live working view.** `safe-agent-harness live on|off` writes `live on` or `live off` to `.sarathi`; `SARATHI_LIVE` overrides it. `live(agent)` does nothing when it is off. When it is on, it sends the trace to the page and to `runs.jsonl`, adds a free check after each tool step (`step_check`) and one when each run ends, and holds corrections for a person on the page.
 - `view.attach(agent)` puts a task box on the page, so a run can be started from it. The agent's own approver, budget, and rate limit apply.
 - A totals bar adds up every run on the page: runs, running, stopped early, tokens, dollars, and how many wait for a decision. Each run shows its tokens, cost, steps, and model.
 - The page shows a "Needs your decision" card, each check with its score and reasons, corrections, fallbacks, and the environment.

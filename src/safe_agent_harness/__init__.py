@@ -18,7 +18,7 @@ from .guards import (EgressDenied, OutputRejected, OutputValidator, check_url, r
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
 from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
 from .sandbox import run_in_sandbox
-from .viz import FileSink, LiveView
+from .viz import FileSink, LiveView, live, live_switch, set_live, step_check
 
 __version__ = "0.5.0"
 
@@ -35,7 +35,7 @@ __all__ = [
     "RunResult",
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
-    "LiveView", "FileSink",
+    "LiveView", "FileSink", "live", "live_switch", "set_live", "step_check",
     "ENV_VAR", "current_env", "CircuitBreaker", "Correction", "Lessons",
     "Judge", "process_report", "EgressDenied", "check_url",
     "AuditReport", "Finding",

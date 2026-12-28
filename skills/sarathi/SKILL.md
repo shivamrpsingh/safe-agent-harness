@@ -33,9 +33,16 @@ does not change how you handle unrelated code.
 
 - Switch level with `/sarathi advise`, `/sarathi guard`, or `/sarathi strict`.
 - Turn it off with `/sarathi off`, "stop sarathi", or "normal mode". `/sarathi` turns it back on.
-- The project default is one word in a `.sarathi` file in the repo root: `advise`, `guard`,
-  `strict`, or `off`. With no file, the level is `guard`. Write the file only when the user
-  asks to make a level the default.
+- The project default is the first line of a `.sarathi` file in the repo root: `advise`,
+  `guard`, `strict`, or `off`. With no file, the level is `guard`. Write the file only when
+  the user asks to make a level the default.
+- The same file holds the switch for the live working view: a line `live on` or `live off`.
+  It is off unless the user asks. When they ask to see the agent work live, to stop seeing
+  it, or type `/sarathi live on` or `/sarathi live off`, run `safe-agent-harness live on`
+  (or `off`), and make sure the agent's file calls `live(agent)` after the `Harness` is
+  built. Switched on, that call sends the trace to the page and to `runs.jsonl`, checks
+  each tool step and each finished run, and holds corrections for a person. Switched off,
+  it does nothing. `SARATHI_LIVE=on|off` overrides the file for one run.
 - When the level changes, say so in one line and carry on.
 - Called with nothing after it, `/sarathi` turns guard on and replies with a short card: the
   current level, the three things people ask most (`/sarathi-new`, `/sarathi-audit`,

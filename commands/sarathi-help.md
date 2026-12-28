@@ -18,7 +18,10 @@ rules in code, using the `safe_agent_harness` library.
 | off | `/sarathi off` | Stops applying the skill. "stop sarathi" and "normal mode" also work. |
 
 The level holds for the session. To set a project default, ask for it: the level is written
-to a `.sarathi` file in the repo root. With no file the level is guard.
+to the first line of a `.sarathi` file in the repo root. With no file the level is guard.
+
+The live working view has its own switch in that file. `/sarathi live on` shows every run,
+its trace, and its checks on a page as the agent works. `/sarathi live off` stops it.
 
 ## Commands
 

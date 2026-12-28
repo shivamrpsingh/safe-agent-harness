@@ -151,6 +151,11 @@ A check on every step costs a model call per step. Prefer a function for anythin
 can check, and keep `Judge` for what needs reading. Give the judge a model at least as
 capable as the agent's.
 
+One switch turns all of this on or off for a project: `safe-agent-harness live on` writes
+`live on` to `.sarathi`, and `live(agent)` in the agent's file then wires the page, the
+store, a free check after each tool step, and a check when each run ends. Leave it off in
+production unless the page sits behind your own sign-in.
+
 `view.attach(agent)` adds a task box, so an operator can start a run from the page. It goes
 through the same token check as a decision, and at most four page-started runs go at once.
 
