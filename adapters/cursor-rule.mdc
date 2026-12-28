@@ -1,5 +1,5 @@
 ---
-description: Sarathi, the safe agent harness. Apply when building, changing, testing, or reviewing LLM agents, tool calling, function calling, MCP tools, agent loops, sandboxing, prompt injection defenses, cost or rate limits, human approval, PII redaction, or agent evals.
+description: Sarathi, the safe agent harness. Apply when building, changing, testing, or reviewing LLM agents, tool calling, function calling, MCP tools, agent loops, sandboxing, prompt injection defenses, cost or rate limits, human approval, PII redaction, agent evals, or deploying and running agents in production.
 globs: ["**/agent*/**", "**/agents/**", "**/tools/**", "**/*agent*.py", "**/*tool*.py"]
 alwaysApply: false
 ---

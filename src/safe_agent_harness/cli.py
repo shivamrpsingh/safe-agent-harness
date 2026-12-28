@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     au.add_argument("target", help="path/to/agent.py or module, optionally :name of the Harness")
     au.add_argument("--ignore", nargs="*", default=[], metavar="ID",
                     help="finding ids to accept, for example P1.single-model")
+    au.add_argument("--env", choices=["dev", "staging", "production"],
+                    help="check it as it would run there (default: AGENT_ENV, or dev)")
+    r = sub.add_parser("report", help="count what happened in a trace file and what to fix")
+    r.add_argument("trace", help="a JSONL trace file")
+    r.add_argument("--json", action="store_true", help="print the numbers as JSON")
     w = sub.add_parser("watch", help="show runs live in the browser")
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
@@ -183,7 +188,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Check it:  safe-agent-harness audit {agent_file.name}")
         print(f"Test it:   pytest -q {test_file.name}")
         return 0
+    if a.cmd == "report":
+        import json
+
+        from .evals import process_report
+        data = process_report(a.trace)
+        if a.json:
+            print(json.dumps(data, indent=2))
+            return 0
+        for key, value in data.items():
+            if key != "look_at":
+                print(f"{key:<20} {value}")
+        print("\nLook at first:" if data["look_at"] else "\nNothing stands out.")
+        for line in data["look_at"]:
+            print(f"  - {line}")
+        return 0
     if a.cmd == "audit":
+        if a.env:                           # set before the agent's file is imported
+            import os
+            os.environ["AGENT_ENV"] = a.env
         report = _load_agent(a.target).audit(ignore=a.ignore)
         print(report.summary())
         return 0 if report.ok else 1

@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.5.0
+
+Running an agent in production. Five operations pointers, O1–O5, join the safety and
+reliability sets. Every new option is off by default, and the full guide is
+`docs/production.md`.
+
+Found by auditing the harness for production use:
+
+- **A reply cut off at `max_tokens` was returned as the answer, and an empty reply counted as completed.** A run now ends as `truncated` or `empty_reply`, both degraded, and none of a cut-off reply's tool calls run. `AnthropicClient` reports the stop; a custom `ModelClient` can return `"stop": "max_tokens"`.
+- **The kill switch was read only when a run started.** It is now read before every step, so it stops a run that is already going.
+- **A backup model or tool served a run and nothing in the result said so.** `RunResult.fallbacks` lists each one, a `model_fallback` event is traced, and the live view shows "Completed on a backup".
+- **A crash inside the loop left no trace event.** It is now traced as `run_error` with the exception type. The user still sees only "an internal error occurred".
+- **The live view had no check on who was calling it.** It now refuses a request whose Host header is not this machine, and on any other address every request needs a token.
+
+Environment (O1):
+
+- `AGENT_ENV` or `Harness(env=...)`: `dev`, `staging`, or `production`. Any other value is an error. The environment is in `run_start`, `RunResult.env`, and each `FailureLog` item, and the model is told it when it was stated.
+- `Tool(envs=("dev",))` and `@tool(envs=...)` keep a tool out of other environments: not offered, and refused if called.
+- In production: `allow_all` is refused, `run_in_sandbox(use_docker=False)` raises, four advice findings become blocking, and the harness runs its own audit before the first run and ends as `preflight` on a blocking finding. `preflight_ignore=[ids]` accepts one.
+- `safe-agent-harness audit agent.py --env production`.
+
+Service health (O2):
+
+- `Harness(breaker=CircuitBreaker(threshold, cooldown))` skips a model or tool after repeated failures and tests it again after the cooldown.
+- The audit blocks a `fallback=` that names an unregistered tool, and warns about one with a higher risk tier.
+
+Network (O3):
+
+- `check_url(url, allowed_hosts)` raises `EgressDenied` unless the URL is https, on the allow-list, and resolves to a public address.
+
+Live evaluation and approved corrections (O4):
+
+- `Harness(monitor=fn, reviewer=fn, max_corrections=2, lessons=Lessons(path))`. The monitor runs after each tool step. A failed `Verdict` with a `suggestion` becomes a `Correction`, which reaches the agent only if the reviewer approves it, with or without an edit. Approved corrections are kept in `Lessons` and shown to the model in later runs.
+- `Verdict` gains `score`, `suggestion`, `tokens`, and `dollars`. The cost of a check is charged to the run's budget.
+- `Judge(model, level="result"|"process"|"design", rubric=...)`: a model-backed check for `verifier=` or `monitor=`. It reads the run as data and fails closed on an unreadable reply.
+- `LiveView(store="runs.jsonl")` keeps every event and loads them on start. `view.approver` and `view.reviewer` hold the run until someone answers on the page; no answer within `decide_timeout` seconds is a no.
+- `view.attach(agent)` puts a task box on the page, so a run can be started from it. The agent's own approver, budget, and rate limit apply.
+- A totals bar adds up every run on the page: runs, running, stopped early, tokens, dollars, and how many wait for a decision. Each run shows its tokens, cost, steps, and model.
+- The page shows a "Needs your decision" card, each check with its score and reasons, corrections, fallbacks, and the environment.
+- New trace events: `eval`, `correction_suggested`, `correction_applied`, `correction_rejected`, `decision_requested`, `decision_made`, `model_fallback`, `model_skipped`, `tool_skipped`, `env_blocked`, `preflight_failed`, `run_error`, `monitor_error`.
+- `examples/live_review.py` runs the whole loop with no API key.
+
+Maintenance (O5):
+
+- `FailureLog` items carry `ts` and `env`.
+- `safe-agent-harness report trace.jsonl` and `process_report(source)` count stops, failures, fallbacks, denials, and corrections across runs, and list what to look at first.
+- `AnthropicClient` prices Fable 5.2, Opus 5.6, and Sonnet 5.6.
+
+Skill:
+
+- `/sarathi-deploy <path> [env]` checks an agent is ready for an environment. `/sarathi-optimize <trace> [level]` evaluates result, process, or design from traces.
+- `pointers.md` adds O1–O5, `prompts.md` adds prompts 20–24, and the exit checklist has an operations block. `/sarathi-audit` scores all 22 pointers.
+
+- The skill gains "Keep the harness thin": boundaries stay, compensation for an older model is re-tested and removed at each model change. P2, P3, R3, R7, and O5 gain checklist items from Anthropic's [three patterns for harness design](https://claude.com/resources/articles/harnessing-claudes-intelligence): typed tools for anything gated or audited, a staleness check on writes, cache-stable prompts, compaction and agent-written notes before retrieval, workers only for a named reason. The audit no longer suggests splitting an agent just because it has many tools.
+
+Fail-closed, tightened (found in review of this release):
+
+- **Only `True` approves.** An approver or verifier that returned another truthy value, such as a string or the coroutine of an `async def`, used to count as yes. It is now a no. If your approver returns `1` or a non-empty string to approve, return `True`.
+- The page's approval card shows the exact, complete arguments, fetched with the token; the stored trace event stays redacted. Approve is not offered until they have loaded.
+- `resume()` in production runs the preflight audit too.
+
+For contributors: `SECURITY.md`, a fuller `CONTRIBUTING.md`, issue and pull request templates, and CI on Python 3.13.
+
+Upgrading: two visible changes. A run whose model returns an empty answer, or one cut off at `max_tokens`, now ends as degraded instead of `completed`. And an approver or verifier must return `True`, not just something truthy.
+
 ## 0.4.0
 
 Found by auditing the library and its example agent with Sarathi:

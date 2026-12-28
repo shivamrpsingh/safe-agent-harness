@@ -22,12 +22,28 @@ from typing import Any, Callable, Literal, Protocol, get_type_hints
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from .approvers import ApprovalRequest, Approver, ask
+from .approvers import ApprovalRequest, Approver, allow_all, ask
 from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
+ENV_VAR = "AGENT_ENV"
+ENVS = ("dev", "staging", "production")
+
+
+def current_env(value: str | None = None) -> str:
+    """The environment this process runs in: dev, staging, or production (O1).
+
+    Read from `AGENT_ENV`, and dev when that is not set. Any other value is an error, so a
+    typo cannot turn production rules off.
+    """
+    env = (value or os.getenv(ENV_VAR) or "dev").strip().lower()
+    env = {"prod": "production", "development": "dev", "local": "dev", "test": "dev",
+           "stage": "staging"}.get(env, env)
+    if env not in ENVS:
+        raise ValueError(f"unknown environment '{env}': use one of {', '.join(ENVS)}")
+    return env
 
 
 # ---------------------------------------------------------------- P9 tracing
@@ -77,13 +93,13 @@ class Tracer:
 class FailureLog:
     """Feedback loop. Keeps failures in memory, optionally appends to a file."""
 
-    def __init__(self, path: str | None = None):
-        self.path, self.items = path, []
+    def __init__(self, path: str | None = None, env: str = ""):
+        self.path, self.items, self.env = path, [], env
 
     def record(self, trace_id: str, where: str, error: str, context: dict,
                task: str = "") -> None:
-        item = {"trace_id": trace_id, "where": where, "error": error, "context": context,
-                "task": task}
+        item = {"ts": round(time.time(), 3), "env": self.env, "trace_id": trace_id,
+                "where": where, "error": error, "context": context, "task": task}
         self.items.append(item)
         if self.path:
             with open(self.path, "a") as f:
@@ -250,6 +266,7 @@ class Tool:
     # Return None if it did not, or a description of what exists if it did.
     reconcile: Callable[[BaseModel], Any] | None = None
     undo: str = ""  # how to reverse the action; shown to the approver
+    envs: tuple[str, ...] = ()  # O1: environments the tool may run in; empty means all
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -313,7 +330,7 @@ def tool(name: str | Callable | None = None, description: str | None = None,
          risk: Risk = Risk.READ, fallback: str | None = None,
          untrusted_output: bool = False, dollars: float = 0.0,
          gpu_minutes: float = 0.0, reconcile: Callable[[BaseModel], Any] | None = None,
-         undo: str = "") -> Any:
+         undo: str = "", envs: tuple[str, ...] = ()) -> Any:
     """Turn a function into a Tool.
 
     From a typed function, where the name, description, and argument schema come from the
@@ -336,7 +353,7 @@ def tool(name: str | Callable | None = None, description: str | None = None,
                              "function a docstring")
         if args_model is not None:
             return Tool(tool_name, text, args_model, fn, risk, fallback, untrusted_output,
-                        dollars, gpu_minutes, reconcile, undo)
+                        dollars, gpu_minutes, reconcile, undo, tuple(envs))
         model = _model_from_signature(fn)
 
         def call(args: BaseModel) -> Any:
@@ -344,7 +361,7 @@ def tool(name: str | Callable | None = None, description: str | None = None,
 
         call.__wrapped__ = fn  # type: ignore[attr-defined]
         return Tool(tool_name, text, model, call, risk, fallback, untrusted_output,
-                    dollars, gpu_minutes, reconcile, undo)
+                    dollars, gpu_minutes, reconcile, undo, tuple(envs))
 
     if callable(name):                      # bare @tool
         return build(name, None)
@@ -378,16 +395,52 @@ def call_with_retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.5)
             time.sleep(base * (2 ** i) + random.uniform(0, base))
 
 
+class CircuitBreaker:
+    """Stops calling a model or tool that keeps failing (O2).
+
+    After `threshold` failures in a row the name is skipped for `cooldown` seconds, so every
+    run does not wait on a service that is down. Then one call is let through to test it.
+    State is per process: with several instances, each learns on its own.
+    """
+
+    def __init__(self, threshold: int = 5, cooldown: float = 30.0):
+        self.threshold, self.cooldown = threshold, cooldown
+        self._fails: dict[str, int] = defaultdict(int)
+        self._opened: dict[str, float] = {}
+
+    def is_open(self, name: str) -> bool:
+        opened = self._opened.get(name)     # after the cooldown, one call goes through as a test
+        return opened is not None and time.time() - opened < self.cooldown
+
+    def record(self, name: str, ok: bool) -> None:
+        if ok:
+            self._fails.pop(name, None)
+            self._opened.pop(name, None)
+            return
+        self._fails[name] += 1
+        if self._fails[name] >= self.threshold:
+            self._opened[name] = time.time()
+
+    def state(self) -> dict[str, int]:
+        """Names that are failing, with their count of failures in a row."""
+        return dict(self._fails)
+
+
 # ---------------------------------------------------------------- models
 class ModelClient(Protocol):
     name: str
 
     def step(self, system: str, messages: list[dict], tools: list[dict]) -> dict:
-        """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}"""
+        """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}
+
+        Optional keys: "dollars", "gpu_minutes", and "stop" ("max_tokens" when the reply was
+        cut off, so the harness does not act on half an answer).
+        """
 
 
 StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
-                     "output_rejected", "verification_failed", "error"]
+                     "output_rejected", "verification_failed", "error",
+                     "truncated", "empty_reply", "preflight"]
 
 
 class RunResult(BaseModel):
@@ -401,17 +454,76 @@ class RunResult(BaseModel):
     unresolved: list[str] = Field(default_factory=list)  # denied, unknown, or failed checks
     verified: bool | None = None                         # None when no verifier is set
     artifact: str | None = None                          # what the verifier checked
+    fallbacks: list[str] = Field(default_factory=list)   # O2: backups that served this run
+    corrections: int = 0                                 # O4: approved corrections applied
+    env: str = "dev"
 
 
 class Verdict(BaseModel):
-    """What a verifier returns (R6). `artifact` names the version that was checked."""
+    """What a verifier or monitor returns (R6, O4). `artifact` names the version checked.
+
+    `suggestion` is one instruction for the agent. From a monitor it becomes a correction
+    that a reviewer must approve before the agent sees it. `tokens` and `dollars` are what
+    the check itself cost; they are charged to the run's budget.
+    """
 
     passed: bool
     reasons: list[str] = Field(default_factory=list)
     artifact: str | None = None
+    score: float | None = None
+    suggestion: str = ""
+    tokens: int = 0
+    dollars: float = 0.0
+
+
+class Correction(BaseModel):
+    """A change of course suggested during a run, waiting for a reviewer (O4)."""
+
+    id: str
+    text: str
+    reasons: list[str] = Field(default_factory=list)
+    task: str = ""
+    trace_id: str = ""
+
+
+class Lessons:
+    """Corrections a reviewer approved, kept for later runs (O4).
+
+    Only approved text is stored, so nothing a tool or a web page wrote reaches the next
+    run's instructions without a person reading it first.
+    """
+
+    def __init__(self, path: str | Path | None = None, keep: int = 10):
+        self.path, self.keep = (Path(path) if path else None), keep
+        self.items: list[str] = []
+        if self.path and self.path.is_file():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                try:
+                    self.items.append(str(json.loads(line)["text"]))
+                except (ValueError, KeyError, TypeError):
+                    continue                # a blank or half-written line
+
+    def add(self, text: str, task: str = "") -> None:
+        text = " ".join(text.split())[:300]
+        if not text or text in self.items:
+            return
+        self.items.append(text)
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": round(time.time(), 3), "text": text,
+                                    "task": task[:200]}) + "\n")
+
+    def render(self) -> str:
+        if not self.items:
+            return ""
+        return ("Corrections a reviewer approved in earlier runs. Apply them where they fit:\n"
+                + "\n".join(f"- {t}" for t in self.items[-self.keep:]))
 
 
 Verifier = Callable[[str, dict], "bool | Verdict"]
+Monitor = Callable[[dict], "bool | Verdict | None"]
+Reviewer = Callable[[Correction], "bool | str | None"]
 
 
 @dataclass
@@ -434,6 +546,8 @@ class _Run:
     artifact: str | None = None
     last_call: str = ""
     repeats: int = 0
+    fallbacks: list[str] = field(default_factory=list)
+    corrections: int = 0
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -456,11 +570,32 @@ class Harness:
                  verifier: Verifier | None = None,
                  verify_retries: int = 0,
                  record: Any = None,
-                 name: str = "agent"):
+                 name: str = "agent",
+                 env: str | None = None,
+                 breaker: CircuitBreaker | None = None,
+                 monitor: Monitor | None = None,
+                 reviewer: Reviewer | None = None,
+                 max_corrections: int = 2,
+                 lessons: Lessons | None = None,
+                 preflight_ignore: list[str] | tuple[str, ...] = ()):
         if not models:
             raise ValueError("at least one model is required")
         self.models, self.tools, self.system = models, tools, system
         self.name = name                        # shown in traces and the live view
+        # O1: the model is told the environment only when someone stated it, so an unset
+        # variable in production is never described to it as "dev".
+        self.env_stated = bool(env or os.getenv(ENV_VAR))
+        self.env = current_env(env)
+        if self.env == "production" and approver is allow_all:
+            raise ValueError("allow_all approves every irreversible action; it cannot be "
+                             "used in production")
+        self.breaker = breaker                  # O2: skip a model or tool that keeps failing
+        self.monitor = monitor                  # O4: checks the work after each tool step
+        self.reviewer = reviewer                # O4: approves a correction before it is used
+        self.max_corrections = max_corrections
+        self.lessons = lessons                  # O4: approved corrections, kept for later runs
+        self.preflight_ignore = tuple(preflight_ignore)
+        self._preflight: list[str] | None = None
         self.default_approver = approver is None
         self.approver: Approver = approver or (lambda name, args: False)  # deny by default
         self.output_validator = output_validator
@@ -469,6 +604,7 @@ class Harness:
         self.memory = memory or SessionMemory()
         self.tracer = tracer or Tracer()
         self.failures = failures or FailureLog()
+        self.failures.env = self.failures.env or self.env
         self.retry_base = retry_base
         self.stall_after = stall_after          # R4: stop after N identical calls and results
         self.verifier = verifier                # R6: checks the answer against the contract
@@ -489,20 +625,52 @@ class Harness:
     def _retry(self, fn):
         return call_with_retry(fn, base=self.retry_base)
 
-    def _model_step(self, run: _Run) -> tuple[dict, str]:
-        system = self.system
-        if self.record is not None:
-            notes = self.record.render()
+    def _mark(self, name: str, ok: bool) -> None:
+        if self.breaker is not None:
+            self.breaker.record(name, ok)
+
+    def _skip(self, name: str) -> bool:
+        return self.breaker is not None and self.breaker.is_open(name)
+
+    def _allowed(self, t: Tool) -> bool:
+        return not t.envs or self.env in t.envs
+
+    def _system(self) -> str:
+        parts = [self.system]
+        if self.env_stated:
+            parts.append(f"Environment: {self.env}." + (
+                " Actions here reach real users and real data." if self.env == "production"
+                else ""))
+        for source in (self.record, self.lessons):
+            notes = source.render() if source is not None else ""
             if notes:
-                system = f"{system}\n\n{notes}"
-        last = None
+                parts.append(notes)
+        return "\n\n".join(parts)
+
+    def _model_step(self, run: _Run) -> tuple[dict, str]:
+        system = self._system()
+        specs = [t.spec() for t in self.tools if self._allowed(t)]
+        last: Any = "every model is paused after repeated failures"
         for model in self.models:
+            if self._skip(f"model:{model.name}"):
+                self.tracer.event(run.trace_id, "model_skipped", model=model.name)
+                continue
             try:
-                out = self._retry(lambda: model.step(system, run.messages, self.tools.specs()))
-                return out, model.name
+                out = self._retry(lambda: model.step(system, run.messages, specs))
             except Exception as e:  # noqa: BLE001 - any model failure triggers fallback
                 last = e
-                self.tracer.event(run.trace_id, "model_failed", model=model.name, error=str(e))
+                self._mark(f"model:{model.name}", False)
+                self.tracer.event(run.trace_id, "model_failed", model=model.name,
+                                  error=f"{type(e).__name__}: {e}")
+                continue
+            self._mark(f"model:{model.name}", True)
+            if model is not self.models[0]:     # O2: a backup answered; say so in the result
+                note = f"model:{self.models[0].name}->{model.name}"
+                if note not in run.fallbacks:
+                    run.fallbacks.append(note)
+                self.tracer.event(run.trace_id, "model_fallback", frm=self.models[0].name,
+                                  to=model.name)
+            return out, model.name
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
@@ -559,6 +727,9 @@ class Harness:
                                  task=run.task)
         if t.fallback and depth < 2:
             self.tracer.event(run.trace_id, "tool_fallback", frm=t.name, to=t.fallback)
+            note = f"tool:{t.name}->{t.fallback}"
+            if note not in run.fallbacks:
+                run.fallbacks.append(note)
             return self._run_tool(run, t.fallback, raw_args, depth + 1)
         return f"ERROR: tool '{t.name}' failed: {error}"
 
@@ -594,6 +765,9 @@ class Harness:
         t = self.tools.get(name)
         if t is None:
             return f"ERROR: unknown tool '{name}'"
+        if not self._allowed(t):                # O1
+            self.tracer.event(trace_id, "env_blocked", tool=name, env=self.env)
+            return f"ERROR: tool '{name}' is not available in the {self.env} environment"
         payload = raw_args
         if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
             payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
@@ -602,6 +776,11 @@ class Harness:
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
+        unsettled = str(raw_args.get("idempotency_key") or "") in self._submitted[sid]
+        if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
+            self.tracer.event(trace_id, "tool_skipped", tool=name)
+            return self._tool_failed(run, t, raw_args, TransientError(
+                "paused after repeated failures; it will be tried again shortly"), _depth)
 
         key = ""
         if t.risk is Risk.IRREVERSIBLE:
@@ -628,9 +807,11 @@ class Harness:
         try:
             out = self._retry(lambda: t.fn(args))
         except NotExecuted as e:
+            self._mark(f"tool:{name}", False)
             self._submitted[sid].pop(key, None)
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
+            self._mark(f"tool:{name}", False)
             if t.risk is not Risk.IRREVERSIBLE:
                 return self._tool_failed(run, t, raw_args, e, _depth)
             self.failures.record(trace_id, f"tool:{name}", str(e), raw_args, task=run.task)
@@ -638,6 +819,7 @@ class Harness:
             if settled is not None:
                 return settled
             return self._tool_failed(run, t, raw_args, e, _depth, recorded=True)
+        self._mark(f"tool:{name}", True)
         return self._finish_tool(run, t, raw_args, out, key)
 
     # ------------------------------------------------------------ run state
@@ -646,13 +828,16 @@ class Harness:
         return RunResult(answer=answer, trace_id=run.trace_id, steps=run.budget.steps,
                          cost=run.budget.dollars, gpu_minutes=run.budget.gpu_minutes,
                          status=status, stop_reason=stop_reason, unresolved=list(run.unresolved),
-                         verified=run.verified, artifact=run.artifact)
+                         verified=run.verified, artifact=run.artifact,
+                         fallbacks=list(run.fallbacks), corrections=run.corrections,
+                         env=self.env)
 
     def _end_event(self, run: _Run, status: str, stop_reason: str, answer: str) -> None:
         b = run.budget
         self.tracer.event(run.trace_id, "run_end", status=status, stop_reason=stop_reason,
                           steps=b.steps, tokens=b.tokens, dollars=b.dollars,
                           gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved),
+                          fallbacks=list(run.fallbacks), corrections=run.corrections,
                           answer=answer[:500])      # after output validation, so redacted
 
     def _stop(self, run: _Run, stop_reason: str, reason: str) -> RunResult:
@@ -686,6 +871,8 @@ class Harness:
             "submitted": {sid: dict(calls) for sid, calls in self._submitted.items() if calls},
             "step": step,
             "unresolved": run.unresolved,
+            "fallbacks": run.fallbacks,
+            "corrections": run.corrections,
             "status": status,
             "answer": answer,
             "stop_reason": stop_reason,
@@ -702,7 +889,69 @@ class Harness:
             out = self.verifier(text, view)
         except Exception as e:  # noqa: BLE001 - a broken verifier fails closed
             return Verdict(passed=False, reasons=[f"verifier error: {e}"])
-        return out if isinstance(out, Verdict) else Verdict(passed=bool(out))
+        verdict = out if isinstance(out, Verdict) else Verdict(passed=out is True)
+        self._evaluated(run, verdict, "final")
+        return verdict
+
+    # ------------------------------------------------------------ O4: evaluate and correct
+    def _evaluated(self, run: _Run, verdict: Verdict, where: str) -> None:
+        self.tracer.event(run.trace_id, "eval", where=where, passed=verdict.passed,
+                          score=verdict.score, reasons=verdict.reasons)
+        if verdict.tokens or verdict.dollars:
+            run.budget.charge(verdict.tokens, dollars=verdict.dollars, count_step=False)
+
+    def _monitor(self, run: _Run) -> None:
+        """Check the work so far. A suggestion reaches the agent only if a reviewer approves."""
+        view = {"task": run.task, "trace_id": run.trace_id, "done": list(run.done),
+                "messages": run.messages, "steps": run.budget.steps, "env": self.env}
+        try:
+            out = self.monitor(view)
+        except Exception as e:  # noqa: BLE001 - a broken monitor must not stop the work
+            self.tracer.event(run.trace_id, "monitor_error", error=f"{type(e).__name__}: {e}")
+            return
+        if out is None or out is True:
+            return
+        verdict = out if isinstance(out, Verdict) else Verdict(passed=False)
+        self._evaluated(run, verdict, "step")
+        text = verdict.suggestion.strip()
+        if verdict.passed or not text:
+            return
+        fix = Correction(id=uuid.uuid4().hex[:8], text=text, reasons=verdict.reasons,
+                         task=run.task, trace_id=run.trace_id)
+        self.tracer.event(run.trace_id, "correction_suggested", id=fix.id, text=text,
+                          reasons=verdict.reasons)
+        why, answer = "", None
+        if run.corrections >= self.max_corrections:
+            why = f"the limit of {self.max_corrections} corrections per run is reached"
+        elif self.reviewer is None:
+            why = "no reviewer is set, so nothing can approve it"
+        else:
+            try:
+                answer = self.reviewer(fix)
+            except Exception as e:  # noqa: BLE001 - a failed reviewer approves nothing
+                why = f"reviewer error: {e}"
+        # Only True, or the edited text as a string, approves. Anything else is a no.
+        edited = answer.strip() if isinstance(answer, str) else ""
+        if answer is not True and not edited:
+            self.tracer.event(run.trace_id, "correction_rejected", id=fix.id,
+                              reason=why or "not approved")
+            return
+        approved = edited or text
+        run.corrections += 1
+        # Appended to the turn that carries the tool results, before the model has seen it.
+        run.messages[-1]["content"].append({
+            "type": "text", "text": f"A reviewer approved this correction: {approved}"})
+        if self.lessons is not None:
+            self.lessons.add(approved, run.task)
+        self.tracer.event(run.trace_id, "correction_applied", id=fix.id, text=approved,
+                          edited=approved != text)
+
+    def _ready(self) -> list[str]:
+        """O1: in production, the agent's own audit must have no blocking finding."""
+        if self._preflight is None:
+            self._preflight = ([] if self.env != "production" else
+                               [f.id for f in self.audit(self.preflight_ignore).blocking])
+        return self._preflight
 
     def _finish(self, run: _Run, text: str) -> RunResult | None:
         """Check the final answer. Returns None when the agent is sent back to try again."""
@@ -767,6 +1016,8 @@ class Harness:
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
                        checkpoint)
             run.unresolved = list(resumed.get("unresolved") or [])
+            run.fallbacks = list(resumed.get("fallbacks") or [])
+            run.corrections = int(resumed.get("corrections") or 0)
             for sid, keys in (resumed.get("seen") or {}).items():
                 self._seen[sid].update(keys)
             for sid, calls in (resumed.get("submitted") or {}).items():
@@ -775,21 +1026,29 @@ class Harness:
             if step:        # a step was in flight when the run stopped: finish it first
                 run.calls, run.results = list(step["calls"]), list(step["results"])
             self.tracer.event(run.trace_id, "run_resumed", agent=self.name, user=user_id,
-                              task=task[:200],
+                              env=self.env, task=task[:200],
                               in_flight=bool(step), steps=run.budget.steps,
                               **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
                 return self._stop(run, "disabled", "agent temporarily disabled")
+            if self._ready():               # a checkpoint made elsewhere gets no pass
+                self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
+                return self._stop(run, "preflight", "the agent's configuration is not safe "
+                                  "for production: " + ", ".join(self._ready()))
         else:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
                        self.memory.history(session_id) + [{"role": "user", "content": task}],
                        self.new_budget(), [], checkpoint)
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
-                              task=task[:200],
+                              env=self.env, task=task[:200],
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
                               **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
                 return self._stop(run, "disabled", "agent temporarily disabled")
+            if self._ready():
+                self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
+                return self._stop(run, "preflight", "the agent's configuration is not safe "
+                                  "for production: " + ", ".join(self._ready()))
             if not self.rate.allow(user_id):
                 return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
 
@@ -797,6 +1056,8 @@ class Harness:
         try:
             while True:
                 if run.calls is None:
+                    if os.getenv(KILL_SWITCH_ENV) == "1":   # also stops a run already going
+                        return self._stop(run, "disabled", "agent temporarily disabled")
                     out, model_name = self._model_step(run)
                     budget.charge(out.get("tokens", 0), dollars=float(out.get("dollars") or 0),
                                   gpu_minutes=float(out.get("gpu_minutes") or 0))
@@ -805,6 +1066,15 @@ class Harness:
                                       seconds=round(time.time() - budget.started, 2),
                                       tool_calls=[c["name"] for c in out["tool_calls"]],
                                       planned=[self._plan(c) for c in out["tool_calls"]])
+                    if out.get("stop") == "max_tokens":     # half a reply: run none of it
+                        self.failures.record(trace_id, "model", "reply cut off at max_tokens",
+                                             {"model": model_name}, task=task)
+                        return self._stop(run, "truncated", "the model's reply was cut off at "
+                                          "its output limit")
+                    if not out["tool_calls"] and not (out.get("text") or "").strip():
+                        self.failures.record(trace_id, "model", "empty reply",
+                                             {"model": model_name}, task=task)
+                        return self._stop(run, "empty_reply", "the model returned no answer")
                     if not out["tool_calls"]:
                         result = self._finish(run, out["text"])
                         if result is None:      # sent back by the verifier
@@ -823,6 +1093,8 @@ class Harness:
                     self._check_stall(run, call, res)
                 run.messages.append({"role": "user", "content": run.results})
                 run.calls, run.results = None, []
+                if self.monitor is not None:
+                    self._monitor(run)
                 self._persist(run)
 
         except BudgetExceeded as e:
@@ -835,7 +1107,9 @@ class Harness:
             self.failures.record(trace_id, "output", str(e), {"task": task}, task=task)
             return self._stop(run, "output_rejected", "the response failed a safety check")
         except Exception as e:  # noqa: BLE001
-            self.failures.record(trace_id, "run", str(e), {"task": task}, task=task)
+            error = f"{type(e).__name__}: {e}"
+            self.failures.record(trace_id, "run", error, {"task": task}, task=task)
+            self.tracer.event(trace_id, "run_error", error=error)   # the user sees no detail
             return self._stop(run, "error", "an internal error occurred")
 
     def run(self, user_id: str, session_id: str, task: str,
@@ -860,7 +1134,9 @@ class Harness:
                                steps=state["budget"]["steps"], cost=state["budget"]["dollars"],
                                gpu_minutes=state["budget"]["gpu_minutes"], status="ok",
                                stop_reason=state.get("stop_reason") or "completed",
-                               unresolved=state.get("unresolved") or [])
+                               unresolved=state.get("unresolved") or [],
+                               fallbacks=state.get("fallbacks") or [],
+                               corrections=state.get("corrections") or 0, env=self.env)
             return result if structured else result.answer
         result = self._execute(state["user_id"], state["session_id"], state["task"], file, state)
         return result if structured else result.answer

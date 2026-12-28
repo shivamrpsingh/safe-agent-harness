@@ -11,13 +11,27 @@ and why the run stopped.
     print(view.serve())                              # http://127.0.0.1:8765/
     agent = Harness(models, tools, tracer=Tracer(view))
 
-The server listens on this machine only. Trace events carry tool arguments and results, so
-do not put it on a public address. Standard library only.
+The page can also answer the harness. `view.approver` holds an irreversible action until
+someone presses Approve or Deny, and `view.reviewer` does the same for a correction a
+monitor suggests. No answer within `decide_timeout` seconds is a no.
+
+    agent = Harness(models, tools, tracer=Tracer(view), approver=view.approver,
+                    monitor=check, reviewer=view.reviewer)
+
+`LiveView(store="runs.jsonl")` keeps every event in a file and loads it again on start.
+`view.attach(agent)` puts a task box on the page, so a run can be started from it.
+
+The server listens on this machine only. It refuses requests whose Host header is not this
+machine, and a decision needs the token the page was served with. On any other address
+every request needs that token (`view.url` carries it), and the traffic is not encrypted:
+put it behind your own TLS and sign-in. Standard library only.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import threading
 import time
 import webbrowser
@@ -26,6 +40,9 @@ from pathlib import Path
 from typing import Callable
 
 from ._live_page import PAGE
+from .core import _scrub
+
+LOCAL = ("127.0.0.1", "localhost", "::1")
 
 
 class FileSink:
@@ -44,14 +61,27 @@ class FileSink:
 class LiveView:
     """Collects trace events and streams them to a browser."""
 
-    def __init__(self, keep: int = 20_000):
+    def __init__(self, keep: int = 20_000, store: str | Path | None = None,
+                 decide_timeout: float = 300.0):
         self.keep = keep
         self.url = ""
+        self.token = secrets.token_urlsafe(24)
+        self.decide_timeout = decide_timeout
         self._events: list[dict] = []
         self._base = 0                      # id of the first event still held
         self._cond = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._closed = False
+        self._pending: dict[str, dict] = {}     # decisions the page has been asked for
+        self._agents: dict[str, tuple] = {}     # agents the page may start runs on
+        self._active = 0
+        self._store: FileSink | None = None
+        if store is not None:
+            path = Path(store)
+            if path.is_file():              # earlier runs, so a restart loses nothing
+                for line in path.read_text(encoding="utf-8").splitlines()[-keep:]:
+                    self(line)
+            self._store = FileSink(path)
 
     # ---------- as a tracer sink
     def __call__(self, line: str) -> None:
@@ -61,6 +91,8 @@ class LiveView:
             return
         if not isinstance(event, dict):
             return
+        if self._store is not None:
+            self._store(line)
         with self._cond:
             self._events.append(event)
             if len(self._events) > self.keep:
@@ -88,6 +120,82 @@ class LiveView:
                 self._cond.wait(timeout)
             start = cursor - self._base
             return list(enumerate(self._events[start:], cursor))
+
+    # ---------- decisions made on the page
+    def _decide(self, kind: str, trace_id: str, **data) -> dict | None:
+        """Put a question on the page and wait. Returns the answer, or None on no answer."""
+        # The stored event is redacted like any other. The exact values go only to a caller
+        # that holds the token (GET /pending.json), because a person cannot approve a
+        # payment or a message without seeing who it goes to.
+        slot = {"done": threading.Event(), "answer": None, "show": data}
+        key = secrets.token_hex(6)
+        self._pending[key] = slot
+
+        def say(event: str, **more) -> None:
+            self(json.dumps({"ts": round(time.time(), 3), "trace_id": trace_id, "event": event,
+                             "id": key, "kind": kind, **more}, default=str))
+
+        say("decision_requested", **_scrub(data))
+        slot["done"].wait(self.decide_timeout)
+        self._pending.pop(key, None)
+        answer = slot["answer"]
+        say("decision_made", ok=bool(answer and answer.get("ok") is True),
+            by="page" if answer else "timeout")
+        return answer
+
+    def approver(self, tool: str, args: dict, request=None) -> bool:
+        """An approver for `Harness(approver=...)`: a person decides on the page."""
+        answer = self._decide("approval", getattr(request, "trace_id", ""), tool=tool, args=args,
+                              undo=getattr(request, "undo", ""))
+        return bool(answer and answer.get("ok") is True)
+
+    def reviewer(self, correction) -> bool | str:
+        """A reviewer for `Harness(reviewer=...)`: a person approves, edits, or rejects."""
+        answer = self._decide("correction", correction.trace_id, text=correction.text,
+                              reasons=correction.reasons)
+        if not (answer and answer.get("ok") is True):
+            return False
+        edited = answer.get("text")
+        return edited.strip()[:500] if isinstance(edited, str) and edited.strip() else True
+
+    # ---------- runs started from the page
+    def attach(self, agent, user_id: str = "live-view", max_active: int = 4) -> None:
+        """Let the page start runs on this agent: a task box appears at the top.
+
+        The agent's own approver, budget, and rate limit apply to those runs as to any other.
+        """
+        self._agents[agent.name] = (agent, user_id, max_active)
+
+    def _start(self, body: dict) -> tuple[int, bytes]:
+        task = body.get("task")
+        entry = self._agents.get(str(body.get("agent") or next(iter(self._agents), "")))
+        if entry is None:
+            return 404, b"no such agent"
+        if not isinstance(task, str) or not task.strip() or len(task) > 4000:
+            return 400, b"give a task of 1 to 4000 characters"
+        agent, user_id, max_active = entry
+        with self._cond:
+            if self._active >= max_active:
+                return 429, b"too many runs are going; wait for one to finish"
+            self._active += 1
+
+        def work() -> None:
+            try:
+                agent.run(user_id, f"live-{secrets.token_hex(4)}", task.strip())
+            finally:
+                with self._cond:
+                    self._active -= 1
+
+        threading.Thread(target=work, daemon=True, name="liveview-run").start()
+        return 200, b"started"
+
+    def _answer(self, body: dict) -> bool:
+        slot = self._pending.get(str(body.get("id")))
+        if slot is None or slot["done"].is_set():
+            return False
+        slot["answer"] = body
+        slot["done"].set()
+        return True
 
     # ---------- following a file
     def follow(self, path: str | Path, poll: float = 0.25) -> threading.Thread:
@@ -121,10 +229,47 @@ class LiveView:
               open_browser: bool = False) -> str:
         """Start the page in a background thread and return its address."""
         view = self
+        remote = host not in LOCAL
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args) -> None:        # keep the terminal quiet
                 pass
+
+            def _token(self, query: str) -> bool:
+                sent = self.headers.get("X-Sarathi-Token", "")
+                for part in query.split("&"):
+                    if part.startswith("token="):
+                        sent = sent or part[6:]
+                return hmac.compare_digest(sent.encode(), view.token.encode())
+
+            def _allowed(self, query: str) -> bool:
+                """O3. Local: the Host header must be this machine, which stops another site
+                reaching the page through a DNS name it controls. Remote: token on everything."""
+                if remote:
+                    return self._token(query)
+                name = self.headers.get("Host", "").strip().lower()
+                name = name[1:].split("]")[0] if name.startswith("[") else name.split(":")[0]
+                return name in LOCAL
+
+            def do_POST(self) -> None:  # noqa: N802 - name set by the standard library
+                path, _, query = self.path.partition("?")
+                # The token travels in a header a page on another site cannot set.
+                if (path not in ("/decide", "/run") or not self._allowed(query)
+                        or not self._token("")):
+                    return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(size)) if 0 < size <= 65536 else None
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):
+                    return self._send(400, "text/plain; charset=utf-8", b"bad request")
+                if path == "/run":
+                    status, text = view._start(body)
+                    return self._send(status, "text/plain; charset=utf-8", text)
+                found = view._answer(body)
+                self._send(200 if found else 404, "text/plain; charset=utf-8",
+                           b"ok" if found else b"no such decision, or already answered")
 
             def _send(self, status: int, content_type: str, body: bytes) -> None:
                 self.send_response(status)
@@ -137,8 +282,18 @@ class LiveView:
 
             def do_GET(self) -> None:  # noqa: N802 - name set by the standard library
                 path, _, query = self.path.partition("?")
+                if not self._allowed(query):
+                    return self._send(403, "text/plain; charset=utf-8", b"forbidden")
                 if path == "/":
-                    self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
+                    page = PAGE.replace("__TOKEN__", view.token).replace(
+                        '"__AGENTS__"', json.dumps(sorted(view._agents)).replace("<", "\\u003c"))
+                    self._send(200, "text/html; charset=utf-8", page.encode("utf-8"))
+                elif path == "/pending.json":
+                    if not self._token(""):
+                        return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                    body = json.dumps({k: s["show"] for k, s in list(view._pending.items())},
+                                      default=str).encode("utf-8")
+                    self._send(200, "application/json", body)
                 elif path == "/snapshot.json":
                     body = json.dumps(view.events, default=str).encode("utf-8")
                     self._send(200, "application/json", body)
@@ -176,6 +331,8 @@ class LiveView:
         threading.Thread(target=self._server.serve_forever, daemon=True,
                          name="liveview-server").start()
         self.url = f"http://{host}:{self._server.server_address[1]}/"
+        if remote:
+            self.url += f"?token={self.token}"
         if open_browser:
             webbrowser.open(self.url)
         return self.url
@@ -184,6 +341,8 @@ class LiveView:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+        for slot in list(self._pending.values()):      # anyone still waiting gets a no
+            slot["done"].set()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()

@@ -41,10 +41,14 @@ def accepts_request(fn: Callable) -> bool:
 
 
 def ask(approver: Callable, tool: str, args: dict, request: ApprovalRequest | None) -> bool:
-    """Call an approver with or without the request, whichever it accepts."""
+    """Call an approver with or without the request, whichever it accepts.
+
+    Only `True` approves. A string, a number, or the coroutine of an `async def` approver
+    is a no, so a mistake in an approver cannot run an irreversible action.
+    """
     if accepts_request(approver):
-        return bool(approver(tool, args, request))
-    return bool(approver(tool, args))
+        return approver(tool, args, request) is True
+    return approver(tool, args) is True
 
 
 def deny_all(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:

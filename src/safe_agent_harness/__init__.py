@@ -6,19 +6,21 @@ Agent = Model + Harness. The model proposes; the harness decides.
 from .approvers import (ApprovalRequest, allow_all, cli_approver, deny_all,
                         policy_approver)
 from .audit import AuditReport, Finding
-from .core import (KILL_SWITCH_ENV, Budget, BudgetExceeded, CostBudget, FailureLog, Harness,
-                   MemorySink, NotExecuted, Risk, RateLimiter, RunResult, SessionMemory, Stalled,
-                   Tool, ToolRegistry, ToolResult, Tracer, TransientError, Verdict,
-                   call_with_retry, tool)
-from .evals import EvalCase, EvalReport, draft_cases_from_failures, run_evals
-from .guards import (OutputRejected, OutputValidator, redact, scan_injection,
-                     wrap_tool_output)
+from .core import (ENV_VAR, KILL_SWITCH_ENV, Budget, BudgetExceeded, CircuitBreaker, Correction,
+                   CostBudget, FailureLog, Harness, Lessons, MemorySink, NotExecuted, Risk,
+                   RateLimiter, RunResult, SessionMemory, Stalled, Tool, ToolRegistry,
+                   ToolResult, Tracer, TransientError, Verdict, call_with_retry, current_env,
+                   tool)
+from .evals import (EvalCase, EvalReport, Judge, draft_cases_from_failures, process_report,
+                    run_evals)
+from .guards import (EgressDenied, OutputRejected, OutputValidator, check_url, redact,
+                     scan_injection, wrap_tool_output)
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
 from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
 from .sandbox import run_in_sandbox
 from .viz import FileSink, LiveView
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "Harness", "Tool", "ToolRegistry", "tool", "Risk",
@@ -34,6 +36,8 @@ __all__ = [
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
     "LiveView", "FileSink",
+    "ENV_VAR", "current_env", "CircuitBreaker", "Correction", "Lessons",
+    "Judge", "process_report", "EgressDenied", "check_url",
     "AuditReport", "Finding",
     "__version__",
 ]
