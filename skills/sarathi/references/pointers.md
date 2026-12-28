@@ -8,6 +8,9 @@ P6 Sandbox · P7 Limits · P8 Output validation · P9 Observability · P10 Evals
 Reliability: R1 Task contract · R2 Observable tool results · R3 State and memory ·
 R4 Evidence loops · R5 Recovery · R6 Verification and approval · R7 Handoffs
 
+Operations: O1 Environment · O2 Service health and fallbacks · O3 Network boundary ·
+O4 Live evaluation and corrections · O5 Maintenance
+
 P-all Review checklist
 
 ---
@@ -32,6 +35,8 @@ P-all Review checklist
 - `system` states purpose and a never-do list
 - Every registered tool traces back to the purpose
 - Out-of-scope requests get a clear refusal
+- `system` holds what every task needs. Procedures only some tasks need go in files or skills the agent reads when it needs them, not in the prompt
+- Many rarely used tools are loaded on demand, not sent with every request
 **Mistake:** A general agent with 20 tools that can't be tested.
 
 ## P3 — Least-privilege tools
@@ -43,6 +48,8 @@ P-all Review checklist
 - Separate dev and prod keys, loaded from env or a vault
 - Args models constrain every field (IDs by pattern, amounts by range)
 - If the agent must not touch something, its environment holds no credential that can
+- An action that needs a boundary, a person's answer, or an audit record is its own typed tool, not a shell command: the harness can gate and log arguments, not a command string
+- A tool that overwrites something checks that it has not changed since the agent last read it
 **Mistake:** Using a developer's personal API key or a DB admin login.
 
 ## P4 — Action risk tiers
@@ -231,6 +238,9 @@ unverified:
 - Fast-changing facts (deployment config, live data) are looked up by a tool, not remembered
 - A decision about one task does not become a global rule automatically
 - Shared state has one owner; workers send proposed updates
+- The stable part of each request comes first (system prompt, tool list) and stays byte-identical, so it is served from the prompt cache; new facts are appended, never edited into the prompt
+- Long runs use the provider's compaction or context editing, and a file the agent writes its own notes to, before anyone builds retrieval around the model
+- Large tool results are filtered by code the agent runs, so only what matters enters the context
 **Mistake:** Saving every observation, so old guesses can't be told from confirmed facts.
 
 ## R4 — Evidence loops and honest stops
@@ -336,7 +346,74 @@ requested_output:
   verified units are left untouched
 - If the cause is an upstream assumption, the results that depended on it are re-done
 - After local fixes, the assembled result is verified again
+- A worker exists for a reason you can name: fresh context for a side task, parallel work, or narrower permissions. Work that fits one context stays in one loop
+- A cheaper model is used as a worker with its own context, not by switching model mid-run, which throws the cache away
 **Mistake:** Sending three artifacts back for a rewrite because one of them failed.
+
+---
+
+## O1 — Environment awareness
+
+**What:** The agent and its harness know whether they are in dev, staging, or production, and the rules tighten in code as the stakes rise.
+**API:** `AGENT_ENV=dev|staging|production` or `Harness(env=...)`; `current_env()`. An unknown value is an error. `Tool(envs=("dev", "staging"))` keeps a tool out of every other environment: it is not offered to the model and is refused if called. The environment is in `run_start`, `RunResult.env`, and every `FailureLog` item, and the model is told it when it was stated.
+In production: `allow_all` cannot be constructed into a harness; `run_in_sandbox(use_docker=False)` raises; no dollar cap, no output validator, a logging-only trace sink, and an in-memory failure log become blocking; and the harness runs its own audit before the first run and ends with `stop_reason="preflight"` on a blocking finding (`preflight_ignore=[ids]` accepts one).
+**Checklist:**
+- `AGENT_ENV` is set by the deploy config, never by the agent's own code
+- `safe-agent-harness audit agent.py --env production` runs in CI
+- Tools that seed, wipe, or mock data are limited with `envs=`
+- Each environment has its own credentials, and production's are not on a developer machine
+**Mistake:** One configuration for every environment, with the production differences kept in someone's head.
+
+## O2 — Service health and fallbacks
+
+**What:** When a model or tool is down, the agent degrades in a way you can see, and stops hammering the service.
+**API:** `Harness(breaker=CircuitBreaker(threshold=5, cooldown=30))` skips a model or tool after repeated failures and tests it again after the cooldown. `RunResult.fallbacks` and the `model_fallback` and `tool_fallback` events name every backup that served a run. `AGENT_KILL_SWITCH=1` stops new runs and, between steps, runs already going. A reply cut off at `max_tokens` ends as `truncated` and an empty one as `empty_reply`: neither is reported as an answer.
+**Checklist:**
+- A fallback tool has the same or a lower risk tier than the tool it replaces
+- The caller reads `fallbacks`: a backup model's answer may need a second look
+- Alert when the fallback rate rises; a fallback that serves most runs is the real primary
+- Breaker state is per process: with several instances, expect each to learn on its own
+- `max_tokens` on each model is sized from real replies, with `truncated` stops counted
+**Mistake:** A fallback that silently hides an outage for a week.
+
+## O3 — Network boundary
+
+**What:** The agent reaches only the hosts it needs, and nothing reaches its controls from outside.
+**API:** `check_url(url, allowed_hosts)` raises `EgressDenied` unless the host is on the list and resolves to a public address; call it in every tool that fetches a URL the model or a document supplied. `run_in_sandbox(use_docker=True)` runs with no network. `LiveView` serves on this machine, refuses a foreign Host header, and takes a decision only with its token; on another address every request needs the token.
+**Checklist:**
+- Fetch tools call `check_url`, and production traffic also leaves through an egress proxy with the same list
+- Credentials come from a vault or the platform, are scoped to one agent, and never appear in a prompt or tool result
+- The live view is behind your own TLS and sign-in before anyone outside the machine can open it
+- Inbound webhooks that start runs are authenticated and rate limited per caller
+**Mistake:** A fetch tool that will read `http://169.254.169.254/` because a web page asked it to.
+
+## O4 — Live evaluation and approved corrections
+
+**What:** The run is checked while it happens, and a change of course reaches the agent only after a person approves it.
+**Loop:** model → gate → tool → monitor → (suggest → review → apply) → model … → verifier → answer. Each arrow is a trace event, so the live view shows it as it happens.
+**API:** `Harness(monitor=fn, reviewer=fn, max_corrections=2, lessons=Lessons(path))`. `monitor(run)` runs after each tool step and returns a `Verdict`; a failed one with a `suggestion` becomes a `Correction`. `reviewer(correction)` returns `True`, an edited text, or `False`. With no reviewer nothing is applied. `Lessons` keeps approved corrections and shows them to the model in later runs. `Judge(model, level="result"|"process"|"design", rubric=...)` is a model-backed check for `verifier=` or `monitor=`; what it costs is charged to the run's budget.
+`LiveView(store="runs.jsonl")` keeps every event; `view.approver` and `view.reviewer` put the decision on the page; `view.attach(agent)` lets the page start a run. The page totals tokens and dollars across runs. Events: `eval`, `correction_suggested`, `correction_applied`, `correction_rejected`, `decision_requested`, `decision_made`.
+**Checklist:**
+- The monitor is deterministic where it can be; a `Judge` is for what code cannot check
+- The judge model is at least as capable as the agent's and reads the run as data
+- A reviewer is set wherever a monitor is, and someone is there to answer: no answer is a no
+- Each approved correction that keeps recurring becomes code or an eval case, then leaves `Lessons`
+- Level `design` and `process` are run on request or on a sample, not on every step
+**Mistake:** Letting an evaluator rewrite the agent's instructions with nobody reading the change.
+
+## O5 — Maintenance
+
+**What:** The agent stays correct as models, tools, and traffic change.
+**API:** `FailureLog(path)` items carry a time and the environment. `safe-agent-harness report trace.jsonl` (or `process_report(source)`) counts stops, failures, fallbacks, denials, and corrections across runs and says what to look at first. `draft_cases_from_failures()` turns logged failures into eval cases. A crash inside the loop is traced as `run_error` with its type.
+**Checklist:**
+- The report is read on a schedule, and each "look at first" line becomes a change or an accepted risk
+- Limits, `max_tokens`, and effort are re-measured at every model change; the price table in `models.py` is checked against the provider's
+- The eval suite runs before a model, prompt, or tool change ships, and after a provider incident
+- Trace and failure files are rotated or shipped to a backend with a retention period
+- The library version is pinned, and `CHANGELOG.md` is read before an upgrade
+- At every model change, ask of each guard, reminder, review stage, and reset: which failure was this added for, and does it still happen? Remove one at a time, with the eval that would catch its failure in place first
+- Never on the removal list: approvals, argument validation, limits, sandboxing, output checks, traces. Those are boundaries, not compensation for a weak model
+**Mistake:** Tuning limits once, on the model you launched with.
 
 ---
 
@@ -351,6 +428,9 @@ requested_output:
 - Harness without `budget` limits appropriate to the task
 - External write that is retried without a key or a lookup of earlier attempts (R5)
 - Executor able to edit its own acceptance checks (R6)
+- A tool that fetches a model-supplied URL without `check_url` or an equivalent (O3)
+- A fallback tool with a higher risk tier than the tool it replaces (O2)
+- A correction path that reaches the model with no reviewer (O4)
 
 **Non-blocking:**
 - New tool with no `EvalCase`
@@ -359,3 +439,5 @@ requested_output:
 - No written contract for a new agent (R1)
 - Tool failures returned as bare strings with no status (R2)
 - Run outcome reported as "finished" without naming the stop (R4)
+- No `breaker=` on an agent that calls a rate-limited or flaky service (O2)
+- `AGENT_ENV` set in code instead of by the deploy config (O1)

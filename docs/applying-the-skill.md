@@ -103,7 +103,7 @@ Sarathi stays on for the session once invoked, for agent work only.
 | strict | `/sarathi strict` | Guard, and nothing is finished without a contract, a verifier, attack evals, and traces |
 | off | `/sarathi off` | Stops applying the skill |
 
-A project default is one word in a `.sarathi` file in the repo root. With no file the level is guard.
+A project default is the first line of a `.sarathi` file in the repo root. With no file the level is guard. An optional second line, `live on` or `live off`, is the switch for the live working view (`safe-agent-harness live on`).
 
 ### Slash commands
 

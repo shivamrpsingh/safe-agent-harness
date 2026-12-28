@@ -152,6 +152,18 @@ def main(argv: list[str] | None = None) -> int:
     au.add_argument("target", help="path/to/agent.py or module, optionally :name of the Harness")
     au.add_argument("--ignore", nargs="*", default=[], metavar="ID",
                     help="finding ids to accept, for example P1.single-model")
+    au.add_argument("--env", choices=["dev", "staging", "production"],
+                    help="check it as it would run there (default: AGENT_ENV, or dev)")
+    r = sub.add_parser("report", help="count what happened in a trace file and what to fix")
+    r.add_argument("trace", help="a JSONL trace file")
+    r.add_argument("--json", action="store_true", help="print the numbers as JSON")
+    lv = sub.add_parser("live", help="turn the live working view on or off for this project")
+    lv.add_argument("state", nargs="?", choices=["on", "off"], help="omit to see the setting")
+    lv.add_argument("--path", default=".", help="repo root (default: current dir)")
+    se = sub.add_parser("selfeval", help="check that the live view notices what goes wrong")
+    se.add_argument("--min", type=float, default=0.0, metavar="SCORE",
+                    help="exit with 1 below this score, for example 0.95")
+    se.add_argument("--json", action="store_true", help="print the result as JSON")
     w = sub.add_parser("watch", help="show runs live in the browser")
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
@@ -183,10 +195,54 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Check it:  safe-agent-harness audit {agent_file.name}")
         print(f"Test it:   pytest -q {test_file.name}")
         return 0
+    if a.cmd == "report":
+        import json
+
+        from .evals import process_report
+        data = process_report(a.trace)
+        if a.json:
+            print(json.dumps(data, indent=2))
+            return 0
+        for key, value in data.items():
+            if key != "look_at":
+                print(f"{key:<20} {value}")
+        print("\nLook at first:" if data["look_at"] else "\nNothing stands out.")
+        for line in data["look_at"]:
+            print(f"  - {line}")
+        return 0
     if a.cmd == "audit":
+        if a.env:                           # set before the agent's file is imported
+            import os
+            os.environ["AGENT_ENV"] = a.env
         report = _load_agent(a.target).audit(ignore=a.ignore)
         print(report.summary())
         return 0 if report.ok else 1
+    if a.cmd == "live":
+        import os
+
+        from .viz import SWITCH_ENV, live_switch, set_live
+        if a.state:
+            print(f"wrote {set_live(a.state == 'on', a.path)}")
+        print(f"The live working view is {'on' if live_switch(a.path) else 'off'}.")
+        if os.getenv(SWITCH_ENV):
+            print(f"{SWITCH_ENV} is set, and it wins over the file.")
+        return 0
+    if a.cmd == "selfeval":
+        import json
+
+        from .selfeval import selfeval
+        r = selfeval()
+        if a.json:
+            print(json.dumps(r, indent=2))
+        else:
+            print(f"Live view self-evaluation: {r['score']:.1%} of {r['cases']} cases passed")
+            for key, label in (("problems_noticed", "problem runs noticed"),
+                               ("clean_runs_left_alone", "clean runs left alone"),
+                               ("dev", "dev cases"), ("held", "held-out cases")):
+                print(f"  {label:<24}{r[key]:.1%}")
+            for row in r["failed"]:
+                print(f"  not passed [{row['split']}] {row['name']}: {row['why']}")
+        return 0 if r["score"] >= a.min else 1
     if a.cmd == "watch":
         from .viz import watch
         return watch(a.trace, port=a.port, open_browser=not a.no_browser)

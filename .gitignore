@@ -7,3 +7,5 @@ build/
 *.egg-info/
 failures.jsonl
 .pytest_cache/
+runs.jsonl
+lessons.jsonl

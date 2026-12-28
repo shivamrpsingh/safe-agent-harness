@@ -136,5 +136,5 @@ def test_cli_init_is_idempotent(tmp_path):
     assert (tmp_path / ".cursor/rules/sarathi.mdc").exists()
     assert (tmp_path / ".claude/commands/sarathi-new.md").exists()
     assert (tmp_path / ".claude/skills/sarathi/SKILL.md").read_text(encoding="utf-8").startswith("---\nname: sarathi\n")
-    assert len(list((tmp_path / ".claude/commands").glob("sarathi-*.md"))) == 9
+    assert len(list((tmp_path / ".claude/commands").glob("sarathi-*.md"))) == 11
     assert (tmp_path / "AGENTS.md").read_text().count("<!-- sarathi -->") == 1

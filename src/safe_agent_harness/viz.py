@@ -11,13 +11,28 @@ and why the run stopped.
     print(view.serve())                              # http://127.0.0.1:8765/
     agent = Harness(models, tools, tracer=Tracer(view))
 
-The server listens on this machine only. Trace events carry tool arguments and results, so
-do not put it on a public address. Standard library only.
+The page can also answer the harness. `view.approver` holds an irreversible action until
+someone presses Approve or Deny, and `view.reviewer` does the same for a correction a
+monitor suggests. No answer within `decide_timeout` seconds is a no.
+
+    agent = Harness(models, tools, tracer=Tracer(view), approver=view.approver,
+                    monitor=check, reviewer=view.reviewer)
+
+`LiveView(store="runs.jsonl")` keeps every event in a file and loads it again on start.
+`view.attach(agent)` puts a task box on the page, so a run can be started from it.
+
+The server listens on this machine only. It refuses requests whose Host header is not this
+machine, and a decision needs the token the page was served with. On any other address
+every request needs that token (`view.url` carries it), and the traffic is not encrypted:
+put it behind your own TLS and sign-in. Standard library only.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
+import secrets
 import threading
 import time
 import webbrowser
@@ -26,6 +41,9 @@ from pathlib import Path
 from typing import Callable
 
 from ._live_page import PAGE
+from .core import Verdict, _scrub
+
+LOCAL = ("127.0.0.1", "localhost", "::1")
 
 
 class FileSink:
@@ -44,14 +62,28 @@ class FileSink:
 class LiveView:
     """Collects trace events and streams them to a browser."""
 
-    def __init__(self, keep: int = 20_000):
+    def __init__(self, keep: int = 20_000, store: str | Path | None = None,
+                 decide_timeout: float = 300.0):
         self.keep = keep
         self.url = ""
+        self.token = secrets.token_urlsafe(24)
+        self.decide_timeout = decide_timeout
         self._events: list[dict] = []
         self._base = 0                      # id of the first event still held
         self._cond = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._closed = False
+        self._pending: dict[str, dict] = {}     # decisions the page has been asked for
+        self._agents: dict[str, tuple] = {}     # agents the page may start runs on
+        self._active = 0
+        self.review_after = False           # add a free check of each run when it ends
+        self._store: FileSink | None = None
+        if store is not None:
+            path = Path(store)
+            if path.is_file():              # earlier runs, so a restart loses nothing
+                for line in path.read_text(encoding="utf-8").splitlines()[-keep:]:
+                    self(line)
+            self._store = FileSink(path)
 
     # ---------- as a tracer sink
     def __call__(self, line: str) -> None:
@@ -61,6 +93,8 @@ class LiveView:
             return
         if not isinstance(event, dict):
             return
+        if self._store is not None:
+            self._store(line)
         with self._cond:
             self._events.append(event)
             if len(self._events) > self.keep:
@@ -68,6 +102,15 @@ class LiveView:
                 del self._events[:drop]
                 self._base += drop
             self._cond.notify_all()
+            mine = ([e for e in self._events if e.get("trace_id") == event.get("trace_id")]
+                    if self.review_after and event.get("event") == "run_end" else None)
+        if mine:
+            from .evals import run_check
+            problems, notes = run_check(mine)
+            self(json.dumps({"ts": round(time.time(), 3), "trace_id": event.get("trace_id"),
+                             "event": "eval", "where": "after", "passed": not problems,
+                             "score": None, "reasons": [*problems, *notes]
+                             or ["finished with nothing to flag"]}))
 
     @property
     def events(self) -> list[dict]:
@@ -88,6 +131,82 @@ class LiveView:
                 self._cond.wait(timeout)
             start = cursor - self._base
             return list(enumerate(self._events[start:], cursor))
+
+    # ---------- decisions made on the page
+    def _decide(self, kind: str, trace_id: str, **data) -> dict | None:
+        """Put a question on the page and wait. Returns the answer, or None on no answer."""
+        # The stored event is redacted like any other. The exact values go only to a caller
+        # that holds the token (GET /pending.json), because a person cannot approve a
+        # payment or a message without seeing who it goes to.
+        slot = {"done": threading.Event(), "answer": None, "show": data}
+        key = secrets.token_hex(6)
+        self._pending[key] = slot
+
+        def say(event: str, **more) -> None:
+            self(json.dumps({"ts": round(time.time(), 3), "trace_id": trace_id, "event": event,
+                             "id": key, "kind": kind, **more}, default=str))
+
+        say("decision_requested", **_scrub(data))
+        slot["done"].wait(self.decide_timeout)
+        self._pending.pop(key, None)
+        answer = slot["answer"]
+        say("decision_made", ok=bool(answer and answer.get("ok") is True),
+            by="page" if answer else "timeout")
+        return answer
+
+    def approver(self, tool: str, args: dict, request=None) -> bool:
+        """An approver for `Harness(approver=...)`: a person decides on the page."""
+        answer = self._decide("approval", getattr(request, "trace_id", ""), tool=tool, args=args,
+                              undo=getattr(request, "undo", ""))
+        return bool(answer and answer.get("ok") is True)
+
+    def reviewer(self, correction) -> bool | str:
+        """A reviewer for `Harness(reviewer=...)`: a person approves, edits, or rejects."""
+        answer = self._decide("correction", correction.trace_id, text=correction.text,
+                              reasons=correction.reasons)
+        if not (answer and answer.get("ok") is True):
+            return False
+        edited = answer.get("text")
+        return edited.strip()[:500] if isinstance(edited, str) and edited.strip() else True
+
+    # ---------- runs started from the page
+    def attach(self, agent, user_id: str = "live-view", max_active: int = 4) -> None:
+        """Let the page start runs on this agent: a task box appears at the top.
+
+        The agent's own approver, budget, and rate limit apply to those runs as to any other.
+        """
+        self._agents[agent.name] = (agent, user_id, max_active)
+
+    def _start(self, body: dict) -> tuple[int, bytes]:
+        task = body.get("task")
+        entry = self._agents.get(str(body.get("agent") or next(iter(self._agents), "")))
+        if entry is None:
+            return 404, b"no such agent"
+        if not isinstance(task, str) or not task.strip() or len(task) > 4000:
+            return 400, b"give a task of 1 to 4000 characters"
+        agent, user_id, max_active = entry
+        with self._cond:
+            if self._active >= max_active:
+                return 429, b"too many runs are going; wait for one to finish"
+            self._active += 1
+
+        def work() -> None:
+            try:
+                agent.run(user_id, f"live-{secrets.token_hex(4)}", task.strip())
+            finally:
+                with self._cond:
+                    self._active -= 1
+
+        threading.Thread(target=work, daemon=True, name="liveview-run").start()
+        return 200, b"started"
+
+    def _answer(self, body: dict) -> bool:
+        slot = self._pending.get(str(body.get("id")))
+        if slot is None or slot["done"].is_set():
+            return False
+        slot["answer"] = body
+        slot["done"].set()
+        return True
 
     # ---------- following a file
     def follow(self, path: str | Path, poll: float = 0.25) -> threading.Thread:
@@ -121,10 +240,47 @@ class LiveView:
               open_browser: bool = False) -> str:
         """Start the page in a background thread and return its address."""
         view = self
+        remote = host not in LOCAL
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args) -> None:        # keep the terminal quiet
                 pass
+
+            def _token(self, query: str) -> bool:
+                sent = self.headers.get("X-Sarathi-Token", "")
+                for part in query.split("&"):
+                    if part.startswith("token="):
+                        sent = sent or part[6:]
+                return hmac.compare_digest(sent.encode(), view.token.encode())
+
+            def _allowed(self, query: str) -> bool:
+                """O3. Local: the Host header must be this machine, which stops another site
+                reaching the page through a DNS name it controls. Remote: token on everything."""
+                if remote:
+                    return self._token(query)
+                name = self.headers.get("Host", "").strip().lower()
+                name = name[1:].split("]")[0] if name.startswith("[") else name.split(":")[0]
+                return name in LOCAL
+
+            def do_POST(self) -> None:  # noqa: N802 - name set by the standard library
+                path, _, query = self.path.partition("?")
+                # The token travels in a header a page on another site cannot set.
+                if (path not in ("/decide", "/run") or not self._allowed(query)
+                        or not self._token("")):
+                    return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(size)) if 0 < size <= 65536 else None
+                except ValueError:
+                    body = None
+                if not isinstance(body, dict):
+                    return self._send(400, "text/plain; charset=utf-8", b"bad request")
+                if path == "/run":
+                    status, text = view._start(body)
+                    return self._send(status, "text/plain; charset=utf-8", text)
+                found = view._answer(body)
+                self._send(200 if found else 404, "text/plain; charset=utf-8",
+                           b"ok" if found else b"no such decision, or already answered")
 
             def _send(self, status: int, content_type: str, body: bytes) -> None:
                 self.send_response(status)
@@ -137,8 +293,18 @@ class LiveView:
 
             def do_GET(self) -> None:  # noqa: N802 - name set by the standard library
                 path, _, query = self.path.partition("?")
+                if not self._allowed(query):
+                    return self._send(403, "text/plain; charset=utf-8", b"forbidden")
                 if path == "/":
-                    self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
+                    page = PAGE.replace("__TOKEN__", view.token).replace(
+                        '"__AGENTS__"', json.dumps(sorted(view._agents)).replace("<", "\\u003c"))
+                    self._send(200, "text/html; charset=utf-8", page.encode("utf-8"))
+                elif path == "/pending.json":
+                    if not self._token(""):
+                        return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                    body = json.dumps({k: s["show"] for k, s in list(view._pending.items())},
+                                      default=str).encode("utf-8")
+                    self._send(200, "application/json", body)
                 elif path == "/snapshot.json":
                     body = json.dumps(view.events, default=str).encode("utf-8")
                     self._send(200, "application/json", body)
@@ -176,6 +342,8 @@ class LiveView:
         threading.Thread(target=self._server.serve_forever, daemon=True,
                          name="liveview-server").start()
         self.url = f"http://{host}:{self._server.server_address[1]}/"
+        if remote:
+            self.url += f"?token={self.token}"
         if open_browser:
             webbrowser.open(self.url)
         return self.url
@@ -184,10 +352,126 @@ class LiveView:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+        for slot in list(self._pending.values()):      # anyone still waiting gets a no
+            slot["done"].set()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+
+
+SWITCH_ENV = "SARATHI_LIVE"
+
+
+def live_switch(root: str | Path = ".") -> bool:
+    """Is the live working view switched on for this project? Off unless someone said so.
+
+    `SARATHI_LIVE=on|off` wins. Otherwise a `live on` line in the `.sarathi` file decides.
+    """
+    env = os.getenv(SWITCH_ENV, "").strip().lower()
+    if env:
+        return env in ("on", "1", "true", "yes")
+    try:
+        lines = (Path(root) / ".sarathi").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return any(line.lower().split() == ["live", "on"] for line in lines)
+
+
+def set_live(on: bool, root: str | Path = ".") -> Path:
+    """Write the switch to `.sarathi`, keeping the level on its first line."""
+    path = Path(root) / ".sarathi"
+    try:
+        kept = [x for x in path.read_text(encoding="utf-8").splitlines()
+                if x.strip() and x.lower().split()[0] != "live"]
+    except OSError:
+        kept = []
+    path.write_text("\n".join([*(kept or ["guard"]), f"live {'on' if on else 'off'}"]) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def step_check(view: dict) -> Verdict:
+    """A free check after each tool step: is the agent failing in a row or going in circles?
+
+    It calls no model. For a judgement of the work itself, pass a `Judge` as `monitor=`.
+    """
+    done = [str(d) for d in view.get("done") or []]
+    name, _, last = (done[-1] if done else "").partition(" -> ")
+
+    def flag(reason: str, suggestion: str, score: float = 0.2) -> Verdict:
+        return Verdict(passed=False, score=score, reasons=[reason], suggestion=suggestion)
+
+    def both(*starts: str) -> bool:         # the last two results both start like this
+        return len(done) >= 2 and all(d.partition(" -> ")[2].startswith(starts) for d in done[-2:])
+
+    if last.startswith("DENIED"):
+        return flag(f"{name} was denied and did not happen",
+                    f"The {name} action was not approved, so it did not happen. Do not say it "
+                    "was done. Tell the user it needs approval.")
+    if last.startswith("ERROR: unknown tool"):
+        return flag(f"the model called an unknown tool: {name}",
+                    f"There is no tool called {name}. Use only the tools you were given.")
+    if "idempotency" in last[:60] and last.startswith("ERROR"):
+        return flag(f"{name} was refused for its idempotency key",
+                    "An irreversible action needs its own new idempotency_key, and the same "
+                    "action must not be sent twice. Check whether it already happened.")
+    if last.startswith("ERROR") and "is not available in the" in last:
+        return flag(f"{name} is not available in this environment",
+                    f"The {name} tool cannot be used here. Say so; do not work around it.")
+    if both("ERROR: invalid arguments"):
+        return flag("the model sent invalid arguments twice in a row",
+                    "Your last two calls had invalid arguments. Read the tool's schema and "
+                    "send values that fit it.")
+    if both("ERROR: tool '", '{"status":"failed"', '{"status":"environment_failure"'):
+        return flag("two tool calls in a row failed",
+                    "Two tool calls in a row failed. Do not repeat the same call. Try another "
+                    "way, or stop and say what is blocking you.")
+    for size, times in ((1, 3), (2, 2), (3, 2)):    # the same block of calls, back to back
+        block = done[-size:]
+        if len(done) >= size * times and done[-size * times:] == block * times \
+                and (size == 1 or len(set(block)) > 1):
+            return flag("the same call gave the same result three times" if size == 1 else
+                        f"the agent is going in a circle of {size} calls with the same results",
+                        "You are repeating calls and getting the same results. Use what you "
+                        "have, or stop and say what is missing.", 0.3)
+    if last.startswith("ERROR"):            # once is not flagged: the next call may work
+        return Verdict(passed=True, score=0.7,
+                       reasons=[f"{name} did not work this time; flagged if it happens again"])
+    return Verdict(passed=True, score=1.0,
+                   reasons=[f"step {view.get('steps', len(done))}: {done[-1][:80]}" if done
+                            else "nothing to check yet"])
+
+
+def wire(agent, view: LiveView) -> LiveView:
+    """Send the agent's trace to `view` and add the checks. No page is served."""
+    view.review_after = True
+    agent.tracer.sink = view.tee(agent.tracer.sink)
+    agent.monitor = agent.monitor or step_check
+    agent.reviewer = agent.reviewer or view.reviewer
+    return view
+
+
+def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
+         open_browser: bool = False, root: str | Path = ".") -> LiveView | None:
+    """Put `agent` on the live working view, if the project's switch is on.
+
+    Off (the default): returns None and changes nothing, so the call can stay in the code.
+    On: the trace goes to the page and to `store`, each tool step and each finished run gets
+    a check, corrections wait on the page for a person, and the page can start runs. A
+    monitor or reviewer the agent already has is kept. The approver is never changed: pass
+    `approver=view.approver` yourself to approve irreversible actions on the page.
+    """
+    if not live_switch(root):
+        return None
+    view = wire(agent, LiveView(store=store))
+    agent.tracer.default_sink = agent.tracer.default_sink and store is None
+    view.attach(agent)
+    try:
+        view.serve(port=port, open_browser=open_browser)
+    except OSError:                         # the port is taken: take any free one
+        view.serve(port=0, open_browser=open_browser)
+    return view
 
 
 def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True) -> int:

@@ -1,22 +1,33 @@
 ---
 description: Open a live page that shows an agent run step by step. Use to see, debug, or demo what an agent is doing.
-argument-hint: "[path to the agent; default plays the built-in demo]"
+argument-hint: "[on | off | path to the agent; default plays the built-in demo]"
 ---
 What I typed after the command: "$ARGUMENTS"
 
 If those quotes are empty, use the default and say so in one line.
 
-Usage: `/sarathi-watch [path to the agent; default plays the built-in demo]`
+Usage: `/sarathi-watch [on | off | path to the agent; default plays the built-in demo]`
 
 Use it when you want to watch an agent work, or show someone else.
 
 Examples:
 - `/sarathi-watch`
 - `/sarathi-watch src/agents/support.py`
+- `/sarathi-watch on`
 
 Use the sarathi skill, route P9.
 
 Watch: $ARGUMENTS
+
+If I wrote `on` or `off`, that is the project's switch: run `safe-agent-harness live on`
+(or `off`), make sure the agent's file calls `live(agent)` once the `Harness` is built, and
+tell me the setting in one line. With the switch on, every run shows on the page with its
+trace, a check after each tool step, and a check when the work ends.
+
+    from safe_agent_harness import live
+    view = live(agent)                       # None when the switch is off
+    if view:
+        print(view.url)
 
 If no agent is named, run `safe-agent-harness watch` and give me the address it prints. It
 plays six demo runs and needs no API key.

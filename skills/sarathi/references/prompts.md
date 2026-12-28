@@ -180,3 +180,49 @@ what they change, and what must stay still. Define the work package for each
 handoff, the merge rule, and how a single failed unit is sent back without
 touching the verified ones.
 ```
+
+## 20. Make an agent environment-aware (O1)
+
+```
+Using sarathi O1, make <agent path> aware of its environment. AGENT_ENV is set
+by <deploy config>. Limit <tools> to <dev/staging> with envs=. Run the audit
+with --env production and fix every blocking finding; list any you want to
+accept with preflight_ignore and why.
+```
+
+## 21. Make outages visible (O2)
+
+```
+Using sarathi O2, add a CircuitBreaker to <agent path>, check that every
+fallback tool has the same or a lower risk tier, and make the caller at <path>
+report RunResult.fallbacks and the truncated and empty_reply stops. Add a test
+for each with FakeModel.
+```
+
+## 22. Close the network boundary (O3)
+
+```
+Using sarathi O3, list every tool in <agent path> that makes a network call,
+and the hosts each one needs. Add check_url with that allow-list to the ones
+that take a URL from the model or a document. Say what an egress proxy for
+<platform> must allow.
+```
+
+## 23. Evaluate live and approve corrections (O4)
+
+```
+Using sarathi O4, connect <agent path> to the live view: LiveView(store=<file>),
+approver=view.approver, monitor=<a deterministic check, or Judge at level
+result/process/design with this rubric: ...>, reviewer=view.reviewer, and
+Lessons(<file>). Corrections must not reach the agent without approval. Show me
+the address and what I will be asked to decide.
+```
+
+## 24. Set up maintenance (O5)
+
+```
+Using sarathi O5, set up upkeep for <agent path>: FailureLog and traces
+written to <where>, `safe-agent-harness report` run <how often>, and a
+checklist for a model change (limits, max_tokens, prices, eval suite). Turn
+the current failure log into draft eval cases.
+```

@@ -29,6 +29,10 @@ WRITE_VERBS = {"send", "delete", "pay", "refund", "charge", "transfer", "remove"
 OUTSIDE = ("fetch", "web", "url", "http", "browse", "scrape", "download", "search", "inbox",
            "email", "file", "document", "retriev", "rag", "page", "crawl")
 DEFAULT_SYSTEM = "You are a helpful agent. Use tools when needed."
+# Unfinished in dev, unsafe in production: these block there (O1).
+PRODUCTION_BLOCKING = {"P7.no-dollar-cap", "P8.no-output-validator", "P9.default-sink",
+                       "P9.failures-in-memory"}
+RANK = {Risk.READ: 0, Risk.WRITE: 1, Risk.IRREVERSIBLE: 2}
 
 
 class Finding(BaseModel):
@@ -72,6 +76,8 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     found: list[Finding] = []
 
     def add(id: str, severity: str, message: str, fix: str) -> None:
+        if harness.env == "production" and id in PRODUCTION_BLOCKING:
+            severity = "blocking"
         if id not in ignore:
             found.append(Finding(id=id, pointer=id.split(".")[0], severity=severity,
                                  message=message, fix=fix))
@@ -91,7 +97,9 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             "State the purpose and a never-do list in system=.")
     if len(tools) > 12:
         add("P2.many-tools", "advice", f"The agent has {len(tools)} tools, which is hard to test.",
-            "Split it into narrower agents, or remove tools the purpose does not need.")
+            "Remove tools the purpose does not need, and load rarely used ones on demand. "
+            "Split into agents only for a reason you can name: context, parallel work, or "
+            "narrower permissions.")
 
     for t in tools:
         # P3 least privilege: a free-text argument on a tool that changes something
@@ -167,5 +175,37 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         add("R6.no-verifier", "advice",
             "Nothing checks the final answer against what was asked.",
             "Pass verifier=fn that returns a Verdict.")
+
+    # O1 environment
+    if not harness.env_stated:
+        add("O1.env-not-set", "advice",
+            "The environment is not stated, so the agent runs with dev rules.",
+            "Set AGENT_ENV to dev, staging, or production, or pass env= to the Harness.")
+
+    # O2 service health and fallbacks
+    if harness.breaker is None:
+        add("O2.no-breaker", "advice",
+            "A model or tool that is down is called again on every step of every run.",
+            "Pass breaker=CircuitBreaker().")
+    for t in tools:
+        if not t.fallback:
+            continue
+        backup = harness.tools.get(t.fallback)
+        if backup is None:
+            add(f"O2.fallback-missing:{t.name}", "blocking",
+                f"{t.name} falls back to '{t.fallback}', which is not a registered tool.",
+                "Register the fallback tool or remove fallback=.")
+        elif RANK[backup.risk] > RANK[t.risk]:
+            add(f"O2.fallback-riskier:{t.name}", "advice",
+                f"When {t.name} ({t.risk.value}) fails, the agent runs {backup.name} "
+                f"({backup.risk.value}), which can do more.",
+                "Fall back to a tool of the same or a lower risk tier.")
+
+    # O4 live evaluation
+    if harness.monitor is not None and harness.reviewer is None:
+        add("O4.monitor-without-reviewer", "advice",
+            "The monitor can suggest corrections, but nothing can approve them, so none "
+            "is ever applied.",
+            "Pass reviewer=fn, for example LiveView().reviewer.")
 
     return AuditReport(agent=harness.name, findings=found)

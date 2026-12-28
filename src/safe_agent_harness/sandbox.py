@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .core import TransientError
+from .core import TransientError, current_env
 
 
 def run_in_sandbox(code: str, *, timeout: int = 10, use_docker: bool = True,
@@ -18,6 +18,9 @@ def run_in_sandbox(code: str, *, timeout: int = 10, use_docker: bool = True,
     use_docker=False runs a local isolated subprocess. That is for development
     only and is NOT a security boundary.
     """
+    if not use_docker and current_env() == "production":
+        raise RuntimeError("use_docker=False is not a security boundary and cannot be used "
+                           "in production")
     with tempfile.TemporaryDirectory() as tmp:
         script = os.path.join(tmp, "main.py")
         with open(script, "w") as f:

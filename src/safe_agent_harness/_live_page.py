@@ -167,6 +167,31 @@ td.json { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", C
   margin-top: 2px; overflow-wrap: anywhere; }
 .next.live .what { color: var(--ink); }
 .idle-note { color: var(--ink-2); }
+.ask { border-top: 1px solid var(--hairline); padding: 10px 0; }
+.ask:first-of-type { border-top: 0; padding-top: 0; }
+.ask .what { font-weight: 500; overflow-wrap: anywhere; }
+.ask .why { color: var(--ink-2); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+.ask textarea { width: 100%; margin-top: 8px; min-height: 64px; font: inherit; color: var(--ink);
+  background: var(--page); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; }
+.ask .why.mono { font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap; max-height: 260px; overflow: auto; }
+.ask .acts { display: flex; gap: 8px; margin-top: 8px; }
+.btn { font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 14px;
+  border: 1px solid var(--axis); background: var(--surface); color: var(--ink); }
+.btn.yes { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:focus-visible, .ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card.needs { border-color: var(--warning); box-shadow: 0 0 0 1px var(--warning); }
+.totals { display: flex; gap: 22px; flex-wrap: wrap; margin: 14px 0 0; }
+.totals div { font-variant-numeric: tabular-nums; }
+.totals b { font-size: 17px; font-weight: 650; display: block; }
+.totals span { color: var(--ink-2); font-size: 12px; }
+.start { display: flex; gap: 8px; margin: 14px 0 0; flex-wrap: wrap; }
+.start input, .start select { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; }
+.start input { flex: 1; min-width: 240px; }
+.start input:focus-visible, .start select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.start .msg { align-self: center; color: var(--ink-2); font-size: 12.5px; }
+.score { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 12.5px; }
 
 @media (max-width: 900px) {
   .pipe { grid-template-columns: repeat(2, 1fr); gap: 12px; }
@@ -184,6 +209,14 @@ td.json { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", C
     <span class="sub">The model proposes. The harness decides what runs.</span>
     <span class="conn" id="conn"><span class="dot"></span><span id="connText">Connecting</span></span>
   </div>
+  <div class="totals" id="totals" aria-label="Totals for every run on this page"></div>
+  <form class="start" id="start" hidden>
+    <label for="startTask" class="msg">Start a run</label>
+    <select id="startAgent" aria-label="Agent"></select>
+    <input id="startTask" maxlength="4000" placeholder="Type a task for the agent" autocomplete="off">
+    <button class="btn yes" type="submit">Run</button>
+    <span class="msg" id="startMsg" role="status"></span>
+  </form>
   <div class="runs" id="runs" aria-label="Runs"></div>
   <div class="cols" id="topRow" hidden>
   <div class="card" id="sceneCard">
@@ -221,7 +254,13 @@ const STOPS = {
   output_rejected: "Stopped: the answer failed a safety check",
   verification_failed: "Stopped: the answer failed verification",
   error: "Stopped: internal error",
+  truncated: "Stopped: the model's reply was cut off",
+  empty_reply: "Stopped: the model returned no answer",
+  preflight: "Stopped: the configuration is not safe for production",
 };
+const TOKEN = "__TOKEN__";
+const AGENTS = "__AGENTS__";          // agents this page may start runs on
+const WHERE = { step: "Check during the run", final: "Check of the answer", after: "Check after the work" };
 const GLYPH = { good: "\u2713", bad: "\u2715", warn: "!", wait: "\u2026", info: "\u00b7" };
 const LABEL = { good: "OK", bad: "Blocked or failed", warn: "Warning", wait: "Waiting", info: "Step" };
 
@@ -242,7 +281,7 @@ function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "onclick") el.addEventListener("click", v);
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v);
   }
   for (const kid of kids.flat()) {
@@ -259,7 +298,7 @@ function newRun(id, e) {
   const r = { id, t0: e.ts || 0, task: "", limits: {}, tools: [], rows: [], events: [],
               steps: 0, tokens: 0, dollars: 0, seconds: 0, stage: "task", note: "",
               status: "running", stop: "", reason: "", unresolved: [], risks: {},
-              agent: "agent", queue: [] };
+              agent: "agent", model: "", queue: [], env: "", asks: [], evals: [], fallbacks: [] };
   runs.set(id, r); order.push(id);
   return r;
 }
@@ -289,7 +328,7 @@ function reduce(r, e) {
     case "run_start":
     case "run_resumed":
       r.task = e.task || r.task; r.limits = e; r.status = "running";
-      r.agent = e.agent || r.agent;
+      r.agent = e.agent || r.agent; r.env = e.env || r.env;
       if (e.tools) { r.tools = e.tools; for (const x of e.tools) r.risks[x.name] = x.risk; }
       if (e.event === "run_resumed") {
         r.steps = e.steps || r.steps;
@@ -299,6 +338,7 @@ function reduce(r, e) {
       at(r, "model", "Thinking"); break;
     case "model_step":
       r.steps = e.step; r.tokens = e.tokens; r.dollars = e.dollars; r.seconds = e.seconds;
+      r.model = e.model || r.model;
       settle(r, e, "failed");
       r.queue = (e.planned || (e.tool_calls || []).map((name) => ({ tool: name, risk: r.risks[name] || "", args: {} })))
         .map((c) => ({ tool: c.tool, risk: c.risk, args: c.args || {}, state: "queued", t: e.ts || 0, note: "" }));
@@ -312,6 +352,46 @@ function reduce(r, e) {
       break;
     case "model_failed":
       row(r, e, "warn", "Model " + e.model + " failed. Trying the next one.", e.error); break;
+    case "model_fallback":
+      if (!r.fallbacks.includes(e.to)) r.fallbacks.push(e.to);
+      row(r, e, "warn", "Backup model " + e.to + " answered instead of " + e.frm); break;
+    case "model_skipped":
+      row(r, e, "warn", "Model " + e.model + " is paused after repeated failures", "It will be tried again shortly."); break;
+    case "tool_skipped":
+      row(r, e, "warn", t + " is paused after repeated failures", "It will be tried again shortly."); break;
+    case "env_blocked":
+      row(r, e, "bad", "Blocked: " + t + " is not available in " + e.env, "The tool did not run.");
+      move(r, e, t, "blocked", "Not available in " + e.env); at(r, "gate", "Blocked"); break;
+    case "preflight_failed":
+      row(r, e, "bad", "The agent's own audit found blocking problems", (e.findings || []).join(", ")); break;
+    case "run_error":
+      row(r, e, "bad", "Internal error", e.error, true); break;
+    case "monitor_error":
+      row(r, e, "warn", "The monitor failed. The run continues without its check.", e.error); break;
+    case "eval":
+      r.evals.push({ where: e.where, passed: e.passed, score: e.score, reasons: e.reasons || [] });
+      if (e.where === "step" || e.where === "after")
+        row(r, e, e.passed ? "good" : "warn", WHERE[e.where] + (e.passed ? ": passed" : ": found a problem"),
+            (e.reasons || []).join("; "));
+      break;
+    case "correction_suggested":
+      row(r, e, "wait", "A correction was suggested", e.text); break;
+    case "correction_applied":
+      row(r, e, "good", e.edited ? "Correction approved with an edit, and given to the agent" : "Correction approved and given to the agent", e.text);
+      at(r, "model", "Applying the correction"); break;
+    case "correction_rejected":
+      row(r, e, "info", "Correction not applied", e.reason); break;
+    case "decision_requested":
+      r.asks.push({ id: e.id, kind: e.kind, tool: e.tool || "", args: e.args || {}, undo: e.undo || "",
+                    text: e.text || "", draft: e.text || "", reasons: e.reasons || [], open: true, sent: "", exact: false });
+      loadExact();
+      break;
+    case "decision_made": {
+      const a = r.asks.find((x) => x.id === e.id);
+      if (a) a.open = false;
+      if (e.by === "timeout") row(r, e, "bad", "Nobody answered in time, so the answer is no");
+      break;
+    }
     case "args_rejected":
       row(r, e, "bad", "Blocked: " + t + " was called with invalid arguments", "The tool did not run.");
       move(r, e, t, "blocked", "The arguments were not valid");
@@ -347,6 +427,16 @@ function reduce(r, e) {
       else row(r, e, "good", t + " finished" + (e.resource_id ? " (" + e.resource_id + ")" : ""), short(e.result || "", 260), true);
       move(r, e, t, e.status === "failed" ? "failed" : "done", e.status === "environment_failure" ? "Environment problem" : "");
       at(r, "model", "Thinking"); break;
+    case "tool_failed":
+      row(r, e, "bad", t + " failed", e.error || "", true);
+      if (!e.fallback) { move(r, e, t, "failed", "Failed"); at(r, "model", "Thinking"); }
+      break;
+    case "unknown_tool":
+      row(r, e, "bad", "The model asked for a tool that does not exist: " + t, "Nothing ran."); break;
+    case "output_redacted":
+      row(r, e, "warn", "The output check removed personal or secret data from the answer"); break;
+    case "output_blocked":
+      row(r, e, "bad", "The output check blocked the answer", e.reason || ""); break;
     case "tool_fallback": {
       row(r, e, "warn", e.frm + " failed. Using " + e.to + " instead.");
       const q = item(r, e.frm);
@@ -380,6 +470,7 @@ function reduce(r, e) {
     case "run_end":
       r.status = e.status; r.stop = e.stop_reason; r.unresolved = e.unresolved || [];
       r.tEnd = e.ts || 0; settle(r, e, "skipped");
+      for (const a of r.asks) a.open = false;
       r.steps = e.steps; r.tokens = e.tokens; r.dollars = e.dollars;
       if (e.status === "ok") { at(r, "answer", "Returned"); row(r, e, "good", "Answer returned", e.answer || ""); }
       else row(r, e, "bad", STOPS[e.stop_reason] || "Stopped", e.answer || r.reason);
@@ -391,8 +482,69 @@ function outcome(r) {
   if (r.status === "running") return { kind: "wait", big: "Running", why: "Step " + r.steps + " so far." };
   if (r.status === "ok" && r.unresolved.length)
     return { kind: "warn", big: "Completed with open items", why: "The run finished, but something was not done." };
+  if (r.status === "ok" && r.fallbacks.length)
+    return { kind: "warn", big: "Completed on a backup", why: "The first model failed, so " + r.fallbacks.join(", ") + " answered." };
   if (r.status === "ok") return { kind: "good", big: "Completed", why: "The model returned an answer and every check passed." };
   return { kind: "bad", big: STOPS[r.stop] || "Stopped", why: r.reason };
+}
+
+// Trace events are redacted. Before anyone approves, fetch the exact values with the token.
+function loadExact() {
+  fetch("pending.json" + location.search, { headers: { "X-Sarathi-Token": TOKEN } })
+    .then((res) => res.ok ? res.json() : {})
+    .then((all) => {
+      for (const r of runs.values()) for (const a of r.asks) {
+        const d = all[a.id];
+        if (!d || a.exact) continue;
+        if (d.args) a.args = d.args;
+        if (typeof d.undo === "string") a.undo = d.undo;
+        if (typeof d.text === "string") { a.text = d.text; a.draft = d.text; }
+        if (Array.isArray(d.reasons)) a.reasons = d.reasons;
+        a.exact = true;
+      }
+      render();
+    }).catch(() => {});
+}
+// Send a decision back to the harness, which is waiting for it.
+function decide(a, ok) {
+  a.sent = "Sending";
+  const body = { id: a.id, ok };
+  if (ok && a.kind === "correction" && a.draft.trim() && a.draft !== a.text) body.text = a.draft;
+  fetch("decide" + location.search, { method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "X-Sarathi-Token": TOKEN } })
+    .then((res) => { a.sent = res.ok ? "Sent" : "This question is no longer open"; if (!res.ok) a.open = false; })
+    .catch(() => { a.sent = "Could not reach the harness. Try again."; })
+    .finally(render);
+  render();
+}
+function askCard(r) {
+  const open = r.asks.filter((a) => a.open);
+  if (!open.length) return null;
+  return h("div", { class: "card needs", role: "region", "aria-label": "Needs your decision" },
+    h("h2", {}, "Needs your decision"),
+    open.map((a) => h("div", { class: "ask" },
+      a.kind === "approval"
+        ? [h("div", { class: "what" }, "Run " + a.tool + "? It cannot be undone."),
+           h("div", { class: "why mono", tabindex: "0", "aria-label": "Arguments" }, JSON.stringify(a.args, null, 1)),
+           h("div", { class: "why" }, "Undo: " + (a.undo || "not stated"))]
+        : [h("div", { class: "what" }, "Give the agent this correction?"),
+           a.reasons.length ? h("div", { class: "why" }, "Why: " + a.reasons.join("; ")) : null,
+           h("textarea", { "data-ask": a.id, "aria-label": "Correction text. You can edit it before approving.",
+                           oninput: (ev) => { a.draft = ev.target.value; } }, a.draft)],
+      a.sent ? h("div", { class: "why", role: "status" }, a.sent)
+        : h("div", { class: "acts" },
+            a.exact ? h("button", { class: "btn yes", onclick: () => decide(a, true) }, "Approve")
+              : h("button", { class: "btn", onclick: loadExact }, "Load the exact values to approve"),
+            h("button", { class: "btn", onclick: () => decide(a, false) }, a.kind === "approval" ? "Deny" : "Reject")))));
+}
+function evalCard(r) {
+  if (!r.evals.length) return null;
+  return h("div", { class: "card" }, h("h2", {}, "Evaluation"),
+    r.evals.slice(-6).map((v) => h("div", { class: "next" }, icon(v.passed ? "good" : "warn"),
+      h("div", {}, h("div", { class: "what" }, WHERE[v.where] || "Check", " ",
+          h("span", { class: "score" }, (v.passed ? "passed" : "did not pass")
+            + (v.score === null || v.score === undefined ? "" : ", score " + Number(v.score).toFixed(2)))),
+        v.reasons.length ? h("div", { class: "state" }, v.reasons.join("; ")) : null))));
 }
 
 function meter(label, used, max, fmt) {
@@ -409,6 +561,8 @@ function meter(label, used, max, fmt) {
 
 function render() {
   queued = false;
+  const typing = document.activeElement && document.activeElement.dataset.ask;   // keep the cursor
+  const caret = typing ? document.activeElement.selectionStart : 0;
   const bar = document.getElementById("runs");
   bar.replaceChildren(...order.slice(-12).reverse().map((id) => {
     const r = runs.get(id), o = outcome(r);
@@ -417,6 +571,16 @@ function render() {
              r.agent + " \u00b7 " + o.big + ": " + short(r.task || id, 38));
   }));
   const all = order.map((id) => runs.get(id));
+  const sum = (f) => all.reduce((n, x) => n + (Number(f(x)) || 0), 0);
+  const stat = (big, label) => h("div", {}, h("b", {}, big), h("span", {}, label));
+  document.getElementById("totals").replaceChildren(...(all.length ? [
+    stat(String(all.length), "runs"),
+    stat(String(all.filter((x) => x.status === "running").length), "running now"),
+    stat(String(all.filter((x) => x.status === "degraded").length), "stopped early"),
+    stat(sum((x) => x.tokens).toLocaleString(), "tokens used"),
+    stat(money(sum((x) => x.dollars)), "spent"),
+    stat(String(all.filter((x) => x.asks.some((a) => a.open)).length), "waiting for you"),
+  ] : []));
   const live = all.filter((x) => x.status === "running").length;
   document.getElementById("topRow").hidden = !all.length;
   const countText = all.length + (all.length === 1 ? " agent: " : " agents: ") + live + " running, " + (all.length - live) + " finished";
@@ -459,9 +623,12 @@ function render() {
 
   const L = r.limits || {};
   document.getElementById("topRail").replaceChildren(
-    h("div", { class: "card" }, h("h2", {}, "Outcome of " + r.agent),
+    askCard(r) || "",
+    h("div", { class: "card" }, h("h2", {}, "Outcome of " + r.agent + (r.env ? " (" + r.env + ")" : "")),
       h("div", { class: "outcome" }, icon(o.kind), h("div", {}, h("div", { class: "big" }, o.big),
-        o.why ? h("div", { class: "why" }, o.why) : null)),
+        o.why ? h("div", { class: "why" }, o.why) : null,
+        h("div", { class: "why" }, Number(r.tokens || 0).toLocaleString() + " tokens, " + money(r.dollars)
+          + ", " + r.steps + " steps" + (r.model ? ", model " + r.model : "")))),
       r.unresolved.length ? h("div", {}, h("div", { class: "why", style: "margin-top:12px" }, "Not resolved:"),
         h("ul", { class: "plain" }, r.unresolved.map((u) => h("li", {}, u)))) : null),
     next);
@@ -471,6 +638,7 @@ function render() {
       meter("Tokens", r.tokens, L.max_tokens, (v) => Number(v).toLocaleString()),
       meter("Cost", r.dollars, L.max_dollars, money),
       meter("Time", r.seconds, L.max_seconds, (v) => Number(v).toFixed(1) + "s")),
+    evalCard(r),
     r.tools.length ? h("div", { class: "card" }, h("h2", {}, "Tools and their risk"),
       r.tools.map((x) => h("div", { class: "tool" }, h("code", {}, x.name),
         h("span", { class: "chip " + x.risk }, x.risk)))) : null);
@@ -488,6 +656,8 @@ function render() {
     h("div", { class: "card" }, h("p", { class: "task" }, h("b", {}, "Task: "), r.task || "(none)"), pipe),
     h("div", { class: "cols" }, h("div", { class: "card" }, h("h2", {}, "What happened"), story, table), rail));
   story.scrollTop = stick ? story.scrollHeight : storyTop;
+  const box = typing && document.querySelector('textarea[data-ask="' + CSS.escape(typing) + '"]');
+  if (box) { box.focus(); box.setSelectionRange(caret, caret); }
   drawSoon();
   story.addEventListener("scroll", () => {
     storyTop = story.scrollTop;
@@ -756,9 +926,31 @@ function drawScene() {
   });
 })();
 
+(function wireStart() {
+  if (!Array.isArray(AGENTS) || !AGENTS.length) return;
+  const form = document.getElementById("start"), pick = document.getElementById("startAgent");
+  const task = document.getElementById("startTask"), msg = document.getElementById("startMsg");
+  pick.replaceChildren(...AGENTS.map((name) => h("option", { value: name }, name)));
+  pick.hidden = AGENTS.length === 1;
+  form.hidden = false;
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (!task.value.trim()) return;
+    msg.textContent = "Starting";
+    fetch("run" + location.search, { method: "POST",
+        body: JSON.stringify({ agent: pick.value, task: task.value }),
+        headers: { "Content-Type": "application/json", "X-Sarathi-Token": TOKEN } })
+      .then((res) => res.text().then((text) => {
+        msg.textContent = res.ok ? "Started. It appears below." : text;
+        if (res.ok) { task.value = ""; follow = true; }
+      }))
+      .catch(() => { msg.textContent = "Could not reach the harness."; });
+  });
+})();
+
 let lastId = -1;
 function connect() {
-  const es = new EventSource("events");
+  const es = new EventSource("events" + location.search);
   const conn = document.getElementById("conn"), text = document.getElementById("connText");
   es.onopen = () => { conn.classList.add("on"); text.textContent = "Live"; };
   es.onerror = () => { conn.classList.remove("on"); text.textContent = "Reconnecting"; };

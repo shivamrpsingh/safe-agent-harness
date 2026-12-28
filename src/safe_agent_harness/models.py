@@ -7,13 +7,16 @@ from typing import Any
 # Dollars per million tokens: (input, output, cache read). Cache writes bill at 1.25x input.
 # Anthropic first-party rates; check https://platform.claude.com/docs/en/about-claude/pricing.
 _PRICES = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50),
     "claude-opus-4-7": (5.0, 25.0, 0.50),
     "claude-opus-4-6": (5.0, 25.0, 0.50),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
     "claude-sonnet-5-5": (2.0, 10.0, 0.20),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
@@ -65,7 +68,9 @@ class AnthropicClient:
 
     def step(self, system: str, messages: list[dict], tools: list[dict]) -> dict:
         kwargs: dict[str, Any] = {"model": self.name, "max_tokens": self.max_tokens,
-                                  "system": system, "messages": messages, "tools": tools}
+                                  "system": system, "messages": messages}
+        if tools:                       # a judge calls with none
+            kwargs["tools"] = tools
         if self.cache_system and system:
             kwargs["system"] = [{"type": "text", "text": system,
                                  "cache_control": {"type": "ephemeral"}}]
@@ -88,6 +93,7 @@ class AnthropicClient:
         write = _field(usage, "cache_creation_input_tokens", 0) or 0
         served = _field(resp, "model", None) or self.name  # a fallback model bills at its rate
         return {"text": text, "tool_calls": calls, "raw": resp.content,
+                "stop": _field(resp, "stop_reason"),    # "max_tokens" ends the run as truncated
                 "tokens": incoming + outgoing + read + write,
                 "dollars": _price(served, incoming, outgoing, read, write), "gpu_minutes": 0.0}
 
