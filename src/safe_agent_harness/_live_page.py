@@ -493,7 +493,7 @@ function reduce(r, e) {
       move(r, e, t, "blocked", e.reason === "missing" ? "No idempotency key" : "This key was already used");
       at(r, "gate", "Blocked"); break;
     case "approval_requested":
-      row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
+      row(r, e, "wait", t + (e.undo ? " needs a person's approval" : " cannot be undone, so it needs approval"), e.undo ? "To reverse it: " + e.undo : "", false, "irreversible");
       move(r, e, t, "approval");
       at(r, "gate", "Waiting for approval"); break;
     case "approval_granted":
@@ -781,9 +781,9 @@ function askCard(all) {
       h("div", { class: "why" }, r.agent + ": ", h("button", { class: "link", "data-key": "ask:" + a.id,
                  onclick: () => openRun(r.id) }, short(r.task || r.id, 80))),
       a.kind === "approval"
-        ? [h("div", { class: "what" }, "Run " + a.tool + "? It cannot be undone."),
+        ? [h("div", { class: "what" }, "Run " + a.tool + (a.undo ? "?" : "? It cannot be undone.")),
            h("div", { class: "why mono", tabindex: "0", "aria-label": "Arguments" }, JSON.stringify(a.args, null, 1)),
-           h("div", { class: "why" }, "Undo: " + (a.undo || "not stated"))]
+           h("div", { class: "why" }, "To reverse it: " + (a.undo || "not stated"))]
         : [h("div", { class: "what" }, "Give the agent this correction?"),
            a.reasons.length ? h("div", { class: "why" }, "Why: " + a.reasons.join("; ")) : null,
            h("textarea", { "data-ask": a.id, "aria-label": "Correction text. You can edit it before approving.",

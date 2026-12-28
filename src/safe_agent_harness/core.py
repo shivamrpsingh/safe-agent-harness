@@ -748,7 +748,13 @@ class Harness:
             if note not in run.fallbacks:
                 run.fallbacks.append(note)
             return self._run_tool(run, t.fallback, raw_args, depth + 1)
-        return f"ERROR: tool '{t.name}' failed: {error}"
+        said = str(error)
+        if t.untrusted_output:  # P5: an error can quote the page or file it came from
+            hits = scan_injection(said)
+            if hits:
+                self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
+            said = wrap_tool_output(t.name, said)
+        return f"ERROR: tool '{t.name}' failed: {said}"
 
     def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str) -> str:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
@@ -1120,7 +1126,9 @@ class Harness:
                 while len(run.results) < len(run.calls):
                     call = run.calls[len(run.results)]
                     res = self._run_tool(run, call["name"], call["input"])
-                    run.done.append(f"{call['name']} -> {res[:60]}")
+                    # Shown to people: no wrapper markup, and no text from an untrusted source.
+                    said = res.split("<tool_output ")[0].strip()[:60] or "finished"
+                    run.done.append(f"{call['name']} -> {said}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res})
                     self._check_stall(run, call, res)
