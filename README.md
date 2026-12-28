@@ -185,9 +185,27 @@ safe-agent-harness watch                # plays six demo runs, no API key
 python examples/live_view.py            # the support agent, step by step
 ```
 
-![The live view: one run, turn by turn, with its checks and the tools it used](docs/live-view.png)
+![The live view: five layers, from who asks down to the tools of the run in focus](docs/live-view.png)
 
-The page has three levels, and a trail at the top to move between them:
+The page opens with a diagram of the work in five layers, top to bottom:
+
+1. **Who asks.** Where runs come from (your code, an eval suite, this page) and the
+   environment they run in.
+2. **Harness.** The harness and its guards: budget, approvals, checks, trace. A guard
+   lights up when it has acted, and "Approvals" jumps to the question that is waiting.
+3. **Agents.** One node for each agent. A dotted arc joins an agent to one it handed work to.
+4. **Loop.** The loop of the run in focus: model, gate, tool, checks, then back to the
+   model, with the turn it is on, and the step it is at or waiting at.
+5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
+   tool it is allowed to use but has not called is dashed.
+
+Click an agent to bring its loop into focus; click it again, or a step, to open it. The
+diagram moves only when the work does: a dot travels along a link when a run starts, the
+model is asked, or a tool is called, and a link to a running agent is drawn as moving dashes.
+Each node is one element that is moved, not redrawn, so the motion costs little; "Detail:
+lite" or the system's reduced-motion setting turns it off.
+
+Under the diagram the page has three levels, and a trail at the top to move between them:
 
 - **All agents.** One card for each agent: its latest runs as a strip of marks, how many
   runs went well, tokens, cost, and how its checks came out. Twenty runs of one agent are
@@ -196,8 +214,7 @@ The page has three levels, and a trail at the top to move between them:
   flagged by a check), and the tools it may use. A tool it is allowed to use but has not
   called has a dashed label, so an irreversible tool is red only once it is used. A run
   started by another agent's tool is shown as called by that agent.
-- **One run.** Where it is in the loop (task, model, gate, tool, checks, answer, then back
-  to the model), each turn of the loop as a row that opens into its steps, what the agent
+- **One run.** Each turn of the loop as a row that opens into its steps, what the agent
   is about to do, how much of the budget is used, and why it stopped. A failed check links
   to the turn it is about.
 

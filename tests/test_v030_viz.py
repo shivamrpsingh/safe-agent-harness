@@ -107,6 +107,10 @@ def test_the_demo_shows_each_way_a_run_can_end():
 def test_the_page_draws_the_agents_and_lists_what_each_is_about_to_do(view):
     page = get(view.url)
     assert "fleetView" in page and "is about to do" in page
+    # the layer diagram: who asks, the harness, the agents, the loop, the tools
+    for layer in ("1 Who asks", "2 Harness", "3 Agents", "4 Loop", "5 Tools"):
+        assert layer in page
+    assert "drawMap" in page
     scene = get(view.url + "scene.js")                   # the 3D scene is fetched when asked for
     assert '<canvas id="scene"' in scene
     assert "prefers-reduced-motion" in page              # nothing moves for those who ask

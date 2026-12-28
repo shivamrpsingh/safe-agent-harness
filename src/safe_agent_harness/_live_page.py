@@ -45,20 +45,6 @@ h2 { font-size: 12px; margin: 0 0 10px; font-weight: 600; color: var(--ink-2);
 .task { font-size: 16px; margin: 0 0 14px; }
 .task b { font-weight: 600; }
 
-/* pipeline */
-.pipe { display: grid; grid-template-columns: repeat(6, 1fr); gap: 22px; }
-.stage { position: relative; border: 1px solid var(--hairline); border-radius: 8px;
-  padding: 10px 12px; min-height: 76px; background: var(--surface); }
-.stage:not(:last-child)::after { content: ""; position: absolute; right: -16px; top: 50%;
-  width: 8px; height: 8px; border-top: 2px solid var(--axis); border-right: 2px solid var(--axis);
-  transform: translateY(-50%) rotate(45deg); }
-.stage .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.stage .what { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
-.stage .now { font-size: 12px; margin-top: 6px; min-height: 17px; }
-.stage.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent);
-  background: var(--accent-wash); }
-.stage.idle { opacity: 0.6; }
-.stage.stopped { border-color: var(--critical); box-shadow: 0 0 0 1px var(--critical); }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
   animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
@@ -165,8 +151,6 @@ td.json { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", C
 .score { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 12.5px; }
 
 @media (max-width: 900px) {
-  .pipe { grid-template-columns: repeat(2, 1fr); gap: 12px; }
-  .stage::after { display: none; }
   .cols { grid-template-columns: 1fr; }
 }
 /* levels: fleet, agent, run */
@@ -214,11 +198,73 @@ details.turn > summary { display: grid; grid-template-columns: 18px minmax(0, 1f
 details.turn > summary::-webkit-details-marker { display: none; }
 details.turn > summary .t { color: var(--ink-2); font-size: 12px; font-weight: 400; }
 details.turn[open] > summary { color: var(--accent); }
-.loopline { color: var(--ink-2); font-size: 12.5px; margin: 12px 0 0; }
 .stack { display: grid; gap: 16px; }
 body.lite .pulse { animation: none; }
 body.lite .agent, body.lite .bar > i { transition: none; }
 @media (prefers-reduced-motion: reduce) { .agent, .bar > i { transition: none; } }
+/* the layer diagram: one element for each node, kept and moved, so CSS does the motion */
+#mapCard { margin-bottom: 16px; overflow-x: auto; }
+#mapCard[hidden] { display: none; }
+.maphead { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.maphead .hint { color: var(--ink-2); font-size: 12.5px; }
+#map { position: relative; height: 444px; min-width: 920px; }
+#map svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#map path { fill: none; stroke: var(--axis); stroke-width: 1.25;
+  transition: stroke 0.3s, d 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
+#map path.used, #map path.flow, #map path.focus { stroke: var(--accent-hi); stroke-width: 1.5; }
+#map path.live { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; animation: march 0.9s linear infinite; }
+#map path.unused { stroke-dasharray: 3 4; opacity: 0.6; }
+#map path.call { stroke: var(--accent); stroke-dasharray: 2 4; }
+#map path.flow { marker-end: url(#arr); }
+#map marker path { fill: var(--accent-hi); stroke: none; }
+@keyframes march { to { stroke-dashoffset: -9; } }
+.band { position: absolute; left: 0; right: 0; border: 1px solid var(--hairline); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 3%, var(--surface)); box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+.band.core { background: var(--accent-wash); }
+.band > span { position: absolute; left: 12px; top: 8px; width: 88px; font-size: 11px; font-weight: 650;
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-2); }
+.band > span small { display: block; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.mnode { position: absolute; left: 0; top: 0; width: 108px; min-height: 38px; box-sizing: border-box;
+  padding: 4px 8px; font: inherit; font-size: 12.5px; line-height: 1.25; text-align: center; color: var(--ink);
+  background: var(--surface); border: 1.5px solid var(--axis); border-radius: 9px; animation: appear 0.35s ease-out;
+  transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.3s, box-shadow 0.3s, opacity 0.3s; }
+button.mnode { cursor: pointer; }
+button.mnode:hover { box-shadow: 0 3px 10px rgba(0,0,0,0.14); }
+button.mnode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mnode b, .mnode small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mnode b { font-weight: 600; }
+.mnode small { color: var(--ink-2); font-size: 11px; }
+.mnode small:empty { display: none; }
+@keyframes appear { from { opacity: 0; } }
+.mnode.core { width: 168px; font-size: 14px; border-color: var(--accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 30%, transparent); }
+.mnode.guard, .mnode.src { border-radius: 999px; }
+.mnode.src, .mnode.more { border-style: dashed; }
+.mnode.ag { border-radius: 19px; }
+.mnode.good { border-color: var(--good); }
+.mnode.bad { border-color: var(--critical); }
+.mnode.warn { border-color: var(--warning); }
+.mnode.focus, .mnode.active, .mnode.run { border-color: var(--accent); }
+.mnode.focus, .mnode.active { box-shadow: 0 0 0 3px var(--accent-wash); }
+.mnode.wait { border-color: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 25%, transparent); }
+.mnode.run::after, .mnode.active::after, .mnode.wait::after { content: ""; position: absolute; inset: -5px;
+  border-radius: inherit; border: 2px solid var(--accent); opacity: 0; pointer-events: none;
+  animation: halo 1.4s ease-out infinite; }
+.mnode.wait::after { border-color: var(--warning); }
+@keyframes halo { 0% { opacity: 0.7; transform: scale(0.95); } 100% { opacity: 0; transform: scale(1.07); } }
+.mnode.unused { border-style: dashed; color: var(--ink-2); opacity: 0.75; }
+.mnode.write.used { border-color: var(--serious); }
+.mnode.irreversible.used { border-color: var(--critical); border-width: 2px; }
+.mnode.turnlabel { width: auto; min-height: 0; border: 0; border-radius: 6px; padding: 1px 8px; font-size: 11.5px;
+  color: var(--ink-2); background: color-mix(in srgb, var(--accent) 3%, var(--surface)); }
+.mdot { position: absolute; left: 0; top: 0; z-index: 2; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--accent); opacity: 0; offset-rotate: 0deg; pointer-events: none; }
+body.lite #map .mnode, body.lite #map .mnode::after, body.lite #map path { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  #map .mnode, #map .mnode::after, #map path { transition: none !important; animation: none !important; }
+}
+#askBar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px;
+  background: var(--surface); border: 1px solid var(--warning); border-radius: 10px; box-shadow: 0 0 0 1px var(--warning); }
+#askBar[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -251,6 +297,23 @@ body.lite .agent, body.lite .bar > i { transition: none; }
       <option value="full">Full</option>
     </select>
     <button class="btn" id="sceneBtn" type="button" aria-pressed="false">3D scene</button>
+  </div>
+  <div id="askBar" role="status" hidden></div>
+  <div class="card" id="mapCard" hidden>
+    <div class="maphead"><h2>Layers of the work</h2><span class="hint" id="mapHint"></span></div>
+    <div id="map" role="group" aria-label="Layers of the work, top to bottom: who asks, the harness and its guards, the agents, the loop of the run in focus, and its tools">
+      <div class="band" style="top:0;height:56px"><span>1 Who asks<small id="mapStage"></small></span></div>
+      <div class="band core" style="top:78px;height:64px"><span>2 Harness<small>guards every step</small></span></div>
+      <div class="band" style="top:164px;height:76px"><span>3 Agents</span></div>
+      <div class="band" style="top:258px;height:100px"><span>4 Loop<small>of the run in focus</small></span></div>
+      <div class="band" style="top:380px;height:64px"><span>5 Tools<small>used and allowed</small></span></div>
+      <svg id="mapLinks" aria-hidden="true"><defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs></svg>
+      <div class="mlayer" role="group" aria-label="Who asks"></div>
+      <div class="mlayer" role="group" aria-label="The harness and its guards"></div>
+      <div class="mlayer" role="group" aria-label="Agents"></div>
+      <div class="mlayer" role="group" aria-label="The loop of the run in focus"></div>
+      <div class="mlayer" role="group" aria-label="Its tools"></div>
+    </div>
   </div>
   <div id="asks"></div>
   <div id="sceneSlot" hidden></div>
@@ -322,7 +385,7 @@ function newRun(id, e) {
               steps: 0, tokens: 0, dollars: 0, seconds: 0, stage: "task", note: "",
               status: "running", stop: "", reason: "", unresolved: [], risks: {},
               agent: "agent", model: "", queue: [], env: "", asks: [], evals: [], fallbacks: [],
-              parent: "", used: {}, lastUse: {}, turn: 0 };
+              parent: "", user: "", used: Object.create(null), lastUse: Object.create(null), turn: 0 };
   runs.set(id, r); order.push(id);
   return r;
 }
@@ -353,6 +416,7 @@ function reduce(r, e) {
     case "run_resumed":
       r.task = e.task || r.task; r.limits = e; r.status = "running";
       r.agent = e.agent || r.agent; r.env = e.env || r.env; r.parent = e.parent || r.parent;
+      r.user = e.user || r.user;
       r.evals = r.evals.filter((v) => v.where !== "after");   // the whole run is checked again when it ends
       if (e.tools) { r.tools = e.tools; for (const x of e.tools) r.risks[x.name] = x.risk; }
       if (e.event === "run_resumed") {
@@ -543,7 +607,7 @@ const turnOpen = new Map();                // turns the reader opened or closed 
 follow = who === "developer";
 
 function go(change) {                      // a move between levels, animated where the browser can
-  const act = () => { change(); render(); };
+  const act = () => { map.pin = ""; change(); render(); };
   if (document.startViewTransition && !REDUCED && detail !== "lite") document.startViewTransition(act);
   else act();
 }
@@ -761,22 +825,8 @@ function meter(label, used, max, fmt) {
 // ---------------------------------------------------------------- level 3: one run and its loop
 const RANK = { bad: 4, warn: 3, wait: 2, good: 1, info: 0 };
 function runView(r) {
-  const o = outcome(r), v = verdict(r), idx = STAGES.findIndex((s) => s[0] === r.stage);
+  const o = outcome(r), v = verdict(r);
   const L = r.limits || {}, deep = who === "developer" || detail === "full";
-
-  const pipe = h("div", { class: "pipe" }, STAGES.map(([key, name, what], i) => {
-    let state = i < idx ? "done" : i > idx ? "idle" : "active";
-    if (r.status === "degraded" && i === idx) state = "stopped";
-    if (r.status === "ok" && i === idx) state = "done";
-    const mark = state === "active" ? h("span", { class: "pulse", role: "img", "aria-label": "Active" })
-               : state === "done" ? icon("good") : state === "stopped" ? icon("bad") : null;
-    return h("div", { class: "stage " + state }, h("div", { class: "name" }, mark, name),
-             h("div", { class: "what" }, what),
-             h("div", { class: "now" }, i === idx ? (r.status === "degraded" ? "Stopped here" : r.note) : ""));
-  }));
-  const loop = h("p", { class: "loopline" }, "The loop: Model, Gate, Tool, Checks, then back to Model until it answers. "
-    + (r.steps ? "Turn " + (L.max_steps ? Math.min(r.steps, L.max_steps) + " of at most " + L.max_steps : r.steps) + "."
-               : "Not started."));
 
   // one group for each turn of the loop; the step level opens in place
   const turns = [];
@@ -852,9 +902,212 @@ function runView(r) {
       }))))) : null;
 
   return [h("div", { class: "stack" },
-    h("div", { class: "card" }, h("p", { class: "task" }, h("b", {}, "Task: "), r.task || "(none)"), pipe, loop),
+    h("div", { class: "card" }, h("p", { class: "task", style: "margin:0" }, h("b", {}, "Task: "), r.task || "(none)")),
     h("div", { class: "cols", style: "margin-top:0" },
       h("div", { class: "card" }, h("h2", {}, "What happened, turn by turn"), story, table), rail)), story];
+}
+
+// ---------------------------------------------------------------- the layer diagram
+// Five layers, top to bottom: who asks, the harness, the agents, the loop of the run in
+// focus, its tools. A node is one element, made once and then only moved and restyled, so
+// CSS animates every change; the dots that travel along the links come from a pool of ten.
+const mapBox = document.getElementById("map"), mapSvg = document.getElementById("mapLinks");
+const mapLayers = [...mapBox.querySelectorAll(".mlayer")];
+const map = { nodes: new Map(), links: new Map(), d: new Map(), seen: new Set(), dots: [], n: 0,
+              todo: [], pin: "", focus: null, agent: "" };
+const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : "code";
+const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code" };
+
+function mnode(key, x, y, cls, label, sub, click, title) {
+  let el = map.nodes.get(key);
+  if (!el) {
+    el = h(click ? "button" : "div", { "data-key": "map:" + key }, h("b"), h("small"));
+    mapLayers[y < 70 ? 0 : y < 150 ? 1 : y < 250 ? 2 : y < 370 ? 3 : 4].append(el);   // the layer this height is in
+    map.nodes.set(key, el);
+  }
+  el.className = "mnode " + cls;
+  el.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px) translate(-50%,-50%)";
+  if (el.firstChild.textContent !== label) el.firstChild.textContent = label;
+  if (el.lastChild.textContent !== sub) el.lastChild.textContent = sub;
+  el.title = title || label;
+  el.onclick = click || null;
+  map.seen.add(key);
+  return [Math.round(x), Math.round(y)];
+}
+function mlink(key, d, cls) {
+  let p = map.links.get(key);
+  if (!p) { p = document.createElementNS("http://www.w3.org/2000/svg", "path"); mapSvg.append(p); map.links.set(key, p); }
+  p.setAttribute("class", cls);
+  if (map.d.get(key) !== d) { p.setAttribute("d", d); map.d.set(key, d); }
+  map.seen.add("L" + key);
+}
+// from the bottom of one node to the top of a node in a lower layer; `dip` curves under a layer
+const down = (a, b) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + ((a[1] + b[1]) / 2) + ","
+                       + b[0] + " " + ((a[1] + b[1]) / 2) + "," + b[0] + " " + (b[1] - 20);
+const dip = (a, b, by) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + (a[1] + by) + ","
+                          + b[0] + " " + (b[1] + by) + "," + b[0] + " " + (b[1] + 20);
+
+function travel(key, back) {               // one dot along one link
+  const d = map.d.get(key);
+  if (!d || REDUCED || detail === "lite" || document.hidden) return;
+  let dot = map.dots[map.n % 10];
+  if (!dot) { dot = h("i", { class: "mdot" }); mapBox.append(dot); map.dots.push(dot); }
+  map.n++;
+  dot.style.offsetPath = 'path("' + d + '")';
+  dot.getAnimations().forEach((a) => a.cancel());
+  const from = back ? "100%" : "0%", to = back ? "0%" : "100%";
+  dot.animate([{ offsetDistance: from, opacity: 1 }, { offsetDistance: to, opacity: 1, offset: 0.9 },
+               { offsetDistance: to, opacity: 0 }], { duration: 750, easing: "ease-in-out" });
+}
+// Which links an event moves along. A backlog that is replayed on load does not animate.
+// shortcut: compares the event's time with this machine's clock, so a page watched from another machine with a clock a few seconds off shows no dots.
+function mapEvent(r, e) {
+  if (document.hidden || Math.abs(Date.now() / 1000 - (e.ts || 0)) > 3 || map.todo.length > 11) return;
+  const link = "h>a:" + r.agent, mine = r.id === map.focus;
+  switch (e.event) {
+    case "run_start": case "run_resumed":
+      if (!r.parent) map.todo.push(["s>h:" + source(r)]);
+      map.todo.push([link]); break;
+    case "model_step": map.todo.push(mine ? [r.steps > 1 ? "loop:back" : "a>loop"] : [link]); break;
+    case "tool_call": if (mine) map.todo.push(["loop>t:" + e.tool]); break;
+    case "tool_result": case "tool_failed": if (mine) map.todo.push(["loop>t:" + e.tool, true]); break;
+    case "run_end": map.todo.push([link, true]); break;
+  }
+}
+function toAsks() {                        // to the question that waits, with the keyboard too
+  const box = document.getElementById("asks"), first = box.querySelector("textarea, button.btn");
+  box.scrollIntoView({ block: "center", behavior: REDUCED ? "auto" : "smooth" });
+  if (first) first.focus({ preventScroll: true });
+}
+function clickAgent(name) {                // first click brings its loop into focus, the next opens it
+  if (nav.level !== "fleet" || map.agent === name) return openAgent(name);
+  map.pin = name; render();
+}
+
+function drawMap(all) {
+  document.getElementById("mapCard").hidden = !all.length;
+  if (!all.length) return;
+  const W = mapBox.clientWidth, fx = (f) => 112 + f * (W - 128), col = (n, i) => fx((i + 0.5) / n);
+  const Y = { ask: 28, harness: 110, agents: 202, loop: 296, tools: 412 }, COLS = [0.14, 0.32, 0.5, 0.68, 0.86];
+  const runsText = (n) => n + (n === 1 ? " run" : " runs");
+  map.seen.clear();
+
+  // the run in focus: the open run, or one that waits for a person, or the one working now
+  let f = runs.get(selected);
+  if (nav.level !== "run" || !f) {
+    const name = nav.level === "agent" ? nav.agent : map.pin;
+    const pool = name && all.some((r) => r.agent === name) ? all.filter((r) => r.agent === name) : all;
+    const cur = runs.get(map.focus);
+    const quiet = cur ? lastTs - ((cur.events[cur.events.length - 1] || {}).ts || 0) : 0;
+    f = cur && pool.includes(cur) && cur.status === "running" && quiet < 30 ? cur   // stay with a run while it works
+      : pool.find((r) => r.asks.some((a) => a.open)) || pool.slice().reverse().find((r) => r.status === "running")
+        || pool[pool.length - 1];
+  }
+  map.focus = f.id; map.agent = f.agent;
+  document.getElementById("mapHint").textContent = "In focus: " + f.agent + ", \u201c" + short(f.task || f.id, 60)
+    + "\u201d. Click an agent to see its loop; click it again, or a step, to open it.";
+  document.getElementById("mapStage").textContent = [...new Set(all.map((r) => r.env).filter(Boolean))].join(", ");
+
+  // layer 1: who asks
+  const H = [Math.round(fx(0.5)), Y.harness], from = Object.create(null);
+  for (const r of all) if (!r.parent) from[source(r)] = (from[source(r)] || 0) + 1;
+  Object.keys(SOURCES).filter((k) => from[k]).forEach((k, i, list) =>
+    mlink("s>h:" + k, down(mnode("src:" + k, col(list.length, i), Y.ask, "src", SOURCES[k], runsText(from[k])), H), ""));
+
+  // layer 2: the harness and its guards
+  const s = stats(all), flagged = all.filter((r) => failing(r).length).length;
+  const over = all.filter((r) => r.stop === "budget").length;
+  mnode("g:budget", fx(COLS[0]), Y.harness, "guard" + (over ? " warn" : ""), "Budget",
+        over ? over + " stopped" : "within limits");
+  mnode("g:approve", fx(COLS[1]), Y.harness, "guard" + (s.waiting ? " wait" : ""), "Approvals",
+        s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
+        toAsks);
+  mnode("harness", H[0], H[1], "core", "Harness", runsText(s.n) + ", " + s.tokens.toLocaleString() + " tokens",
+        () => { map.pin = ""; render(); }, "Harness: click to follow the work as it happens");
+  mnode("g:checks", fx(COLS[3]), Y.harness, "guard" + (flagged ? " warn" : ""), "Checks",
+        flagged ? runsText(flagged) + " flagged" : "nothing flagged");
+  mnode("g:trace", fx(COLS[4]), Y.harness, "guard", "Trace",
+        all.reduce((n, r) => n + r.events.length, 0).toLocaleString() + " events");
+
+  // layer 3: the agents
+  const names = [...new Set(all.map((r) => r.agent))], fit = Math.max(2, Math.floor((W - 128) / 122));
+  let shown = names.length > fit ? names.slice(-(fit - 1)) : names;
+  if (!shown.includes(f.agent)) shown = [f.agent, ...shown.slice(1)];
+  const cells = shown.length + (names.length > shown.length ? 1 : 0), pos = Object.create(null);
+  shown.forEach((name, i) => {
+    const list = all.filter((r) => r.agent === name), st = stats(list), v = verdict(list[list.length - 1]);
+    const kind = st.waiting ? "wait" : st.running ? "run" : v.kind;
+    pos[name] = mnode("a:" + name, col(cells, i), Y.agents, "ag " + kind + (name === f.agent ? " focus" : ""), name,
+      st.waiting ? "waiting for you" : st.running ? "running" : GLYPH[v.kind] + " " + runsText(st.n),
+      () => clickAgent(name), name + ": " + v.text);
+    mlink("h>a:" + name, down(H, pos[name]), st.running ? "live" : "");
+  });
+  if (cells > shown.length)
+    mnode("more:a", col(cells, cells - 1), Y.agents, "more", "+" + (names.length - shown.length) + " more", "all agents", openFleet);
+  for (const r of all) {                   // an agent that handed work to another
+    const p = runs.get(r.parent);
+    if (p && p.agent !== r.agent && pos[p.agent] && pos[r.agent])
+      mlink("call:" + p.agent + ">" + r.agent, dip(pos[p.agent], pos[r.agent], 40), "call");
+  }
+
+  // layer 4: the loop of the run in focus
+  const L = f.limits || {}, LOOP = ["model", "gate", "tool", "checks", "answer"], lp = {};
+  const busy = f.queue.find((q) => q.state === "running"), bad = failing(f).length;
+  const ask = (f.asks.find((a) => a.open) || {}).kind;        // an approval waits at the gate, a correction at the checks
+  const held = ask === "approval" ? "gate" : ask ? "checks" : "";
+  const subs = { model: f.model || "proposes the next action", gate: held === "gate" ? "waiting for you" : "risk and approval",
+                 tool: busy ? busy.tool : "the action runs",
+                 checks: held === "checks" ? "waiting for you" : bad ? bad + " flagged" : "output and checks",
+                 answer: f.status === "running" ? "not yet" : verdict(f).text };
+  LOOP.forEach((key, i) => {
+    const here = held ? held === key : f.stage === key;
+    const cls = here && f.status === "running" ? (held ? " wait" : " active")
+              : here && f.status === "degraded" ? " bad" : key === "answer" && f.status === "ok" ? " good" : "";
+    const sub = here && f.status === "degraded" ? "stopped here"
+              : here && f.status === "running" && !held ? "now: " + subs[key] : subs[key];
+    lp[key] = mnode("loop:" + key, fx(COLS[i]), Y.loop, "step" + cls, STAGES.find((x) => x[0] === key)[1], sub,
+                    () => openRun(f.id), STAGES.find((x) => x[0] === key)[2] + ": " + sub);
+    map.nodes.get("loop:" + key).toggleAttribute("aria-current", here && f.status !== "ok");
+    if (i) mlink("loop:" + LOOP[i - 1] + ">" + key,
+                 "M" + (lp[LOOP[i - 1]][0] + 56) + " " + Y.loop + "L" + (lp[key][0] - 57) + " " + Y.loop, "flow");
+  });
+  mlink("a>loop", down(pos[f.agent], lp.model), f.status === "running" ? "live" : "focus");
+  mlink("loop:back", dip(lp.checks, lp.model, 54), "flow");
+  mnode("loop:turn", (lp.model[0] + lp.checks[0]) / 2, Y.loop + 45, "turnlabel",
+        !f.steps ? "not started" : "back to Model: turn "
+          + (L.max_steps ? Math.min(f.steps, L.max_steps) + " of at most " + L.max_steps : f.steps), "");
+
+  // layer 5: its tools, and the agents it handed work to
+  const kids = all.filter((r) => r.parent === f.id), tools = toolsOf([f]);
+  const tfit = Math.max(2, Math.floor((W - 128) / 116));
+  let items = [...tools.filter((t) => t.calls), ...kids, ...tools.filter((t) => !t.calls)];
+  if (items.length <= tfit) items = [...tools, ...kids];      // when all fit, keep the order they were given in
+  const extra = items.length - tfit > 0 ? items.length - tfit + 1 : 0;
+  if (extra) items = items.slice(0, tfit - 1);
+  const slots = items.length + (extra ? 1 : 0);
+  items.forEach((it, i) => {
+    const x = col(slots, i);
+    if (it.id) {                           // a run this run started
+      mnode("kid:" + it.id, x, Y.tools, "ag " + verdict(it).kind, it.agent, GLYPH[verdict(it).kind] + " handed work", () => openRun(it.id),
+            it.agent + ": " + short(it.task, 80));
+      return mlink("loop>k:" + it.id, down(lp.tool, [Math.round(x), Y.tools]), "call");
+    }
+    const q = f.queue.find((c) => c.tool === it.name && !FINAL.has(c.state)), used = it.calls || q;
+    mnode("t:" + it.name, x, Y.tools, (used ? it.risk + " used" : "unused")
+            + (q && q.state === "running" ? " active" : q && q.state === "approval" ? " wait" : ""), it.name,
+          it.calls ? it.risk + ", used " + it.calls + "\u00d7" : q ? it.risk + ", asked for" : "not used",
+          () => openRun(f.id), it.name + " (" + it.risk + (used ? ")" : "): allowed, not used"));
+    mlink("loop>t:" + it.name, down(lp.tool, [Math.round(x), Y.tools]), used ? "used" : "unused");
+  });
+  if (extra) mnode("more:t", col(slots, slots - 1), Y.tools, "more", "+" + extra + " more", "open the run", () => openRun(f.id));
+
+  let lost = false;
+  for (const [key, el] of map.nodes) if (!map.seen.has(key)) {
+    lost = lost || el === document.activeElement; el.remove(); map.nodes.delete(key);
+  }
+  if (lost) map.nodes.get("a:" + f.agent).focus();
+  for (const [key, p] of map.links) if (!map.seen.has("L" + key)) { p.remove(); map.links.delete(key); map.d.delete(key); }
+  for (const [key, back] of map.todo.splice(0)) travel(key, back);
 }
 
 function render() {
@@ -887,6 +1140,13 @@ function render() {
     nav.level === "run" && r ? [sep(), crumb(short(r.task || r.id, 60), null, true)] : [],
   ].flat());
 
+  drawMap(all);
+  const asking = all.filter((x) => x.asks.some((a) => a.open)), bar = document.getElementById("askBar");
+  bar.hidden = !asking.length;
+  bar.replaceChildren(...(asking.length ? [icon("wait"),
+    asking.length + (asking.length === 1 ? " run is" : " runs are") + " waiting for your decision: "
+      + [...new Set(asking.map((x) => x.agent))].join(", ") + ".",
+    h("button", { class: "btn", "data-key": "askbar", onclick: toAsks }, "Review")] : []));
   const app = document.getElementById("app");
   let story = null;
   if (!all.length) { /* the page's own "Waiting for a run" stays */ }
@@ -921,6 +1181,7 @@ function onEvent(e) {
     clockSkew = Math.min(clockSkew, Date.now() / 1000 - e.ts);
   }
   reduce(r, e);
+  mapEvent(r, e);
   drawSoon();
   if (follow || selected === null) selected = order[order.length - 1];
   if (!queued) { queued = true; requestAnimationFrame(render); }
@@ -940,6 +1201,7 @@ function showScene() {
   }
   drawSoon();
 }
+addEventListener("resize", () => { if (!queued) { queued = true; requestAnimationFrame(render); } });
 (function wireControls() {
   const whoBox = document.getElementById("who"), detailBox = document.getElementById("detail");
   whoBox.value = who; detailBox.value = detail;

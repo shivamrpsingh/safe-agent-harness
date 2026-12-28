@@ -2,7 +2,9 @@
 
 ## 0.6.0
 
-The live view is rebuilt around three levels: all agents, one agent, one run.
+The live view is rebuilt around a diagram of the work in layers, and three levels under it: all agents, one agent, one run.
+
+- **A layer diagram leads the page.** Five layers, top to bottom: who asks (and the environment), the harness and its guards, the agents, the loop of the run in focus, and that run's tools. A dot travels along a link when a run starts, the model is asked, or a tool is called; a running agent's link moves; a step that waits for a person glows. Each node is one element that is moved, not redrawn, and the dots come from a pool of ten. Lite detail or the system's reduced-motion setting turns the motion off.
 
 - **Runs are grouped under their agent.** Before, every run was drawn as its own agent, so twenty runs of one agent looked like twenty agents. Now there is one card for each agent, its runs are rows under it, and a run opens into the loop, turn by turn.
 - **A tool is marked by use, not only by permission.** The old page drew every allowed tool beside every run, so an irreversible tool that was never called still showed in red. A tool that was allowed and not called now has a dashed label and says "allowed, not used".
