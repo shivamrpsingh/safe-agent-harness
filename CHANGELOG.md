@@ -70,9 +70,16 @@ Fail-closed, tightened (found in review of this release):
 For contributors: `SECURITY.md`, a fuller `CONTRIBUTING.md`, issue and pull request templates, and CI on Python 3.13.
 
 Upgrading: two visible changes. A run whose model returns an empty answer, or one cut off at `max_tokens`, now ends as degraded instead of `completed`. And an approver or verifier must return `True`, not just something truthy.
+
 ## Unreleased
 
 - `audit()` no longer flags a tool as reading outside content because a longer word contains a trigger word. `get_brand_profile` was flagged because 'profile' contains 'file'. Found by auditing a real agent service.
+
+Found by running a real project's evals through the live view:
+
+- **An untrusted tool's error was not marked as untrusted.** An exception can quote the page or file it came from, and its text went to the model as it was. It is now scanned and wrapped like the tool's output.
+- **A stopped run's answer showed wrapper markup.** "Completed so far" listed pieces of `<tool_output ...>` and of untrusted text. It now says the tool finished.
+- **The live view contradicted the tool.** It said "cannot be undone" above the tool's own undo note. With an `undo=` it now says the call needs a person's approval, and how to reverse it.
 
 ## 0.4.0
 
