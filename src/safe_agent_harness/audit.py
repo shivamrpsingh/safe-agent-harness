@@ -12,6 +12,7 @@ function, so credentials, sandbox use, and what a tool really does still need a 
 from __future__ import annotations
 
 import math
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -116,8 +117,9 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                 "Tag it Risk.WRITE or Risk.IRREVERSIBLE. If it only reads, rename it or "
                 "ignore this finding by id.")
         # P5 input distrust
-        text = f"{t.name} {t.description}".lower()
-        if not t.untrusted_output and any(word in text for word in OUTSIDE):
+        # whole words only: "profile" is not "file"
+        words = re.findall(r"[a-z]+", f"{t.name} {t.description}".lower())
+        if not t.untrusted_output and any(w.startswith(o) for w in words for o in OUTSIDE):
             add(f"P5.untrusted:{t.name}", "advice",
                 f"{t.name} looks like it returns content written by someone else.",
                 "Set untrusted_output=True so its output is treated as data.")

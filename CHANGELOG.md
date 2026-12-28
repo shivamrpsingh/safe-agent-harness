@@ -65,6 +65,9 @@ Fail-closed, tightened (found in review of this release):
 For contributors: `SECURITY.md`, a fuller `CONTRIBUTING.md`, issue and pull request templates, and CI on Python 3.13.
 
 Upgrading: two visible changes. A run whose model returns an empty answer, or one cut off at `max_tokens`, now ends as degraded instead of `completed`. And an approver or verifier must return `True`, not just something truthy.
+## Unreleased
+
+- `audit()` no longer flags a tool as reading outside content because a longer word contains a trigger word. `get_brand_profile` was flagged because 'profile' contains 'file'. Found by auditing a real agent service.
 
 ## 0.4.0
 

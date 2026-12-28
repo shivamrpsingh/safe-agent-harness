@@ -211,6 +211,16 @@ def test_a_tool_that_reads_outside_content_should_be_marked_untrusted():
     assert "P5.untrusted:fetch_page" in ids
 
 
+def test_a_word_that_only_contains_an_outside_word_is_not_flagged():
+    tools = ToolRegistry([
+        Tool("get_brand_profile", "Read the brand name and voice", Order, lambda a: "x"),
+        Tool("list_webhooks", "Show the hooks that are set", Order, lambda a: "x"),
+    ])
+    ids = [f.id for f in Harness([FakeModel(["a"])], tools).audit().findings]
+    assert "P5.untrusted:get_brand_profile" not in ids          # "profile" is not "file"
+    assert "P5.untrusted:list_webhooks" in ids                  # "webhooks" does start with "web"
+
+
 def test_a_finding_can_be_accepted_by_id():
     report = careful_agent(approver=allow_all).audit(ignore=["P4.allow-all"])
     assert report.ok
