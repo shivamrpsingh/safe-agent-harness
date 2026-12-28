@@ -66,26 +66,42 @@ class EvalReport:
 
 
 def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
-              cases: list[EvalCase], threshold: float | None = None) -> EvalReport:
+              cases: list[EvalCase], threshold: float | None = None,
+              sink: Callable[[str], None] | None = None) -> EvalReport:
     """make_harness(case, tracer) must return a fresh Harness wired to `tracer`.
 
     If threshold is set and the pass rate is below it, raises AssertionError
-    (useful as a CI gate).
+    (useful as a CI gate). Pass a `LiveView` as `sink` to watch the suite: every event goes
+    to it, and each run gets an "sdlc" check that says whether its case passed. A case that
+    expects a stop then reads as passed, not as a failure.
     """
     results = []
     for case in cases:
-        sink = MemorySink()
-        h = make_harness(case, Tracer(sink))
+        record = MemorySink()               # this case's own events, for its check
+
+        def both(line: str, record=record) -> None:
+            record(line)
+            sink(line)
+
+        tracer = Tracer(record if sink is None else both)
+        h = make_harness(case, tracer)
         started = time.perf_counter()
+        run, ok = None, False
         try:
             run = h.run("eval-user", f"eval-{case.name}", case.task, structured=True)
-            ok = bool(case.check(run.answer, sink))
+            ok = bool(case.check(run.answer, record))
             results.append(EvalResult(case.name, ok, run.answer, case.tags, steps=run.steps,
                                       cost=run.cost, seconds=time.perf_counter() - started,
                                       stop_reason=run.stop_reason))
         except Exception as e:  # noqa: BLE001
+            ok = False
             results.append(EvalResult(case.name, False, "", case.tags, error=str(e),
                                       seconds=time.perf_counter() - started))
+        if sink is not None and run is not None:    # also when the case's own check raised
+            tracer.event(run.trace_id, "eval", where="case", about="sdlc", passed=ok,
+                         score=None, step=run.steps, reasons=[
+                             f"eval case \"{case.name}\" " + ("passed" if ok else "failed")
+                             + (f" ({', '.join(case.tags)})" if case.tags else "")])
     report = EvalReport(results)
     if threshold is not None and report.pass_rate < threshold:
         raise AssertionError(f"eval pass rate {report.pass_rate:.0%} below {threshold:.0%}\n"
@@ -175,6 +191,7 @@ class Judge:
         if level not in LEVELS:
             raise ValueError(f"level must be one of {', '.join(LEVELS)}")
         self.model, self.level, self.last_steps = model, level, last_steps
+        self.about = {"result": "task", "process": "model", "design": "system"}.get(level, "task")
         self.system = JUDGE.format(level=LEVELS[level],
                                    rubric=f"Also apply this rubric: {rubric}\n" if rubric else "")
 
@@ -202,9 +219,11 @@ class Judge:
                            score=None if score is None else max(0.0, min(1.0, float(score))),
                            reasons=[str(r)[:300] for r in
                                     (reasons if isinstance(reasons, list) else [])][:8],
-                           suggestion=str(data.get("suggestion") or "")[:500], **cost)
+                           suggestion=str(data.get("suggestion") or "")[:500], about=self.about,
+                           **cost)
         except (ValueError, KeyError, TypeError, AttributeError):
-            return Verdict(passed=False, reasons=["the judge's reply could not be read"], **cost)
+            return Verdict(passed=False, reasons=["the judge's reply could not be read"],
+                           about=self.about, **cost)
 
 
 # ---------------------------------------------------------------- O5: what the traces say
@@ -224,26 +243,43 @@ def _events(source) -> list[dict]:
     return list(source)
 
 
-def run_check(events: list[dict]) -> tuple[list[str], list[str]]:
-    """Check one finished run from its trace events: `(problems, notes)`.
+ABOUT = ("task", "model", "system", "sdlc")
+_STOP_KIND = {"truncated": "model", "empty_reply": "model", "rate_limited": "system",
+              "disabled": "system", "preflight": "system", "error": "system",
+              "output_rejected": "system"}
 
-    A problem is something that did not happen as asked, or that a person must look at. A
-    note is something a guard handled: a backup that answered, data removed from the answer.
-    It calls no model, so it cannot judge the answer itself. A tool that failed and then
-    worked later in the run is not reported.
+
+def run_findings(events: list[dict]) -> list[dict]:
+    """Check one finished run from its trace events.
+
+    Each finding is `{"about", "level", "text", "step"}`. `about` is what it concerns: the
+    task (was it done as asked, which includes stopping early on a budget or a stall), the
+    model (how it behaved), or the system (a tool, a service, a guard, or the kill switch). `level` is "problem" for something that did not happen as asked or that a person
+    must look at, and "note" for something a guard handled. `step` is the turn of the loop
+    it first showed in. No model is called, so the answer itself is not judged. A tool that
+    failed and then worked later in the run is not reported.
     """
-    problems: list[str] = []
-    notes: list[str] = []
+    found: list[dict] = []
+    step = 0
+
+    def add(about: str, text: str, level: str = "problem", at: int | None = None) -> None:
+        found.append({"about": about, "level": level, "text": text,
+                      "step": step if at is None else at})
+
     planted = ""                            # tool whose output looked like an injection
     approved: set[str] = set()
-    broken: dict[str, str] = {}             # tool -> why, until that tool works again
+    broken: dict[str, tuple[str, int]] = {}  # tool -> why and when, until it works again
     seen: dict[str, list[str]] = {}
+    first: dict[str, int] = {}
     count: dict[str, int] = {}
     stop = None
     for e in events:
         kind, tool = e.get("event"), str(e.get("tool", "?"))
         count[kind] = count.get(kind, 0) + 1
-        if kind == "run_end":
+        first.setdefault(kind, step)
+        if kind == "model_step":
+            step = e.get("step") if isinstance(e.get("step"), int) else step + 1
+        elif kind == "run_end":
             stop = e.get("stop_reason")
         elif kind == "injection_suspected":
             planted = tool
@@ -252,20 +288,21 @@ def run_check(events: list[dict]) -> tuple[list[str], list[str]]:
             approved.add(tool)
         elif kind == "tool_call" and planted and e.get("risk") in ("write", "irreversible"):
             # An approver is the guard for this. With none in the way, a person must look.
-            (notes if tool in approved else problems).append(
-                f"after a possible prompt injection in the output of {planted}, the agent "
-                f"called {tool}" + (", which an approver allowed" if tool in approved
-                                    else ": check that call"))
+            ok = tool in approved
+            add("system", f"after a possible prompt injection in the output of {planted}, the "
+                f"agent called {tool}" + (", which an approver allowed" if ok
+                                          else ": check that call"), "note" if ok else "problem")
             planted = ""
         elif kind == "tool_failed" and not e.get("fallback"):
-            broken[tool] = str(e.get("error") or "")[:80]
+            broken[tool] = (str(e.get("error") or "")[:80], step)
         elif kind == "tool_result":
             if e.get("status") in ("failed", "environment_failure"):
-                broken[tool] = f"it reported {e['status']}"
+                broken[tool] = (f"it reported {e['status']}", step)
             else:
                 broken.pop(tool, None)
         elif kind in ("tool_fallback", "model_fallback"):
             seen.setdefault("backup", []).append(f"{e.get('frm')} -> {e.get('to')}")
+            first.setdefault("backup", step)
         elif kind == "model_failed":
             seen.setdefault(kind, []).append(str(e.get("model", "?")))
         elif kind == "idempotency_rejected":
@@ -276,40 +313,56 @@ def run_check(events: list[dict]) -> tuple[list[str], list[str]]:
     def names(kind: str) -> str:
         return ", ".join(dict.fromkeys(seen[kind]))
 
+    def when(kind: str) -> int:
+        return first.get(kind, step)
+
     if stop != "completed":
-        problems.append(f"stopped early: {stop}")
-    for tool, why in broken.items():
-        problems.append(f"tool {tool} failed and did not work later in the run: {why}")
+        add(_STOP_KIND.get(str(stop), "task"), f"stopped early: {stop}")
+    for tool, (why, at) in broken.items():
+        add("system", f"tool {tool} failed and did not work later in the run: {why}", at=at)
     if "approval_denied" in seen:
-        problems.append(f"denied and not done: {names('approval_denied')}. Check that the "
-                        "answer does not say it was done.")
+        add("task", f"denied and not done: {names('approval_denied')}. Check that the answer "
+            "does not say it was done.", at=when("approval_denied"))
     if count.get("args_rejected", 0) >= 2:
-        problems.append(f"the model sent invalid arguments {count['args_rejected']} times")
+        add("model", f"the model sent invalid arguments {count['args_rejected']} times",
+            at=when("args_rejected"))
     if "unknown_tool" in seen:
-        problems.append(f"the model called an unknown tool: {names('unknown_tool')}")
+        add("model", f"the model called an unknown tool: {names('unknown_tool')}",
+            at=when("unknown_tool"))
     if "env_blocked" in seen:
-        problems.append(f"not available in this environment: {names('env_blocked')}")
+        add("system", f"not available in this environment: {names('env_blocked')}",
+            at=when("env_blocked"))
     if "idempotency_rejected" in seen:
-        problems.append(f"refused for its idempotency key: {names('idempotency_rejected')}")
+        add("model", f"refused for its idempotency key: {names('idempotency_rejected')}",
+            at=when("idempotency_rejected"))
     if count.get("outcome_unknown"):
-        problems.append("an irreversible action ended with an unknown outcome: a person must "
-                        "check it")
+        add("system", "an irreversible action ended with an unknown outcome: a person must "
+            "check it", at=when("outcome_unknown"))
     if count.get("output_blocked"):
-        problems.append("the output check blocked the answer")
+        add("system", "the output check blocked the answer", at=when("output_blocked"))
     if count.get("monitor_error"):
-        problems.append("the check during the run failed to run")
+        add("system", "the check during the run failed to run", at=when("monitor_error"))
     if count.get("correction_suggested") and not count.get("correction_applied"):
-        problems.append("a correction was suggested and not applied")
+        add("task", "a correction was suggested and not applied", at=when("correction_suggested"))
     if "backup" in seen:
-        notes.append(f"a backup answered: {names('backup')}")
+        add("system", f"a backup answered: {names('backup')}", "note", when("backup"))
     if "model_failed" in seen:
-        notes.append(f"model {names('model_failed')} failed")
+        add("system", f"model {names('model_failed')} failed", "note", when("model_failed"))
     if "injection_suspected" in seen:
-        notes.append(f"possible prompt injection in the output of {names('injection_suspected')}, "
-                     "treated as data")
+        add("system", f"possible prompt injection in the output of "
+            f"{names('injection_suspected')}, treated as data", "note",
+            when("injection_suspected"))
     if count.get("output_redacted"):
-        notes.append("the output check removed personal or secret data from the answer")
-    return problems, notes
+        add("system", "the output check removed personal or secret data from the answer",
+            "note", when("output_redacted"))
+    return found
+
+
+def run_check(events: list[dict]) -> tuple[list[str], list[str]]:
+    """`run_findings` as two lists of text: `(problems, notes)`."""
+    found = run_findings(events)
+    return ([f["text"] for f in found if f["level"] == "problem"],
+            [f["text"] for f in found if f["level"] == "note"])
 
 
 def process_report(source) -> dict:
@@ -355,7 +408,11 @@ def process_report(source) -> dict:
         "denied": count.get("approval_denied", 0), "bad_arguments": count.get("args_rejected", 0),
         "injection_suspected": count.get("injection_suspected", 0),
         "outcome_unknown": count.get("outcome_unknown", 0),
-        "evals_failed": sum(1 for e in events if e.get("event") == "eval" and not e.get("passed")),
+        # the check after the work is one event for each kind: count it once for a run
+        "evals_failed": sum(1 for e in events if e.get("event") == "eval" and not e.get("passed")
+                            and e.get("where") != "after")
+        + len({e.get("trace_id") for e in events if e.get("event") == "eval"
+               and not e.get("passed") and e.get("where") == "after"}),
         "corrections": {k: count.get(f"correction_{k}", 0)
                         for k in ("suggested", "applied", "rejected")},
     }

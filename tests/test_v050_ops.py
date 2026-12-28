@@ -504,7 +504,10 @@ def test_switched_on_a_run_is_traced_and_checked_at_each_step_and_after_the_work
     try:
         assert h.run("u", "s", "t") == "done"
         checks = [(e["where"], e["passed"]) for e in v.events if e["event"] == "eval"]
-        assert checks == [("step", True), ("after", True)]
+        # one check after the tool step, then one after the work for each thing a project asks about
+        assert checks == [("step", True)] + [("after", True)] * 3
+        about = [e["about"] for e in v.events if e["event"] == "eval" and e["where"] == "after"]
+        assert about == ["task", "model", "system"]
         assert [e["event"] for e in v.events][0] == "run_start"
         assert "run_end" in (tmp_path / "runs.jsonl").read_text()        # results are kept
         assert h.approver is not v.approver                              # never changed for you
@@ -563,7 +566,11 @@ def test_the_older_demo_runs_are_judged_as_their_names_say():
     v = LiveView()
     v.review_after = True
     results = run_demo(v, delay=0)
-    passed = [e["passed"] for e in v.events if e["event"] == "eval" and e["where"] == "after"]
+    by_run: dict = {}                       # a run passes when every check after it does
+    for e in v.events:
+        if e["event"] == "eval" and e["where"] == "after":
+            by_run[e["trace_id"]] = by_run.get(e["trace_id"], True) and e["passed"]
+    passed = list(by_run.values())
     # went right, too large (denied), no progress, lost reply, sent back then fixed, over budget
     assert passed == [True, False, False, False, True, False] and len(results) == 6
 
@@ -625,3 +632,172 @@ def test_the_audit_names_the_operations_gaps():
     assert {"O1.env-not-set", "O2.no-breaker", "O2.fallback-missing:live",
             "O4.monitor-without-reviewer"} <= ids
     assert [f.id for f in report.blocking] == ["O2.fallback-missing:live"]
+
+
+# ---------------------------------------------------------------- layered live view (0.6.0)
+
+class Echo(BaseModel):
+    text: str = ""
+
+
+def _plain(name, script, tools, sink):
+    return Harness([FakeModel(script)], ToolRegistry(tools), name=name, retry_base=0,
+                   tracer=Tracer(sink), budget=lambda: Budget(max_steps=4))
+
+
+def test_a_run_started_inside_another_runs_tool_is_traced_as_its_child():
+    sink = MemorySink()
+    child = _plain("billing", ["42"], [], sink)
+    ask = Tool("ask_billing", "ask", Echo, lambda a: child.run("u", "c", a.text), Risk.READ)
+    parent = _plain("support", [("ask_billing", {"text": "A1?"}), "done"], [ask], sink)
+    assert parent.run("u", "p", "t") == "done"
+    starts = {e["agent"]: e for e in sink.of("run_start")}
+    assert starts["billing"]["parent"] == starts["support"]["trace_id"]
+    assert starts["support"]["parent"] is None
+    # the link ends with the parent run: the next run is nobody's child
+    child.run("u", "c2", "again")
+    assert sink.of("run_start")[-1]["parent"] is None
+
+
+def test_lite_trace_keeps_arguments_results_and_answers_out_of_the_events():
+    sink = MemorySink()
+    h = _plain("a", [("echo", {"text": "secret-ish"}), "the answer"],
+               [Tool("echo", "echo", Echo, lambda a: a.text, Risk.READ)], sink)
+    h.tracer.detail = "lite"
+    assert h.run("u", "s", "t") == "the answer"
+    assert sink.of("tool_call") and sink.of("tool_result")
+    for e in sink.events:
+        assert not {"args", "result", "answer"} & set(e)
+    assert "secret-ish" not in json.dumps(sink.events)      # not in a plan or a check's reason either
+
+
+def test_lite_trace_with_the_checks_on_leaks_no_argument_result_or_error_text():
+    import safe_agent_harness as sah
+
+    def boom(a):
+        raise RuntimeError("could not store PRIVATE-ARG")
+
+    view = sah.LiveView()
+    h = _plain("a", [("echo", {"text": "PRIVATE-ARG"}), ("boom", {"text": "PRIVATE-ARG"}), "ok"],
+               [Tool("echo", "echo", Echo, lambda a: "PRIVATE-RESULT", Risk.READ),
+                Tool("boom", "boom", Echo, boom, Risk.READ)], lambda line: None)
+    sah.wire(h, view, trace="lite")
+    h.reviewer = lambda fix: False
+    h.run("u", "s", "t")
+    text = json.dumps(view.events)
+    assert "tool_failed" in text and "PRIVATE" not in text
+
+
+def test_a_parent_id_that_looks_like_a_phone_number_is_not_redacted():
+    sink = MemorySink()
+    Tracer(sink).event("child", "run_start", parent="4155550123ab", task="call 415-555-0123")
+    e = sink.events[0]
+    assert e["parent"] == "4155550123ab" and "415-555-0123" not in e["task"]
+
+
+def test_settings_have_defaults_read_the_file_and_let_the_environment_win(tmp_path, monkeypatch):
+    import safe_agent_harness as sah
+
+    monkeypatch.delenv("SARATHI_LIVE", raising=False)
+    monkeypatch.delenv("SARATHI_DETAIL", raising=False)
+    assert sah.settings(tmp_path) == {"live": False, "watch": "standard", "trace": "standard",
+                                      "eval": "standard", "checks": ["task", "model", "system"]}
+    (tmp_path / ".sarathi").write_text("strict\n# a note\nlive on\ndetail lite\neval full\n"
+                                       "checks task system nonsense\ntrace loud\n")
+    cfg = sah.settings(tmp_path)
+    assert cfg == {"live": True, "watch": "lite", "trace": "lite", "eval": "full",
+                   "checks": ["task", "system"]}
+    # saving one line keeps the level, the note, and the other lines
+    sah.save_settings(tmp_path, watch="full")
+    text = (tmp_path / ".sarathi").read_text()
+    assert text.startswith("strict\n# a note\n") and "watch full" in text and "eval full" in text
+    # a new `detail` line replaces the three it resets
+    sah.save_settings(tmp_path, detail="standard")
+    assert sah.settings(tmp_path)["eval"] == "standard" and "eval full" not in (tmp_path / ".sarathi").read_text()
+    # a wrong word is refused and the file is left as it was; commas in a hand-typed line are fine
+    before = (tmp_path / ".sarathi").read_text()
+    for bad in ({"live": True}, {"detail": "bogus"}, {"strict": "x"}, {"checks": "task nonsense"}):
+        with pytest.raises(ValueError):
+            sah.save_settings(tmp_path, **bad)
+    assert (tmp_path / ".sarathi").read_text() == before
+    (tmp_path / ".sarathi").write_text("guard\nchecks task, system\n")
+    assert sah.settings(tmp_path)["checks"] == ["task", "system"]
+    monkeypatch.setenv("SARATHI_DETAIL", "full")
+    monkeypatch.setenv("SARATHI_LIVE", "off")
+    assert sah.settings(tmp_path)["trace"] == "full" and sah.settings(tmp_path)["live"] is False
+
+
+def test_wire_levels_choose_how_often_a_run_is_checked_and_which_checks_count():
+    import safe_agent_harness as sah
+
+    def agent():
+        return _plain("a", [("nope", {}), "done"], [Tool("echo", "echo", Echo, lambda a: a.text, Risk.READ)],
+                      lambda line: None)
+
+    lite = agent()
+    sah.wire(lite, sah.LiveView(), eval="lite", trace="lite")
+    assert lite.monitor is None and lite.tracer.detail == "lite"
+
+    std, view = agent(), sah.LiveView()
+    sah.wire(std, view)
+    std.reviewer = lambda fix: False
+    std.run("u", "s", "t")
+    step = [e for e in view.events if e["event"] == "eval" and e["where"] == "step"]
+    assert step and not step[0]["passed"] and step[0]["about"] == "model"     # an unknown tool
+    after = {e["about"]: e for e in view.events if e["event"] == "eval" and e["where"] == "after"}
+    assert set(after) == {"task", "model", "system"} and not after["model"]["passed"]
+    assert after["model"]["step"] == 1 and after["system"]["passed"]
+
+    # a project that does not ask for model checks gets none
+    quiet, view2 = agent(), sah.LiveView()
+    sah.wire(quiet, view2, checks=["task", "system"])
+    quiet.run("u", "s", "t")
+    evals = [e for e in view2.events if e["event"] == "eval"]
+    assert all(e["passed"] for e in evals if e["where"] == "step")
+    assert {e["about"] for e in evals if e["where"] == "after"} == {"task", "system"}
+
+    for bad in ({"eval": "off"}, {"trace": "loud"}, {"checks": ["nonsense"]}):
+        with pytest.raises(ValueError):
+            sah.wire(agent(), sah.LiveView(), **bad)
+    one = sah.LiveView()
+    sah.wire(agent(), one, checks="task")      # one word is one check, not four letters
+    assert one.checks == ("task",)
+
+    full = agent()
+    sah.wire(full, sah.LiveView(), eval="full")
+    assert full.monitor is not None           # a model judge sits behind the free check
+
+
+def test_an_eval_suite_sent_to_the_view_shows_each_case_as_a_release_test():
+    import safe_agent_harness as sah
+    from safe_agent_harness import EvalCase, run_evals
+
+    view = sah.LiveView()
+    cases = [EvalCase("ok", "t", lambda ans, sink: True, ["normal"]),
+             EvalCase("bad", "t", lambda ans, sink: False, ["edge"]),
+             EvalCase("raises", "t", lambda ans, sink: sink.of("nope")[0], ["edge"])]
+    report = run_evals(lambda case, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer),
+                       cases, sink=view)
+    assert report.totals()["passed"] == 1
+    verdicts = [(e["about"], e["passed"]) for e in view.events if e["event"] == "eval" and e["where"] == "case"]
+    assert verdicts == [("sdlc", True), ("sdlc", False), ("sdlc", False)]    # a check that raises fails
+    assert len({e["trace_id"] for e in view.events if e["event"] == "run_start"}) == 3
+
+
+def test_the_page_starts_at_the_chosen_detail_and_the_scene_is_a_separate_file():
+    import urllib.request
+
+    import safe_agent_harness as sah
+
+    view = sah.LiveView()
+    view.detail = "lite"
+    url = view.serve(port=0)
+    try:
+        page = urllib.request.urlopen(url, timeout=5).read().decode()
+        assert 'const DETAIL = "lite";' in page and "__DETAIL__" not in page
+        assert "drawScene" not in page        # the 3D scene is not paid for until asked for
+        scene = urllib.request.urlopen(url + "scene.js", timeout=5)
+        assert scene.headers["Content-Type"].startswith("text/javascript")
+        assert "drawScene" in scene.read().decode()
+    finally:
+        view.close()

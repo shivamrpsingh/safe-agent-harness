@@ -163,6 +163,22 @@ One switch turns all of this on or off for a project: `safe-agent-harness live o
 store, a free check after each tool step, and a check when each run ends. Leave it off in
 production unless the page sits behind your own sign-in.
 
+The same file sets how much is done. `detail lite|standard|full` sets three things at once,
+and `watch`, `trace`, and `eval` set one each: `trace lite` keeps tool arguments, tool
+results, tool error text, and answers out of trace events, which is the setting for a shared
+machine (a question waiting for approval still shows its arguments); `eval lite` checks a
+run once, when it ends; `eval full` adds a `Judge` on each step and costs tokens. `checks
+task model system` picks what the free checks may flag. `settings(root)` reads the file and
+`SARATHI_DETAIL` overrides it for one run.
+
+Every check carries `about` (`task`, `model`, `system`, or `sdlc` for a case from
+`run_evals(..., sink=view)`) and the turn of the loop it is about, so the page can group
+checks by kind and open the turn that failed. A run started inside another run's tool has
+that run's `trace_id` as `parent` in its `run_start` event; the page shows which agent
+called which. The link follows the calling thread: a tool that starts a run on another thread
+or a pool must carry the context over itself (`contextvars.copy_context().run(...)`), or the
+run is shown with no parent.
+
 `view.attach(agent)` adds a task box, so an operator can start a run from the page. It goes
 through the same token check as a decision, and at most four page-started runs go at once.
 

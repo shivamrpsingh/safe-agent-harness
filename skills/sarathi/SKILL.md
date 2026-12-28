@@ -43,6 +43,11 @@ does not change how you handle unrelated code.
   built. Switched on, that call sends the trace to the page and to `runs.jsonl`, checks
   each tool step and each finished run, and holds corrections for a person. Switched off,
   it does nothing. `SARATHI_LIVE=on|off` overrides the file for one run.
+- The file also sets how much is watched, traced, and checked: `detail lite|standard|full`,
+  or `watch`, `trace`, and `eval` one at a time, and `checks task model system`. Standard
+  is the default. Change it only when the user asks, with `safe-agent-harness live --detail
+  lite` (or `--watch`, `--trace`, `--eval`, `--checks`). `eval full` asks a model on every
+  step: say that it costs tokens before turning it on.
 - When the level changes, say so in one line and carry on.
 - Called with nothing after it, `/sarathi` turns guard on and replies with a short card: the
   current level, the three things people ask most (`/sarathi-new`, `/sarathi-audit`,

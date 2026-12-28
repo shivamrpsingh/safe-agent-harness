@@ -22,6 +22,8 @@ to the first line of a `.sarathi` file in the repo root. With no file the level 
 
 The live working view has its own switch in that file. `/sarathi live on` shows every run,
 its trace, and its checks on a page as the agent works. `/sarathi live off` stops it.
+`safe-agent-harness live --detail lite|standard|full` sets how much is watched, traced, and
+checked.
 
 ## Commands
 
