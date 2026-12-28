@@ -12,6 +12,12 @@ Your coding agents, live, with nothing to set up:
 - Two sessions with the same name are told apart ("… 2") instead of being merged into one agent; a notice the coding tool writes itself is no longer taken for the model; a sub-agent is shown on its session's branch.
 - **The demo is one change to a codebase**, from plan to release: a planner hands the fix to a coder, who asks a tester; a reviewer, a writer and a releaser work beside them. Nothing in it is made to fail. The older set, one run for each way a run can end, is `watch --demo endings`.
 
+Found by running a real project's evals through the live view:
+
+- **An untrusted tool's error was not marked as untrusted.** An exception can quote the page or file it came from, and its text went to the model as it was. It is now scanned and wrapped like the tool's output.
+- **A stopped run's answer showed wrapper markup.** "Completed so far" listed pieces of `<tool_output ...>` and of untrusted text. It now says the tool finished.
+- **The live view contradicted the tool.** It said "cannot be undone" above the tool's own undo note. With an `undo=` it now says the call needs a person's approval, and how to reverse it.
+
 Limits that stay out of the way:
 
 - **Waiting for a person no longer counts as the run's time**, nor as the time of a run that called it. Before, a run that waited longer than its time limit for an approval was stopped as over budget the moment it was approved.
