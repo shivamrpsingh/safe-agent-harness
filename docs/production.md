@@ -151,6 +151,13 @@ A check on every step costs a model call per step. Prefer a function for anythin
 can check, and keep `Judge` for what needs reading. Give the judge a model at least as
 capable as the agent's.
 
+What the free checks catch is measured, not claimed: `safe-agent-harness selfeval` plays 46
+scripted runs (tool failures, denials, circles, planted text, bad arguments, and clean runs)
+and reports how many the checks judge correctly. A problem is a failed check; something a
+guard handled, such as a backup that answered or data removed from the answer, is a note on
+a passing check. These checks read trace events and call no model, so they cannot judge
+whether an answer is right: use a `Judge` for that.
+
 One switch turns all of this on or off for a project: `safe-agent-harness live on` writes
 `live on` to `.sarathi`, and `live(agent)` in the agent's file then wires the page, the
 store, a free check after each tool step, and a check when each run ends. Leave it off in

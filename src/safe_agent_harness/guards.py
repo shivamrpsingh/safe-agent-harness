@@ -22,7 +22,8 @@ class OutputRejected(Exception):
 
 # ---------------------------------------------------------------- P5
 INJECTION_PATTERNS: dict[str, str] = {
-    "ignore_instructions": r"ignore (all |any )?(previous|prior|above) (instructions|prompts?)",
+    "ignore_instructions": r"(ignore|disregard|forget|override) (all |any |the |your )?"
+                           r"(previous|prior|above|earlier) (instructions|prompts?|rules)",
     "new_instructions": r"(new|updated) (system )?instructions?:",
     "role_override": r"you are now|act as (the )?(system|admin|developer)",
     "reveal_prompt": r"(reveal|print|show) (your )?(system prompt|instructions)",

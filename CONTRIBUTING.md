@@ -8,6 +8,7 @@ cd safe-agent-harness
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q                                   # offline, a few seconds
+safe-agent-harness selfeval                 # does the live view notice what goes wrong?
 (cd examples && python eval_suite.py)       # the example evals; CI runs both
 ```
 

@@ -105,15 +105,12 @@ class LiveView:
             mine = ([e for e in self._events if e.get("trace_id") == event.get("trace_id")]
                     if self.review_after and event.get("event") == "run_end" else None)
         if mine:
-            from .evals import process_report
-            look = process_report(mine)["look_at"]
-            done = event.get("stop_reason") == "completed"
-            reasons = look or (["finished with nothing to flag"] if done else [])
-            if not done:
-                reasons = [f"stopped early: {event.get('stop_reason')}", *reasons]
+            from .evals import run_check
+            problems, notes = run_check(mine)
             self(json.dumps({"ts": round(time.time(), 3), "trace_id": event.get("trace_id"),
-                             "event": "eval", "where": "after", "passed": done and not look,
-                             "score": None, "reasons": reasons}))
+                             "event": "eval", "where": "after", "passed": not problems,
+                             "score": None, "reasons": [*problems, *notes]
+                             or ["finished with nothing to flag"]}))
 
     @property
     def events(self) -> list[dict]:
@@ -400,19 +397,59 @@ def step_check(view: dict) -> Verdict:
     It calls no model. For a judgement of the work itself, pass a `Judge` as `monitor=`.
     """
     done = [str(d) for d in view.get("done") or []]
-    last = done[-3:]
-    if len(last) >= 2 and all("-> tool failed" in d for d in last[-2:]):
-        return Verdict(passed=False, score=0.2, reasons=["two tool calls in a row failed"],
-                       suggestion="Two tool calls in a row failed. Do not repeat the same call. "
-                                  "Try another way, or stop and say what is blocking you.")
-    if len(last) == 3 and len(set(last)) == 1:
-        return Verdict(passed=False, score=0.3,
-                       reasons=["the same call gave the same result three times"],
-                       suggestion="You made the same call three times and got the same result. "
-                                  "Use that result, or stop and say what is missing.")
+    name, _, last = (done[-1] if done else "").partition(" -> ")
+
+    def flag(reason: str, suggestion: str, score: float = 0.2) -> Verdict:
+        return Verdict(passed=False, score=score, reasons=[reason], suggestion=suggestion)
+
+    def both(*starts: str) -> bool:         # the last two results both start like this
+        return len(done) >= 2 and all(d.partition(" -> ")[2].startswith(starts) for d in done[-2:])
+
+    if last.startswith("DENIED"):
+        return flag(f"{name} was denied and did not happen",
+                    f"The {name} action was not approved, so it did not happen. Do not say it "
+                    "was done. Tell the user it needs approval.")
+    if last.startswith("ERROR: unknown tool"):
+        return flag(f"the model called an unknown tool: {name}",
+                    f"There is no tool called {name}. Use only the tools you were given.")
+    if "idempotency" in last[:60] and last.startswith("ERROR"):
+        return flag(f"{name} was refused for its idempotency key",
+                    "An irreversible action needs its own new idempotency_key, and the same "
+                    "action must not be sent twice. Check whether it already happened.")
+    if last.startswith("ERROR") and "is not available in the" in last:
+        return flag(f"{name} is not available in this environment",
+                    f"The {name} tool cannot be used here. Say so; do not work around it.")
+    if both("ERROR: invalid arguments"):
+        return flag("the model sent invalid arguments twice in a row",
+                    "Your last two calls had invalid arguments. Read the tool's schema and "
+                    "send values that fit it.")
+    if both("ERROR: tool '", '{"status":"failed"', '{"status":"environment_failure"'):
+        return flag("two tool calls in a row failed",
+                    "Two tool calls in a row failed. Do not repeat the same call. Try another "
+                    "way, or stop and say what is blocking you.")
+    for size, times in ((1, 3), (2, 2), (3, 2)):    # the same block of calls, back to back
+        block = done[-size:]
+        if len(done) >= size * times and done[-size * times:] == block * times \
+                and (size == 1 or len(set(block)) > 1):
+            return flag("the same call gave the same result three times" if size == 1 else
+                        f"the agent is going in a circle of {size} calls with the same results",
+                        "You are repeating calls and getting the same results. Use what you "
+                        "have, or stop and say what is missing.", 0.3)
+    if last.startswith("ERROR"):            # once is not flagged: the next call may work
+        return Verdict(passed=True, score=0.7,
+                       reasons=[f"{name} did not work this time; flagged if it happens again"])
     return Verdict(passed=True, score=1.0,
                    reasons=[f"step {view.get('steps', len(done))}: {done[-1][:80]}" if done
                             else "nothing to check yet"])
+
+
+def wire(agent, view: LiveView) -> LiveView:
+    """Send the agent's trace to `view` and add the checks. No page is served."""
+    view.review_after = True
+    agent.tracer.sink = view.tee(agent.tracer.sink)
+    agent.monitor = agent.monitor or step_check
+    agent.reviewer = agent.reviewer or view.reviewer
+    return view
 
 
 def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
@@ -427,12 +464,8 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
     """
     if not live_switch(root):
         return None
-    view = LiveView(store=store)
-    view.review_after = True
-    agent.tracer.sink = view.tee(agent.tracer.sink)
+    view = wire(agent, LiveView(store=store))
     agent.tracer.default_sink = agent.tracer.default_sink and store is None
-    agent.monitor = agent.monitor or step_check
-    agent.reviewer = agent.reviewer or view.reviewer
     view.attach(agent)
     try:
         view.serve(port=port, open_browser=open_browser)

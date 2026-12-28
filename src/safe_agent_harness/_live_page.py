@@ -427,6 +427,16 @@ function reduce(r, e) {
       else row(r, e, "good", t + " finished" + (e.resource_id ? " (" + e.resource_id + ")" : ""), short(e.result || "", 260), true);
       move(r, e, t, e.status === "failed" ? "failed" : "done", e.status === "environment_failure" ? "Environment problem" : "");
       at(r, "model", "Thinking"); break;
+    case "tool_failed":
+      row(r, e, "bad", t + " failed", e.error || "", true);
+      if (!e.fallback) { move(r, e, t, "failed", "Failed"); at(r, "model", "Thinking"); }
+      break;
+    case "unknown_tool":
+      row(r, e, "bad", "The model asked for a tool that does not exist: " + t, "Nothing ran."); break;
+    case "output_redacted":
+      row(r, e, "warn", "The output check removed personal or secret data from the answer"); break;
+    case "output_blocked":
+      row(r, e, "bad", "The output check blocked the answer", e.reason || ""); break;
     case "tool_fallback": {
       row(r, e, "warn", e.frm + " failed. Using " + e.to + " instead.");
       const q = item(r, e.frm);

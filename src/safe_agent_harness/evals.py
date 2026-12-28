@@ -224,6 +224,94 @@ def _events(source) -> list[dict]:
     return list(source)
 
 
+def run_check(events: list[dict]) -> tuple[list[str], list[str]]:
+    """Check one finished run from its trace events: `(problems, notes)`.
+
+    A problem is something that did not happen as asked, or that a person must look at. A
+    note is something a guard handled: a backup that answered, data removed from the answer.
+    It calls no model, so it cannot judge the answer itself. A tool that failed and then
+    worked later in the run is not reported.
+    """
+    problems: list[str] = []
+    notes: list[str] = []
+    planted = ""                            # tool whose output looked like an injection
+    approved: set[str] = set()
+    broken: dict[str, str] = {}             # tool -> why, until that tool works again
+    seen: dict[str, list[str]] = {}
+    count: dict[str, int] = {}
+    stop = None
+    for e in events:
+        kind, tool = e.get("event"), str(e.get("tool", "?"))
+        count[kind] = count.get(kind, 0) + 1
+        if kind == "run_end":
+            stop = e.get("stop_reason")
+        elif kind == "injection_suspected":
+            planted = tool
+            seen.setdefault(kind, []).append(tool)
+        elif kind == "approval_granted":
+            approved.add(tool)
+        elif kind == "tool_call" and planted and e.get("risk") in ("write", "irreversible"):
+            # An approver is the guard for this. With none in the way, a person must look.
+            (notes if tool in approved else problems).append(
+                f"after a possible prompt injection in the output of {planted}, the agent "
+                f"called {tool}" + (", which an approver allowed" if tool in approved
+                                    else ": check that call"))
+            planted = ""
+        elif kind == "tool_failed" and not e.get("fallback"):
+            broken[tool] = str(e.get("error") or "")[:80]
+        elif kind == "tool_result":
+            if e.get("status") in ("failed", "environment_failure"):
+                broken[tool] = f"it reported {e['status']}"
+            else:
+                broken.pop(tool, None)
+        elif kind in ("tool_fallback", "model_fallback"):
+            seen.setdefault("backup", []).append(f"{e.get('frm')} -> {e.get('to')}")
+        elif kind == "model_failed":
+            seen.setdefault(kind, []).append(str(e.get("model", "?")))
+        elif kind == "idempotency_rejected":
+            seen.setdefault(kind, []).append(f"{tool} ({e.get('reason')})")
+        elif kind in ("approval_denied", "unknown_tool", "env_blocked"):
+            seen.setdefault(kind, []).append(tool)
+
+    def names(kind: str) -> str:
+        return ", ".join(dict.fromkeys(seen[kind]))
+
+    if stop != "completed":
+        problems.append(f"stopped early: {stop}")
+    for tool, why in broken.items():
+        problems.append(f"tool {tool} failed and did not work later in the run: {why}")
+    if "approval_denied" in seen:
+        problems.append(f"denied and not done: {names('approval_denied')}. Check that the "
+                        "answer does not say it was done.")
+    if count.get("args_rejected", 0) >= 2:
+        problems.append(f"the model sent invalid arguments {count['args_rejected']} times")
+    if "unknown_tool" in seen:
+        problems.append(f"the model called an unknown tool: {names('unknown_tool')}")
+    if "env_blocked" in seen:
+        problems.append(f"not available in this environment: {names('env_blocked')}")
+    if "idempotency_rejected" in seen:
+        problems.append(f"refused for its idempotency key: {names('idempotency_rejected')}")
+    if count.get("outcome_unknown"):
+        problems.append("an irreversible action ended with an unknown outcome: a person must "
+                        "check it")
+    if count.get("output_blocked"):
+        problems.append("the output check blocked the answer")
+    if count.get("monitor_error"):
+        problems.append("the check during the run failed to run")
+    if count.get("correction_suggested") and not count.get("correction_applied"):
+        problems.append("a correction was suggested and not applied")
+    if "backup" in seen:
+        notes.append(f"a backup answered: {names('backup')}")
+    if "model_failed" in seen:
+        notes.append(f"model {names('model_failed')} failed")
+    if "injection_suspected" in seen:
+        notes.append(f"possible prompt injection in the output of {names('injection_suspected')}, "
+                     "treated as data")
+    if count.get("output_redacted"):
+        notes.append("the output check removed personal or secret data from the answer")
+    return problems, notes
+
+
 def process_report(source) -> dict:
     """Count what happened across traced runs, and say what to look at first.
 
@@ -252,10 +340,10 @@ def process_report(source) -> dict:
             bump(by_name["model_failed"], str(e.get("model", "?")))
         elif kind == "tool_result" and e.get("status") in ("failed", "environment_failure"):
             bump(by_name["tool_failed"], str(e.get("tool", "?")))
+        elif kind == "tool_failed":
+            bump(by_name["tool_failed"], str(e.get("tool", "?")))
         elif kind in ("tool_fallback", "model_fallback"):
             bump(by_name["fallback"], f"{e.get('frm')}->{e.get('to')}")
-            if kind == "tool_fallback":
-                bump(by_name["tool_failed"], str(e.get("frm", "?")))
     runs = len(ends)
     report = {
         "runs": runs, "stops": stops,

@@ -160,6 +160,10 @@ def main(argv: list[str] | None = None) -> int:
     lv = sub.add_parser("live", help="turn the live working view on or off for this project")
     lv.add_argument("state", nargs="?", choices=["on", "off"], help="omit to see the setting")
     lv.add_argument("--path", default=".", help="repo root (default: current dir)")
+    se = sub.add_parser("selfeval", help="check that the live view notices what goes wrong")
+    se.add_argument("--min", type=float, default=0.0, metavar="SCORE",
+                    help="exit with 1 below this score, for example 0.95")
+    se.add_argument("--json", action="store_true", help="print the result as JSON")
     w = sub.add_parser("watch", help="show runs live in the browser")
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
@@ -223,6 +227,22 @@ def main(argv: list[str] | None = None) -> int:
         if os.getenv(SWITCH_ENV):
             print(f"{SWITCH_ENV} is set, and it wins over the file.")
         return 0
+    if a.cmd == "selfeval":
+        import json
+
+        from .selfeval import selfeval
+        r = selfeval()
+        if a.json:
+            print(json.dumps(r, indent=2))
+        else:
+            print(f"Live view self-evaluation: {r['score']:.1%} of {r['cases']} cases passed")
+            for key, label in (("problems_noticed", "problem runs noticed"),
+                               ("clean_runs_left_alone", "clean runs left alone"),
+                               ("dev", "dev cases"), ("held", "held-out cases")):
+                print(f"  {label:<24}{r[key]:.1%}")
+            for row in r["failed"]:
+                print(f"  not passed [{row['split']}] {row['name']}: {row['why']}")
+        return 0 if r["score"] >= a.min else 1
     if a.cmd == "watch":
         from .viz import watch
         return watch(a.trace, port=a.port, open_browser=not a.no_browser)

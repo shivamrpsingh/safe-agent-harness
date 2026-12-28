@@ -725,7 +725,10 @@ class Harness:
         if not recorded:
             self.failures.record(run.trace_id, f"tool:{t.name}", str(error), raw_args,
                                  task=run.task)
-        if t.fallback and depth < 2:
+        backup = t.fallback if t.fallback and depth < 2 else None
+        self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=str(error)[:300],
+                          fallback=backup)
+        if backup:
             self.tracer.event(run.trace_id, "tool_fallback", frm=t.name, to=t.fallback)
             note = f"tool:{t.name}->{t.fallback}"
             if note not in run.fallbacks:
@@ -764,6 +767,7 @@ class Harness:
         trace_id, sid = run.trace_id, run.session_id
         t = self.tools.get(name)
         if t is None:
+            self.tracer.event(trace_id, "unknown_tool", tool=str(name)[:80])
             return f"ERROR: unknown tool '{name}'"
         if not self._allowed(t):                # O1
             self.tracer.event(trace_id, "env_blocked", tool=name, env=self.env)
@@ -956,7 +960,10 @@ class Harness:
     def _finish(self, run: _Run, text: str) -> RunResult | None:
         """Check the final answer. Returns None when the agent is sent back to try again."""
         if self.output_validator:  # P8
-            text = self.output_validator(text)
+            checked = self.output_validator(text)
+            if checked != text:         # the event says that it happened, never what was removed
+                self.tracer.event(run.trace_id, "output_redacted")
+            text = checked
         if self.verifier is not None:  # R6
             verdict = self._verify(run, text)
             run.verified, run.artifact = verdict.passed, verdict.artifact
@@ -1105,6 +1112,7 @@ class Harness:
             return self._stop(run, "stalled", str(e))
         except OutputRejected as e:
             self.failures.record(trace_id, "output", str(e), {"task": task}, task=task)
+            self.tracer.event(trace_id, "output_blocked", reason=str(e)[:200])
             return self._stop(run, "output_rejected", "the response failed a safety check")
         except Exception as e:  # noqa: BLE001
             error = f"{type(e).__name__}: {e}"
