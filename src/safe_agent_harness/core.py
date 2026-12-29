@@ -6,6 +6,7 @@ traces, and fails honestly.
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 import json
 import logging
@@ -26,6 +27,9 @@ from .approvers import ApprovalRequest, Approver, allow_all, ask
 from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
+
+# The run that is going in this thread. A run started inside one of its tools is its child.
+_CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", default="")
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
 ENV_VAR = "AGENT_ENV"
@@ -82,11 +86,20 @@ class Tracer:
         self.default_sink = sink is None
         self.sink = sink or (lambda line: log.info(line))
         self.redact = redact
+        self.detail = "standard"    # "lite" keeps arguments, results, and answers out of events
 
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
+        if self.detail == "lite":
+            data = {k: v for k, v in data.items() if k not in ("args", "result", "answer")}
+            if kind == "tool_failed":
+                data.pop("error", None)     # a tool's error text can quote what it was given
+            if "planned" in data:
+                data["planned"] = [{k: v for k, v in p.items() if k != "args"}
+                                   for p in data["planned"]]
+        ids = {k: data.pop(k) for k in ("parent",) if k in data}   # an id is not text to scrub
         if self.redact:
             data = _scrub(data)
-        rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data}
+        rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data, **ids}
         self.sink(json.dumps(rec, default=str))
 
 
@@ -474,6 +487,7 @@ class Verdict(BaseModel):
     suggestion: str = ""
     tokens: int = 0
     dollars: float = 0.0
+    about: str = ""     # what the check is about: "task", "model", "system", or "sdlc"
 
 
 class Correction(BaseModel):
@@ -760,7 +774,8 @@ class Harness:
             if hits:
                 self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
             result = wrap_tool_output(t.name, result)
-        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:300], **meta)
+        keep = 2000 if self.tracer.detail == "full" else 300
+        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:keep], **meta)
         return result
 
     def _run_tool(self, run: _Run, name: str, raw_args: dict, _depth: int = 0) -> str:
@@ -900,7 +915,8 @@ class Harness:
     # ------------------------------------------------------------ O4: evaluate and correct
     def _evaluated(self, run: _Run, verdict: Verdict, where: str) -> None:
         self.tracer.event(run.trace_id, "eval", where=where, passed=verdict.passed,
-                          score=verdict.score, reasons=verdict.reasons)
+                          score=verdict.score, reasons=verdict.reasons,
+                          about=verdict.about or "task", step=run.budget.steps)
         if verdict.tokens or verdict.dollars:
             run.budget.charge(verdict.tokens, dollars=verdict.dollars, count_step=False)
 
@@ -1018,6 +1034,15 @@ class Harness:
     # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
                  checkpoint: Path | None, resumed: dict | None) -> RunResult:
+        token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
+        try:
+            return self._loop(user_id, session_id, task, checkpoint, resumed)
+        finally:
+            _CURRENT.reset(token)
+
+    def _loop(self, user_id: str, session_id: str, task: str,
+              checkpoint: Path | None, resumed: dict | None) -> RunResult:
+        parent = _CURRENT.get()
         if resumed:
             run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
@@ -1047,7 +1072,7 @@ class Harness:
                        self.memory.history(session_id) + [{"role": "user", "content": task}],
                        self.new_budget(), [], checkpoint)
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
-                              env=self.env, task=task[:200],
+                              env=self.env, task=task[:200], parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
                               **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
@@ -1060,6 +1085,7 @@ class Harness:
                 return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
 
         trace_id, budget = run.trace_id, run.budget
+        _CURRENT.set(trace_id)
         try:
             while True:
                 if run.calls is None:

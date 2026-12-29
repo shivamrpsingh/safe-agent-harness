@@ -29,6 +29,13 @@ trace, a check after each tool step, and a check when the work ends.
     if view:
         print(view.url)
 
+If I ask for more or less detail, run `safe-agent-harness live --detail lite` (or
+`standard`, `full`; `--watch`, `--trace`, `--eval`, and `--checks task model system` set
+one thing each) and tell me the settings it prints. `--eval full` costs tokens: say so first.
+
+The page opens on all agents. Click an agent for its runs and tools, and a run for its loop,
+turn by turn. "View as" suits it to an operator, a developer, or a product manager.
+
 If no agent is named, run `safe-agent-harness watch` and give me the address it prints. It
 plays six demo runs and needs no API key.
 

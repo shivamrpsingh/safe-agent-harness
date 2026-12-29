@@ -160,6 +160,13 @@ def main(argv: list[str] | None = None) -> int:
     lv = sub.add_parser("live", help="turn the live working view on or off for this project")
     lv.add_argument("state", nargs="?", choices=["on", "off"], help="omit to see the setting")
     lv.add_argument("--path", default=".", help="repo root (default: current dir)")
+    for name, text in (("detail", "sets watch, trace, and eval together"),
+                       ("watch", "how much the page shows"),
+                       ("trace", "how much of each argument and result is recorded"),
+                       ("eval", "how often runs are checked; full asks a model and costs tokens")):
+        lv.add_argument(f"--{name}", choices=["lite", "standard", "full"], help=text)
+    lv.add_argument("--checks", nargs="+", choices=["task", "model", "system"],
+                    help="which checks run (default: all three)")
     se = sub.add_parser("selfeval", help="check that the live view notices what goes wrong")
     se.add_argument("--min", type=float, default=0.0, metavar="SCORE",
                     help="exit with 1 below this score, for example 0.95")
@@ -220,12 +227,17 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "live":
         import os
 
-        from .viz import SWITCH_ENV, live_switch, set_live
-        if a.state:
-            print(f"wrote {set_live(a.state == 'on', a.path)}")
-        print(f"The live working view is {'on' if live_switch(a.path) else 'off'}.")
-        if os.getenv(SWITCH_ENV):
-            print(f"{SWITCH_ENV} is set, and it wins over the file.")
+        from .viz import SWITCH_ENV, save_settings, settings
+        new = {"live": a.state, "detail": a.detail, "watch": a.watch, "trace": a.trace,
+               "eval": a.eval, "checks": " ".join(a.checks) if a.checks else None}
+        if any(v is not None for v in new.values()):
+            print(f"wrote {save_settings(a.path, **new)}")
+        cfg = settings(a.path)
+        print(f"The live working view is {'on' if cfg['live'] else 'off'}.")
+        print(f"Detail: watch {cfg['watch']}, trace {cfg['trace']}, eval {cfg['eval']}. "
+              f"Checks: {', '.join(cfg['checks'])}.")
+        if os.getenv(SWITCH_ENV) or os.getenv("SARATHI_DETAIL"):
+            print(f"{SWITCH_ENV} or SARATHI_DETAIL is set, and it wins over the file.")
         return 0
     if a.cmd == "selfeval":
         import json

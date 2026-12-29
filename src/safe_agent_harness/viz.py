@@ -77,6 +77,8 @@ class LiveView:
         self._agents: dict[str, tuple] = {}     # agents the page may start runs on
         self._active = 0
         self.review_after = False           # add a free check of each run when it ends
+        self.checks: tuple[str, ...] = CHECKS
+        self.detail = "standard"            # how much the page shows at first: see settings()
         self._store: FileSink | None = None
         if store is not None:
             path = Path(store)
@@ -105,12 +107,19 @@ class LiveView:
             mine = ([e for e in self._events if e.get("trace_id") == event.get("trace_id")]
                     if self.review_after and event.get("event") == "run_end" else None)
         if mine:
-            from .evals import run_check
-            problems, notes = run_check(mine)
-            self(json.dumps({"ts": round(time.time(), 3), "trace_id": event.get("trace_id"),
-                             "event": "eval", "where": "after", "passed": not problems,
-                             "score": None, "reasons": [*problems, *notes]
-                             or ["finished with nothing to flag"]}))
+            from .evals import run_findings
+            found = run_findings(mine)
+            stage = next((e.get("env") for e in mine if e.get("env")), "")
+            for about in self.checks:       # one check for each thing a project asks about
+                items = [f for f in found if f["about"] == about]
+                bad = [f for f in items if f["level"] == "problem"]
+                self(json.dumps({
+                    "ts": round(time.time(), 3), "trace_id": event.get("trace_id"),
+                    "event": "eval", "where": "after", "about": about, "stage": stage,
+                    "passed": not bad, "score": None,
+                    "step": min((f["step"] for f in bad), default=None),
+                    "reasons": [f["text"] for f in (*bad, *(f for f in items if f not in bad))]
+                    or ["nothing to flag"]}))
 
     @property
     def events(self) -> list[dict]:
@@ -297,8 +306,13 @@ class LiveView:
                     return self._send(403, "text/plain; charset=utf-8", b"forbidden")
                 if path == "/":
                     page = PAGE.replace("__TOKEN__", view.token).replace(
-                        '"__AGENTS__"', json.dumps(sorted(view._agents)).replace("<", "\\u003c"))
+                        '"__AGENTS__"', json.dumps(sorted(view._agents)).replace("<", "\\u003c")
+                    ).replace('"__DETAIL__"',
+                              json.dumps(view.detail if view.detail in LEVELS else "standard"))
                     self._send(200, "text/html; charset=utf-8", page.encode("utf-8"))
+                elif path == "/scene.js":       # the optional 3D scene, fetched when asked for
+                    from ._live_scene import SCENE
+                    self._send(200, "text/javascript; charset=utf-8", SCENE.encode("utf-8"))
                 elif path == "/pending.json":
                     if not self._token(""):
                         return self._send(403, "text/plain; charset=utf-8", b"forbidden")
@@ -363,32 +377,79 @@ class LiveView:
 SWITCH_ENV = "SARATHI_LIVE"
 
 
-def live_switch(root: str | Path = ".") -> bool:
-    """Is the live working view switched on for this project? Off unless someone said so.
+LEVELS = ("lite", "standard", "full")
+CHECKS = ("task", "model", "system")        # what the free checks can be about
 
-    `SARATHI_LIVE=on|off` wins. Otherwise a `live on` line in the `.sarathi` file decides.
+
+def settings(root: str | Path = ".") -> dict:
+    """The project's live-view settings, read from `.sarathi`. Every one has a default.
+
+        live on                    # the switch; off unless this line says on
+        detail standard            # lite, standard, or full: sets watch, trace, and eval
+        watch lite                 # or set one of them on its own line, after `detail`
+        checks task system         # which checks run: task, model, system
+
+    `SARATHI_LIVE=on|off` and `SARATHI_DETAIL=lite|standard|full` win over the file.
     """
-    env = os.getenv(SWITCH_ENV, "").strip().lower()
-    if env:
-        return env in ("on", "1", "true", "yes")
+    out = {"live": False, "watch": "standard", "trace": "standard", "eval": "standard",
+           "checks": list(CHECKS)}
     try:
         lines = (Path(root) / ".sarathi").read_text(encoding="utf-8").splitlines()
     except OSError:
-        return False
-    return any(line.lower().split() == ["live", "on"] for line in lines)
+        lines = []
+    for words in (line.lower().split("#")[0].replace(",", " ").split() for line in lines):
+        key, rest = (words[0], words[1:]) if words else ("", [])
+        if key == "live":
+            out["live"] = rest == ["on"]
+        elif key == "detail" and rest[:1] and rest[0] in LEVELS:
+            out["watch"] = out["trace"] = out["eval"] = rest[0]
+        elif key in ("watch", "trace", "eval") and rest[:1] and rest[0] in LEVELS:
+            out[key] = rest[0]
+        elif key == "checks":
+            out["checks"] = [w for w in rest if w in CHECKS] or list(CHECKS)
+    env = os.getenv(SWITCH_ENV, "").strip().lower()
+    if env:
+        out["live"] = env in ("on", "1", "true", "yes")
+    env = os.getenv("SARATHI_DETAIL", "").strip().lower()
+    if env in LEVELS:
+        out["watch"] = out["trace"] = out["eval"] = env
+    return out
+
+
+def save_settings(root: str | Path = ".", **lines: str | None) -> Path:
+    """Write settings lines to `.sarathi`, keeping the level and every other line.
+
+    `save_settings(live="on", detail="lite", checks="task system")`. A `detail` line resets
+    watch, trace, and eval, so their own lines are removed with it.
+    """
+    given = {k: str(v).strip().lower() for k, v in lines.items() if v is not None}
+    allowed = {"live": ("on", "off"), **dict.fromkeys(("detail", "watch", "trace", "eval"), LEVELS)}
+    for k, v in given.items():              # a wrong word here would silently switch things off
+        words = v.split()
+        if not (words and all(w in CHECKS for w in words) if k == "checks"
+                else v in allowed.get(k, ())):
+            raise ValueError(f"cannot save {k} {v!r} to .sarathi")
+    drop = set(given) | ({"watch", "trace", "eval"} if "detail" in given else set())
+    path = Path(root) / ".sarathi"
+    try:
+        kept = [x for x in path.read_text(encoding="utf-8").splitlines()
+                if x.strip() and x.lower().split()[0] not in drop]
+    except OSError:
+        kept = []
+    order = ("live", "detail", "watch", "trace", "eval", "checks")
+    new = [f"{k} {given[k]}" for k in order if k in given]
+    path.write_text("\n".join([*(kept or ["guard"]), *new]) + "\n", encoding="utf-8")
+    return path
+
+
+def live_switch(root: str | Path = ".") -> bool:
+    """Is the live working view switched on for this project? Off unless someone said so."""
+    return settings(root)["live"]
 
 
 def set_live(on: bool, root: str | Path = ".") -> Path:
     """Write the switch to `.sarathi`, keeping the level on its first line."""
-    path = Path(root) / ".sarathi"
-    try:
-        kept = [x for x in path.read_text(encoding="utf-8").splitlines()
-                if x.strip() and x.lower().split()[0] != "live"]
-    except OSError:
-        kept = []
-    path.write_text("\n".join([*(kept or ["guard"]), f"live {'on' if on else 'off'}"]) + "\n",
-                    encoding="utf-8")
-    return path
+    return save_settings(root, live="on" if on else "off")
 
 
 def step_check(view: dict) -> Verdict:
@@ -399,8 +460,9 @@ def step_check(view: dict) -> Verdict:
     done = [str(d) for d in view.get("done") or []]
     name, _, last = (done[-1] if done else "").partition(" -> ")
 
-    def flag(reason: str, suggestion: str, score: float = 0.2) -> Verdict:
-        return Verdict(passed=False, score=score, reasons=[reason], suggestion=suggestion)
+    def flag(reason: str, suggestion: str, about: str, score: float = 0.2) -> Verdict:
+        return Verdict(passed=False, score=score, reasons=[reason], suggestion=suggestion,
+                       about=about)
 
     def both(*starts: str) -> bool:         # the last two results both start like this
         return len(done) >= 2 and all(d.partition(" -> ")[2].startswith(starts) for d in done[-2:])
@@ -408,25 +470,28 @@ def step_check(view: dict) -> Verdict:
     if last.startswith("DENIED"):
         return flag(f"{name} was denied and did not happen",
                     f"The {name} action was not approved, so it did not happen. Do not say it "
-                    "was done. Tell the user it needs approval.")
+                    "was done. Tell the user it needs approval.", "task")
     if last.startswith("ERROR: unknown tool"):
         return flag(f"the model called an unknown tool: {name}",
-                    f"There is no tool called {name}. Use only the tools you were given.")
+                    f"There is no tool called {name}. Use only the tools you were given.",
+                    "model")
     if "idempotency" in last[:60] and last.startswith("ERROR"):
         return flag(f"{name} was refused for its idempotency key",
                     "An irreversible action needs its own new idempotency_key, and the same "
-                    "action must not be sent twice. Check whether it already happened.")
+                    "action must not be sent twice. Check whether it already happened.",
+                    "model")
     if last.startswith("ERROR") and "is not available in the" in last:
         return flag(f"{name} is not available in this environment",
-                    f"The {name} tool cannot be used here. Say so; do not work around it.")
+                    f"The {name} tool cannot be used here. Say so; do not work around it.",
+                    "system")
     if both("ERROR: invalid arguments"):
         return flag("the model sent invalid arguments twice in a row",
                     "Your last two calls had invalid arguments. Read the tool's schema and "
-                    "send values that fit it.")
+                    "send values that fit it.", "model")
     if both("ERROR: tool '", '{"status":"failed"', '{"status":"environment_failure"'):
         return flag("two tool calls in a row failed",
                     "Two tool calls in a row failed. Do not repeat the same call. Try another "
-                    "way, or stop and say what is blocking you.")
+                    "way, or stop and say what is blocking you.", "system")
     for size, times in ((1, 3), (2, 2), (3, 2)):    # the same block of calls, back to back
         block = done[-size:]
         if len(done) >= size * times and done[-size * times:] == block * times \
@@ -434,20 +499,45 @@ def step_check(view: dict) -> Verdict:
             return flag("the same call gave the same result three times" if size == 1 else
                         f"the agent is going in a circle of {size} calls with the same results",
                         "You are repeating calls and getting the same results. Use what you "
-                        "have, or stop and say what is missing.", 0.3)
+                        "have, or stop and say what is missing.", "model", 0.3)
     if last.startswith("ERROR"):            # once is not flagged: the next call may work
         return Verdict(passed=True, score=0.7,
                        reasons=[f"{name} did not work this time; flagged if it happens again"])
-    return Verdict(passed=True, score=1.0,
-                   reasons=[f"step {view.get('steps', len(done))}: {done[-1][:80]}" if done
-                            else "nothing to check yet"])
+    return Verdict(passed=True, score=1.0,       # the result itself is not repeated here
+                   reasons=[f"step {view.get('steps', len(done))}: {name} gave nothing to flag"
+                            if done else "nothing to check yet"])
 
 
-def wire(agent, view: LiveView) -> LiveView:
-    """Send the agent's trace to `view` and add the checks. No page is served."""
-    view.review_after = True
+def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",  # noqa: A002
+         checks: list[str] | tuple[str, ...] = CHECKS) -> LiveView:
+    """Send the agent's trace to `view` and add the checks. No page is served.
+
+    `eval`: "lite" checks each run once, when it ends. "standard" also checks after each
+    tool step. "full" also asks the agent's first model to judge each step, which costs
+    tokens. `trace`: "lite" keeps arguments, results, and answers out of the events;
+    "full" keeps more of each tool result. `checks` names what the free checks may flag.
+    A monitor or reviewer the agent already has is kept. `checks` belongs to the view, so the
+    last agent wired to a view sets it for all of them.
+    """
+    checks = (checks,) if isinstance(checks, str) else tuple(checks)
+    if eval not in LEVELS or trace not in LEVELS or not set(checks) <= set(CHECKS):
+        raise ValueError(f"eval and trace are one of {LEVELS}; checks come from {CHECKS}")
+    view.review_after, view.checks = True, checks
     agent.tracer.sink = view.tee(agent.tracer.sink)
-    agent.monitor = agent.monitor or step_check
+    agent.tracer.detail = trace
+    if eval != "lite" and agent.monitor is None:
+        judge = None
+        if eval == "full" and agent.models:
+            from .evals import Judge
+            judge = Judge(agent.models[0], level="process")
+
+        def monitor(run_view: dict):
+            verdict = step_check(run_view)
+            if not verdict.passed and verdict.about not in view.checks:
+                return True                 # this project does not ask for that check
+            return judge(run_view) if judge and verdict.passed else verdict
+
+        agent.monitor = monitor
     agent.reviewer = agent.reviewer or view.reviewer
     return view
 
@@ -458,13 +548,16 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
 
     Off (the default): returns None and changes nothing, so the call can stay in the code.
     On: the trace goes to the page and to `store`, each tool step and each finished run gets
-    a check, corrections wait on the page for a person, and the page can start runs. A
+    a check, corrections wait on the page for a person, and the page can start runs. How
+    much is watched, traced, and checked comes from `settings(root)`. A
     monitor or reviewer the agent already has is kept. The approver is never changed: pass
     `approver=view.approver` yourself to approve irreversible actions on the page.
     """
-    if not live_switch(root):
+    cfg = settings(root)
+    if not cfg["live"]:
         return None
-    view = wire(agent, LiveView(store=store))
+    view = wire(agent, LiveView(store=store), cfg["eval"], cfg["trace"], cfg["checks"])
+    view.detail = cfg["watch"]
     agent.tracer.default_sink = agent.tracer.default_sink and store is None
     view.attach(agent)
     try:

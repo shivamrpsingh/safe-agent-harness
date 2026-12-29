@@ -185,19 +185,44 @@ safe-agent-harness watch                # plays six demo runs, no API key
 python examples/live_view.py            # the support agent, step by step
 ```
 
-![The live view: four agents around the harness, one waiting for approval](docs/live-view.png)
+![The live view: five layers, from who asks down to the tools of the run in focus](docs/live-view.png)
 
-The page shows:
+The page opens with a diagram of the work in five layers, top to bottom:
 
-- **The agents.** Each one spins up out of the harness and takes a place around it, with its
-  tools beside it. A tool's shape is its risk: circle for read, diamond for write, hexagon
-  for irreversible. Drag to turn the scene; click an agent to open it.
-- **What an agent is about to do.** Every call the model asks for is listed, with its
-  arguments, before the harness decides: waiting its turn, waiting for approval, running,
-  done, or blocked. In the scene the same call travels along the link to its tool and stops
-  at a closed gate while it waits for approval.
-- **The run.** Where it is in the pipeline (task, model, gate, tool, checks, answer), each
-  step as a plain sentence, how much of the budget is used, and why it stopped.
+1. **Who asks.** Where runs come from (your code, an eval suite, this page) and the
+   environment they run in.
+2. **Harness.** The harness and its guards: budget, approvals, checks, trace. A guard
+   lights up when it has acted, and "Approvals" jumps to the question that is waiting.
+3. **Agents.** One node for each agent. A dotted arc joins an agent to one it handed work to.
+4. **Loop.** The loop of the run in focus: model, gate, tool, checks, then back to the
+   model, with the turn it is on, and the step it is at or waiting at.
+5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
+   tool it is allowed to use but has not called is dashed.
+
+Click an agent to bring its loop into focus; click it again, or a step, to open it. The
+diagram moves only when the work does: a dot travels along a link when a run starts, the
+model is asked, or a tool is called, and a link to a running agent is drawn as moving dashes.
+Each node is one element that is moved, not redrawn, so the motion costs little; "Detail:
+lite" or the system's reduced-motion setting turns it off.
+
+Under the diagram the page has three levels, and a trail at the top to move between them:
+
+- **All agents.** One card for each agent: its latest runs as a strip of marks, how many
+  runs went well, tokens, cost, and how its checks came out. Twenty runs of one agent are
+  one card, not twenty agents.
+- **One agent.** Its runs as rows you can filter (running, stopped early, waiting for you,
+  flagged by a check), and the tools it may use. A tool it is allowed to use but has not
+  called has a dashed label, so an irreversible tool is red only once it is used. A run
+  started by another agent's tool is shown as called by that agent.
+- **One run.** Each turn of the loop as a row that opens into its steps, what the agent
+  is about to do, how much of the budget is used, and why it stopped. A failed check links
+  to the turn it is about.
+
+"View as" changes what is open first: an operator starts at all agents, a developer at the
+latest run with every turn open and the raw events, and a product manager sees outcomes and
+cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. The
+3D scene of agents around the harness is an extra: the "3D scene" button fetches it, and it
+draws only while a run is moving. A question that waits for a person is shown at every level.
 
 Give each agent a name with `Harness(..., name="billing")`. To watch your own agent, pass a
 `LiveView` to the tracer:
@@ -366,6 +391,30 @@ Switched on, every run goes to the page and to `runs.jsonl`, each tool step and 
 finished run gets a free check (`step_check`, no model call), and corrections wait on the
 page for a person. `SARATHI_LIVE=on` or `off` overrides the file for one run. The approver
 is not changed for you: pass `approver=view.approver` to approve on the page.
+
+How much is watched, traced, and checked is yours to set, and every setting has a default:
+
+```
+safe-agent-harness live --detail lite            # lite, standard (default), or full: sets all three
+safe-agent-harness live --eval full --checks task system
+```
+
+| Setting | lite | standard | full |
+|---|---|---|---|
+| `watch`: what the page opens with | no motion, short lists | the default | every check, raw events, the 3D scene |
+| `trace`: what each event keeps | no tool arguments, tool results, tool error text, or answers | 300 characters of a result | 2,000 characters of a result |
+| `eval`: when a run is checked | once, when it ends | also after each tool step | also a model judge on each step, which costs tokens |
+
+A question that waits for approval shows its arguments at every level, because a person has
+to see what they approve. The page's own "Detail" choice is kept in the browser until the
+project's `watch` setting changes.
+
+Each check says what it is about: the **task** (was the work done, which includes stopping
+early on a budget), the **model** (did it call tools sensibly), or the **system** (did a
+tool or a service fail, or was the agent switched off). `--checks`
+picks which of them run. A case in `run_evals(make, cases, sink=view)` is shown as a
+**release test** on its run, and the environment (`dev`, `staging`, `production`) is the
+stage every check is labelled with. Pass `sink=view` or wire the agent to the view, not both.
 
 ### Commands
 
