@@ -18,7 +18,7 @@ unresolved when a run fails, and where to pick up when it resumes. **Operations:
 production it knows its environment, says when a backup served a run, keeps its network
 closed, and is evaluated and corrected live, with a person approving each correction.
 
-- **Library:** `pip install safe-agent-harness`, works with Claude, Ollama (`safe-agent-harness[ollama]`), or any model
+- **Library:** `pip install safe-agent-harness`, works with Claude, GPT, Gemini and open models (`safe-agent-harness[openai]`), Ollama (`safe-agent-harness[ollama]`), or any model
 - **Sarathi:** the skill that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way. It is a mode you switch on, off, or to a stricter level
 - **Setup:** `uvx safe-agent-harness init` wires it into Claude Code, Cursor, or AGENTS.md in one step
 - **Start:** `safe-agent-harness new "invoice helper"` writes a working agent and its tests
@@ -269,6 +269,58 @@ until someone approves it, and no answer within `decide_timeout` seconds is a no
 `Judge(model, level="result" | "process" | "design")` is a model-backed check you can pass as
 `monitor=` or `verifier=`; its cost is charged to the run's budget.
 
+### Choose the model for each step
+
+By default the first model takes every step and the others are backups for when it fails.
+With `route=` the harness asks before each step which model should take it:
+
+```python
+from safe_agent_harness import AnthropicClient, CostBudget, Harness, RouteMemory, ladder
+
+agent = Harness(
+    [AnthropicClient("claude-haiku-5-5"),                   # cheapest first
+     AnthropicClient("claude-sonnet-5-6", effort="medium"),
+     AnthropicClient("claude-opus-5-6", effort="high")],    # a rung is any model client
+    tools,
+    route=ladder(memory=RouteMemory("routes.json")),
+    monitor=check, verifier=verify, verify_retries=1,       # where "trouble" comes from
+    budget=lambda: CostBudget(max_steps=12, max_dollars=2))
+```
+
+The rungs need not come from one vendor. The harness keeps one history for every provider,
+so a run can start on a local open model, move up to a hosted one, and come back:
+
+```python
+[OpenAIClient("your-local-model", base_url="http://127.0.0.1:8000/v1", api_key="unused", price=(0, 0)),
+ OpenAIClient("your-gpt-model", responses=True, effort="low", price=(INPUT, OUTPUT)),   # dollars per million tokens
+ AnthropicClient("claude-sonnet-5-6", effort="medium")]
+```
+
+`OpenAIClient` speaks Chat Completions, which is also what Gemini's compatible endpoint,
+OpenRouter, DeepSeek, vLLM, llama.cpp and LM Studio serve; `responses=True` switches it to
+OpenAI's Responses API, which their current reasoning models need for tools. What each
+vendor needs set is in [docs/routing.md](docs/routing.md#any-model-any-vendor-any-version).
+
+`ladder()` is the default policy:
+
+- **Start cheap.** The run starts on the first model.
+- **Scale up on trouble.** It moves up one rung after a failed check, an answer the verifier
+  sent back, two calls in a row that were not valid, or the same call giving the same result
+  twice.
+- **Scale down on cost.** When 80% of the dollar limit is spent it moves down one rung,
+  once, and does not move up again in that run. A cheaper model saves money, not steps or
+  tokens, so only a dollar limit triggers this.
+- **Learn the starting point.** With `RouteMemory`, once the cheap model has mostly failed
+  one kind of task (tasks that differ only in numbers or quoted text are one kind), that
+  kind starts one rung higher. Every tenth time it tries the cheaper model again, and
+  changing a model in the list starts the learning over.
+
+Every move is a `model_routed` event with its reason, a row on the live view, and an entry
+in `RunResult.routes`. A route is a plain function, so you can write your own: it gets the
+task, the step, the trouble so far, and how much of each limit is used, and returns a rung.
+A route that raises changes nothing. The limits of this, and where it goes next, are in
+[docs/routing.md](docs/routing.md).
+
 ### Try it without an API key
 
 ```bash
@@ -464,6 +516,8 @@ adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
 | `Verdict(passed, reasons, artifact, score, suggestion, tokens, dollars)` | What a `verifier(answer, run)` or `monitor(run)` returns |
 | `current_env()`, `AGENT_ENV` | `dev`, `staging`, or `production`; anything else is an error |
 | `CircuitBreaker(threshold, cooldown)` | Skips a model or tool that keeps failing, then tests it again |
+| `route=ladder(start, up_after, down_at, memory)` | Picks the model for each step: up on trouble, down on cost |
+| `RouteMemory(path)` | Remembers which model finished each kind of task, for `ladder(memory=)` |
 | `check_url(url, allowed_hosts)` | Raises `EgressDenied` unless the host is listed and resolves to a public address |
 | `Judge(model, level, rubric)` | A model that scores a run at `result`, `process`, or `design` level |
 | `Correction`, `Lessons(path)` | A suggested change of course; approved ones kept for later runs |
@@ -479,7 +533,7 @@ adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
 | `TaskRecord(path)`, `MemoryStore(root, session_id, transcript_id)` | What a task has learned; tiered long-term memory |
 | `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals; the report has steps, cost, and stop reason per case |
 | `draft_cases_from_failures(log_or_path)` | Draft eval cases from a `FailureLog` |
-| `AnthropicClient(model)`, `OllamaClient(model)`, `FakeModel(script)` | Model adapters |
+| `AnthropicClient(model)`, `OpenAIClient(model, base_url=, responses=, price=)`, `OllamaClient(model, options=)`, `FakeModel(script)` | Model adapters. `OpenAIClient` covers OpenAI (Chat Completions or Responses) and every server in the same format: Gemini's compatible endpoint, OpenRouter, DeepSeek, vLLM, llama.cpp, LM Studio |
 
 **Other providers:** implement one method.
 ```python

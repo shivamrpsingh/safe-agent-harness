@@ -150,6 +150,12 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     if budget.max_dollars == math.inf:
         add("P7.no-dollar-cap", "advice", "A run has no spending limit.",
             "Set max_dollars on the budget.")
+    unpriced = [m.name for m in harness.models if getattr(m, "price", 0) is None]
+    if unpriced and budget.max_dollars != math.inf:
+        add("P7.model-not-priced", "advice",
+            f"No price is set for {', '.join(unpriced)}, so its calls count as $0 and the "
+            "dollar limit cannot stop them.",
+            "Pass price=(input, output) in dollars per million tokens; (0, 0) for a local model.")
     if budget.max_steps > 50:
         add("P7.many-steps", "advice", f"A run may take {budget.max_steps} steps.",
             "Lower max_steps to a little above what real runs need.")
