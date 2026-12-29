@@ -448,7 +448,28 @@ class ModelClient(Protocol):
 
         Optional keys: "dollars", "gpu_minutes", and "stop" ("max_tokens" when the reply was
         cut off, so the harness does not act on half an answer).
+
+        The history is kept in one form for every provider, so a run can move between them.
+        A client that sets `api` (a short name for its wire format) gets that form: a turn
+        with tool calls is {"role": "assistant", "content": text, "tool_calls": [...],
+        "api": the api of the client that wrote it, "raw": what that client returned as
+        "raw"}, and tool results are {"role": "user", "content": [{"type": "tool_result",
+        "tool_use_id", "content"}, ...]}. It should replay "raw" only for its own `api`.
+        A client without `api` gets "raw" (or the text) as the content, as before 0.6.
         """
+
+
+def _plain(raw: Any) -> Any:
+    """What a provider returned, as plain JSON, so a checkpoint can hold it."""
+    if isinstance(raw, list):
+        return [_plain(x) for x in raw]
+    dump = getattr(raw, "model_dump", None)
+    return dump(mode="json", exclude_unset=True) if dump else raw
+
+
+def _legacy(messages: list[dict]) -> list[dict]:
+    return [{"role": "assistant", "content": m.get("raw") or m["content"]}
+            if "tool_calls" in m else m for m in messages]
 
 
 StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
@@ -468,6 +489,7 @@ class RunResult(BaseModel):
     verified: bool | None = None                         # None when no verifier is set
     artifact: str | None = None                          # what the verifier checked
     fallbacks: list[str] = Field(default_factory=list)   # O2: backups that served this run
+    routes: list[str] = Field(default_factory=list)      # each move to another model, and why
     corrections: int = 0                                 # O4: approved corrections applied
     env: str = "dev"
 
@@ -537,6 +559,7 @@ class Lessons:
 
 Verifier = Callable[[str, dict], "bool | Verdict"]
 Monitor = Callable[[dict], "bool | Verdict | None"]
+Route = Callable[[dict], Any]       # see routing.py: picks the model for the next step
 Reviewer = Callable[[Correction], "bool | str | None"]
 
 
@@ -562,6 +585,12 @@ class _Run:
     repeats: int = 0
     fallbacks: list[str] = field(default_factory=list)
     corrections: int = 0
+    rung: int | None = None              # the model `route` chose; None before the first step
+    routes: list[str] = field(default_factory=list)
+    moves: list[dict] = field(default_factory=list)
+    trouble: list[str] = field(default_factory=list)    # reasons to move up, since the last move
+    bad_calls: int = 0                   # calls in a row that were not valid
+    untrusted: bool = False              # the run has read a tool marked untrusted_output
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -591,7 +620,8 @@ class Harness:
                  reviewer: Reviewer | None = None,
                  max_corrections: int = 2,
                  lessons: Lessons | None = None,
-                 preflight_ignore: list[str] | tuple[str, ...] = ()):
+                 preflight_ignore: list[str] | tuple[str, ...] = (),
+                 route: Route | None = None):
         if not models:
             raise ValueError("at least one model is required")
         self.models, self.tools, self.system = models, tools, system
@@ -603,6 +633,7 @@ class Harness:
         if self.env == "production" and approver is allow_all:
             raise ValueError("allow_all approves every irreversible action; it cannot be "
                              "used in production")
+        self.route = route                      # picks the model for each step; None = the first
         self.breaker = breaker                  # O2: skip a model or tool that keeps failing
         self.monitor = monitor                  # O4: checks the work after each tool step
         self.reviewer = reviewer                # O4: approves a correction before it is used
@@ -661,16 +692,76 @@ class Harness:
                 parts.append(notes)
         return "\n\n".join(parts)
 
+    # ------------------------------------------------------------ choosing the model
+    def _rungs(self) -> list[str]:
+        """A name for each model. The same model at two efforts is two rungs."""
+        return [m.name + (f"@{m.effort}" if getattr(m, "effort", None) else "")
+                for m in self.models]
+
+    def _route_view(self, run: _Run) -> dict:
+        b = run.budget
+
+        def used(n: float, cap: float) -> float | None:
+            return None if not cap or cap == math.inf else min(n / cap, 1.0)
+
+        return {"task": run.task, "step": b.steps + 1, "models": self._rungs(),
+                "current": run.rung, "trouble": list(run.trouble), "moves": list(run.moves),
+                "untrusted": run.untrusted,
+                "budget": {"steps": used(b.steps, b.max_steps),
+                           "tokens": used(b.tokens, b.max_tokens),
+                           "dollars": used(b.dollars, b.max_dollars),
+                           "seconds": used(time.time() - b.started, b.max_seconds)}}
+
+    def _trouble(self, run: _Run, why: str) -> None:
+        if self.route is not None and len(run.trouble) < 20:
+            run.trouble.append(why[:160])
+
+    def _pick(self, run: _Run) -> list:
+        """Ask `route` which model takes this step. A broken route changes nothing."""
+        names, now = self._rungs(), run.rung or 0
+        try:
+            out = self.route(self._route_view(run))
+            choice, why = out if isinstance(out, tuple) else (out, "")
+            if isinstance(choice, str):
+                choice = names.index(choice)
+            if choice is None:
+                choice = now
+            if isinstance(choice, bool) or not isinstance(choice, int) \
+                    or not 0 <= choice < len(names):
+                raise ValueError(f"no such model: {choice!r}")
+        except Exception as e:  # noqa: BLE001 - a routing bug must not stop the work
+            self.tracer.event(run.trace_id, "route_error", error=f"{type(e).__name__}: {e}")
+            choice, why = now, ""
+        step = run.budget.steps + 1
+        if run.rung is None:
+            if choice:                      # the run starts above the cheapest model
+                self.tracer.event(run.trace_id, "model_routed", frm=None, to=names[choice],
+                                  direction="start", why=str(why) or "route", step=step)
+        elif choice != now:
+            why = str(why) or "route"
+            run.moves.append({"frm": now, "to": choice, "why": why, "step": step})
+            run.routes.append(f"{names[now]}->{names[choice]}: {why}")
+            self.tracer.event(run.trace_id, "model_routed", frm=names[now], to=names[choice],
+                              direction="up" if choice > now else "down", why=why, step=step)
+            run.trouble, run.bad_calls = [], 0
+            run.repeats, run.last_call = 0, ""      # the new model starts with a clean slate
+        run.rung = choice
+        # if the chosen model is down, a stronger one is tried before a weaker one
+        return self.models[choice:] + self.models[:choice][::-1]
+
     def _model_step(self, run: _Run) -> tuple[dict, str]:
         system = self._system()
         specs = [t.spec() for t in self.tools if self._allowed(t)]
         last: Any = "every model is paused after repeated failures"
-        for model in self.models:
+        order = self._pick(run) if self.route is not None else self.models
+        for model in order:
             if self._skip(f"model:{model.name}"):
                 self.tracer.event(run.trace_id, "model_skipped", model=model.name)
                 continue
             try:
-                out = self._retry(lambda: model.step(system, run.messages, specs))
+                history = run.messages if getattr(model, "api", None) else _legacy(run.messages)
+                out = self._retry(lambda: model.step(system, history, specs))
+                out["api"] = getattr(model, "api", None)
             except Exception as e:  # noqa: BLE001 - any model failure triggers fallback
                 last = e
                 self._mark(f"model:{model.name}", False)
@@ -678,11 +769,11 @@ class Harness:
                                   error=f"{type(e).__name__}: {e}")
                 continue
             self._mark(f"model:{model.name}", True)
-            if model is not self.models[0]:     # O2: a backup answered; say so in the result
-                note = f"model:{self.models[0].name}->{model.name}"
+            if model is not order[0]:           # O2: a backup answered; say so in the result
+                note = f"model:{order[0].name}->{model.name}"
                 if note not in run.fallbacks:
                     run.fallbacks.append(note)
-                self.tracer.event(run.trace_id, "model_fallback", frm=self.models[0].name,
+                self.tracer.event(run.trace_id, "model_fallback", frm=order[0].name,
                                   to=model.name)
             return out, model.name
         raise RuntimeError(f"all models failed: {last}")
@@ -770,6 +861,7 @@ class Harness:
         if t.dollars or t.gpu_minutes:
             run.budget.charge(0, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
         if t.untrusted_output:  # P5
+            run.untrusted = True
             hits = scan_injection(result)
             if hits:
                 self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
@@ -787,6 +879,9 @@ class Harness:
         if not self._allowed(t):                # O1
             self.tracer.event(trace_id, "env_blocked", tool=name, env=self.env)
             return f"ERROR: tool '{name}' is not available in the {self.env} environment"
+        if not isinstance(raw_args, dict):      # a small model can send arguments that are not JSON
+            self.tracer.event(trace_id, "args_rejected", tool=name)
+            return "ERROR: invalid arguments: send one JSON object that matches the tool's schema"
         payload = raw_args
         if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
             payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
@@ -849,7 +944,7 @@ class Harness:
                          status=status, stop_reason=stop_reason, unresolved=list(run.unresolved),
                          verified=run.verified, artifact=run.artifact,
                          fallbacks=list(run.fallbacks), corrections=run.corrections,
-                         env=self.env)
+                         routes=list(run.routes), env=self.env)
 
     def _end_event(self, run: _Run, status: str, stop_reason: str, answer: str) -> None:
         b = run.budget
@@ -857,7 +952,17 @@ class Harness:
                           steps=b.steps, tokens=b.tokens, dollars=b.dollars,
                           gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved),
                           fallbacks=list(run.fallbacks), corrections=run.corrections,
+                          routes=list(run.routes),
                           answer=answer[:500])      # after output validation, so redacted
+        done = getattr(self.route, "done", None)
+        # Lets a route learn which model finished the task. An outage, the kill switch or a
+        # backup's answer says nothing about the model that was chosen, so those are left out.
+        if done is not None and not run.fallbacks and stop_reason not in (
+                "error", "disabled", "rate_limited", "preflight"):
+            try:
+                done(self._route_view(run), status == "ok")
+            except Exception as e:  # noqa: BLE001 - learning must not change how a run ends
+                self.tracer.event(run.trace_id, "route_error", error=f"{type(e).__name__}: {e}")
 
     def _stop(self, run: _Run, stop_reason: str, reason: str) -> RunResult:
         """End a run that did not complete, saying why."""
@@ -892,6 +997,12 @@ class Harness:
             "unresolved": run.unresolved,
             "fallbacks": run.fallbacks,
             "corrections": run.corrections,
+            "rung": run.rung,
+            "routes": run.routes,
+            "moves": run.moves,
+            "trouble": run.trouble,
+            "bad_calls": run.bad_calls,
+            "untrusted": run.untrusted,
             "status": status,
             "answer": answer,
             "stop_reason": stop_reason,
@@ -933,6 +1044,8 @@ class Harness:
             return
         verdict = out if isinstance(out, Verdict) else Verdict(passed=False)
         self._evaluated(run, verdict, "step")
+        if not verdict.passed:
+            self._trouble(run, "a check failed: " + "; ".join(verdict.reasons)[:120])
         text = verdict.suggestion.strip()
         if verdict.passed or not text:
             return
@@ -988,6 +1101,7 @@ class Harness:
                 self.tracer.event(run.trace_id, "verification_failed", reasons=verdict.reasons,
                                   retrying=retrying)
                 if retrying:
+                    self._trouble(run, "the answer did not pass verification")
                     run.verify_attempts += 1
                     reasons = verdict.reasons or ["no reason given"]
                     run.messages.append({"role": "assistant", "content": text})
@@ -1010,12 +1124,14 @@ class Harness:
         return self._result(run, text, "ok", "completed")
 
     def _check_stall(self, run: _Run, call: dict, result: str) -> None:
-        if not self.stall_after:
+        if not self.stall_after and self.route is None:
             return
         this = json.dumps([call["name"], call["input"], result], sort_keys=True, default=str)
         run.repeats = run.repeats + 1 if this == run.last_call else 1
         run.last_call = this
-        if run.repeats >= self.stall_after:
+        if run.repeats >= 2:
+            self._trouble(run, f"the same result again from {call['name']}")
+        if self.stall_after and run.repeats >= self.stall_after:
             self.tracer.event(run.trace_id, "stalled", tool=call["name"], repeats=run.repeats)
             raise Stalled(f"no progress: '{call['name']}' returned the same result "
                           f"{run.repeats} times in a row")
@@ -1050,6 +1166,13 @@ class Harness:
             run.unresolved = list(resumed.get("unresolved") or [])
             run.fallbacks = list(resumed.get("fallbacks") or [])
             run.corrections = int(resumed.get("corrections") or 0)
+            rung = resumed.get("rung")      # stay on the model the run had reached
+            run.rung = rung if isinstance(rung, int) and 0 <= rung < len(self.models) else None
+            run.routes = list(resumed.get("routes") or [])
+            run.moves = list(resumed.get("moves") or [])
+            run.trouble = list(resumed.get("trouble") or [])
+            run.bad_calls = int(resumed.get("bad_calls") or 0)
+            run.untrusted = bool(resumed.get("untrusted"))
             for sid, keys in (resumed.get("seen") or {}).items():
                 self._seen[sid].update(keys)
             for sid, calls in (resumed.get("submitted") or {}).items():
@@ -1113,8 +1236,9 @@ class Harness:
                         if result is None:      # sent back by the verifier
                             continue
                         return result
-                    run.messages.append({"role": "assistant",
-                                         "content": out.get("raw") or out["text"]})
+                    run.messages.append({"role": "assistant", "content": out.get("text") or "",
+                                         "tool_calls": out["tool_calls"], "api": out["api"],
+                                         "raw": _plain(out.get("raw"))})
                     run.calls, run.results = list(out["tool_calls"]), []
 
                 while len(run.results) < len(run.calls):
@@ -1123,6 +1247,10 @@ class Harness:
                     run.done.append(f"{call['name']} -> {res[:60]}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res})
+                    wrong = res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
+                    run.bad_calls = run.bad_calls + 1 if wrong else 0
+                    if run.bad_calls >= 2:
+                        self._trouble(run, "two calls in a row were not valid")
                     self._check_stall(run, call, res)
                 run.messages.append({"role": "user", "content": run.results})
                 run.calls, run.results = None, []
@@ -1170,6 +1298,7 @@ class Harness:
                                stop_reason=state.get("stop_reason") or "completed",
                                unresolved=state.get("unresolved") or [],
                                fallbacks=state.get("fallbacks") or [],
+                               routes=state.get("routes") or [],
                                corrections=state.get("corrections") or 0, env=self.env)
             return result if structured else result.answer
         result = self._execute(state["user_id"], state["session_id"], state["task"], file, state)

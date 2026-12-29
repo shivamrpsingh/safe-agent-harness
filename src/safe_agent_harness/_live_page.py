@@ -444,6 +444,12 @@ function reduce(r, e) {
     case "model_fallback":
       if (!r.fallbacks.includes(e.to)) r.fallbacks.push(e.to);
       row(r, e, "warn", "Backup model " + e.to + " answered instead of " + e.frm); break;
+    case "model_routed":                 // the route moved the run to another model
+      row(r, e, e.direction === "up" ? "warn" : "info",
+          (e.direction === "up" ? "Scaled up to " : e.direction === "down" ? "Scaled down to " : "Started on ") + e.to,
+          e.why || ""); break;
+    case "route_error":
+      row(r, e, "warn", "The model route failed, so the run kept its model", short(e.error || "", 200)); break;
     case "model_skipped":
       row(r, e, "warn", "Model " + e.model + " is paused after repeated failures", "It will be tried again shortly."); break;
     case "tool_skipped":
