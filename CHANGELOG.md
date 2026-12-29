@@ -4,7 +4,22 @@
 
 The harness picks the model for each step, and a run can use any vendor's models: Claude, GPT, Gemini and open models, in one ladder. See [docs/routing.md](docs/routing.md).
 
+Your coding agents, live, with nothing to set up:
+
+- **`safe-agent-harness watch` in a repository shows the coding agents at work there.** It reads the session files Claude Code already writes: each session and sub-agent is an agent, each prompt you typed is a run with that prompt as its task, and each file read, edit, search and command is a step that names what it touches. A lane says what its agent is doing now. `--code FOLDER` names another folder; `--term` shows it in the terminal. The files are read in place and nothing is saved or sent. File contents, thinking and what a tool printed are never read into the view; prompts, file names and commands are shown with known shapes of secret masked, and a command that has a description is told by that. Only Claude Code is read: no other tool's sessions were on hand to check a reader against.
+- **The demo is one change to a codebase**, from plan to release: a planner hands the fix to a coder, who asks a tester; a reviewer, a writer and a releaser work beside them. Nothing in it is made to fail. The older set, one run for each way a run can end, is `watch --demo endings`.
+
+Limits that stay out of the way:
+
+- **Waiting for a person no longer counts as the run's time**, nor as the time of a run that called it. Before, a run that waited longer than its time limit for an approval was stopped as over budget the moment it was approved.
+- **The default budget is 100 turns and one hour, with no cap on tokens or money** (it was 8 turns, 50,000 tokens and 60 seconds). Ordinary work does not reach it; set a tighter one with `budget=` where a run should be short or cheap. If you relied on the old defaults to stop a run, set them: `Budget(max_steps=8, max_tokens=50_000, max_seconds=60)`. The audit's "many steps" advice now starts above 100.
+- **A run stopped at a limit says which one** and where limits are set, on the page and in the terminal. The harness's "Budget" guard on the diagram is now "Limits".
+
 The live view, in motion and over a network:
+
+- **A timeline under the scene, with a clock you can read and move.** One lane per agent, its runs following each other on it, marked at round steps back from now, with a key. 15 s, 1 min, 5 min, 30 min and All set how much time fills the width; Earlier and Later move along it and Back to live follows again. In the terminal the lanes have the same marked clock, and `+`, `-` and `0` zoom it.
+- **The page opens with the harness bursting** and every part of the diagram flying out to its place, and the 3D scene is on from the start except at "Lite" detail.
+- **On a wide window the run's story sits beside the picture** and the timeline runs the full width under both.
 
 - **The work is shown moving in order.** Each event is a few hops along the links of the diagram, played one after another, where before all the dots of a run fired at once and a fast run was over before it could be seen. Every link has an arrowhead, and an answer that needs no tool has its own path from the model to the checks.
 - **Something always moves, and says what it is.** Between events, the run in focus is replayed as far as it has got, with hollow dots and a note that says it is a replay. Only what happened is played: a call stopped at the gate turns back there, and a stopped run never reaches Answer. The 3D scene plays the same hop. "Pause motion" stops everything that moves by itself, as do reduced motion and "Detail: lite"; a hidden tab or a diagram scrolled away plays nothing.

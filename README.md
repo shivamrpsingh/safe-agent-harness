@@ -160,6 +160,13 @@ agent = Harness(
 print(agent.run(user_id="u1", session_id="s1", task="Order A1 arrived broken, refund it"))
 ```
 
+**Limits.** `budget=` is the stop for a run that will not end by itself: a model that keeps
+calling tools, or a task that costs more than it is worth. Leave it out and a run may take
+100 model turns and one hour of its own time, with no cap on tokens or money, so ordinary
+work does not reach it. Time spent waiting for a person to approve is not counted. Set it
+tighter where a run should be short or cheap, as above. A run stopped at a limit says which
+one, keeps the work so far, and reports `stop_reason == "budget"`.
+
 Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
 the agent says what happened and returns a trace ID instead of inventing a result. A
 refund sent twice with the same `idempotency_key` runs once.
@@ -181,10 +188,46 @@ happened; without one, the outcome is reported as unknown and listed in `unresol
 ### Watch it live
 
 ```bash
-safe-agent-harness watch                # plays six demo runs, no API key
-safe-agent-harness watch --term         # the same runs in this terminal: no browser, no server
+safe-agent-harness watch                # your coding agents in this folder; a demo if there are none
+safe-agent-harness watch --term         # the same in this terminal: no browser, no server
+safe-agent-harness watch --demo story   # a scripted demo, no API key
 python examples/live_view.py            # the support agent, step by step
 ```
+
+#### Your coding agents, with nothing to set up
+
+Run `safe-agent-harness watch` in a repository where you use Claude Code and the view shows
+where each agent is and what it is working on, from the session files the tool already
+writes. No hook, no wrapper, no key.
+
+- **Each session is an agent**, named by the session's title. A sub-agent, or an agent of a
+  workflow, is an agent of its own, under the one that started it.
+- **Each prompt you typed is a run**, and its task is that prompt.
+- **Each file read, edit, search and command is a step**, named by what it touches:
+  "Running Read: auth/login.py", "Running Bash: Run the tests". A command is told by its
+  description; its text is shown only when it has none. A command that pushes, publishes,
+  deploys or deletes is drawn as one that cannot be undone.
+- **A lane says what its agent is doing now**, and how the turn ended: answered,
+  interrupted by you, or gone quiet (no new line for 30 minutes).
+
+`--code FOLDER` names another folder. Sessions of worktrees under the folder are included.
+On opening it shows the latest three prompts of each session used in the last eight hours,
+then follows what is new.
+
+The files stay where they are. Nothing is copied, saved or sent; the page is served to this
+machine only. File contents, the model's thinking and what a tool printed are never read
+into the view: a failed step says that it failed, not what it printed. A line you ran in
+shell mode and its output are not shown. Prompts, the first lines of an agent's closing
+answer, file names and commands are shown with
+known shapes of secret masked (keys, tokens, passwords, an `Authorization` header, a
+password in an address, emails) and then trimmed. The masking is a guess from the shape of
+the text, so a secret typed into a prompt in a shape it does not know would be shown.
+
+What it cannot show: a permission prompt that is open looks like a step still running, and
+money is shown as $0 because a subscription does not bill by the token. Only Claude Code is
+read. Codex, Gemini CLI and Cursor keep sessions in other formats, and none of them was on
+the machine this was built on, so they are not read rather than read wrongly. An agent you
+build with `Harness` shows the same way through `tracer=Tracer(view)`, with any model.
 
 ![The live view: five layers, from who asks down to the tools of the run in focus](docs/live-view.png)
 
@@ -257,11 +300,15 @@ floor, are the tools it may use.
   the gate, a wait for a person, a check, a correction, a move to another model, a stop, the
   answer. "What the shapes and icons mean" lists them. A band or ring holds the latest 36
   steps; the row under the picture has all of them.
-- **Under the picture, the same runs on one clock.** Each run is a lane, and time runs from
-  left to right for all of them alike, so runs that work at the same time sit under each
-  other, and a run handed over by another sits under its caller and starts where it was
-  called. A mark is a step at the moment it was recorded; a dashed bar is a run waiting for
-  a person. Click a name to hold that run in focus.
+- **Under the picture, a timeline: every agent on one clock.** Each agent is a lane, and
+  time runs from left to right for all of them alike, so agents that work at the same time
+  sit under each other. An agent's runs follow each other on its lane; an agent handed work
+  by another sits under it and starts where it was called. The clock is marked at round
+  steps back from "now", and a key says what each mark is. **15 s, 1 min, 5 min, 30 min,
+  All** set how much time fills the width: a short range spreads live work out step by
+  step, a long one shows the whole session. **Earlier** and **Later** move along it, and
+  the view stops following; **Back to live** follows again. A lane says what its agent is
+  doing now. Click a lane to tell that run.
 - **Then the run in focus, as a developer reads it.** A few plain sentences say who
   asked, what it ran, what was flagged or refused, and how it ended. Then its flow, stage by
   stage: Asked, Model, Gate, Tools, Checks, Outcome, each with what happened there and a
@@ -282,8 +329,10 @@ floor, are the tools it may use.
   the ring show how far it has played. With the pointer on the picture every step is shown in
   full.
 
-The scene opens once with the hub bursting and each run flying out to its seat in the order
-it started. That takes under a second, holds nothing up, and any press or key ends it. After
+The page opens once with the harness bursting and every part of the diagram flying out from
+it to its place, and the scene, which is on from the start except at "Lite" detail, opens the
+same way when it first comes into view: the hub bursts and each run flies out to its seat in the
+order it started. That takes under a second, holds nothing up, and any press or key ends it. After
 that the scene sways a little about the run in focus while something happens, and holds still
 under the pointer. It draws on every frame only while a run is at work; a replay, or a run
 that only waits for a person, is drawn about 19 times a second. "Pause motion" and the
@@ -310,28 +359,30 @@ contain tool arguments and results, so do not expose the page publicly.
 ### In a terminal
 
 ```bash
-safe-agent-harness watch --term                 # the demo
+safe-agent-harness watch --term                 # your coding agents in this folder, or the demo
 safe-agent-harness watch --term trace.jsonl     # an agent in another process
 ```
 
 ```text
-✦ Sarathi  2 at work · 1 waiting for approval · 2 ended   following trace.jsonl
+✦ Sarathi  2 at work · 0 waiting for approval · 3 ended   coding sessions in shop
 
-  support   ▸─────✦─────○──────✗─────⇄──────○─────✓──────✦─────‖‖‖‖‖‖‖‖‖‖‖‖‖‖‖‖  ‖ waiting for approval
-  └ ledger                ▸────✦─────○─────✓──────●                               ● completed
-  billing                   ▸─────✦──────○─────✓──────✦─────◆─────✓─────✦──────  ─ at work
-  tracker                                   ▸─────✦──────○─────✓──────✦─────○──  ─ at work
-  batch                                                     ▸─────✦──────○────■   ■ stopped: budget reached
-            40 s ago ──────────────────────────────────────────────────────── now
+  fix the login bug   ▸✦○✓✦◇✓✦○✓●      ▸✦○✓─✦◇✓──✦○✗✦○✓─✦◇✓───✦○  ─ Bash: Run the login tests
+  └ Review the fix                          ▸✦○✓✦○✓─✦○✓●            ● completed
+  update the docs               ▸✦○✓──✦◇✓─✦◇✓──✦○✓───✦◇            ─ Edit: docs/sign-in.md
+                      ── -4 min ┬───── -3 min ┬───── -2 min ┬───── -1 min ┬──── now
 
-  support  “Order A1 arrived broken, please refund it.”  turn 3 · 450 tokens · $0.06
-  Asked your code › Model 3 turns › Gate waiting for approval › Tools 2 calls, 1 failed › Checks none run ›
-  Outcome waiting
+  fix the login bug  “Sign-in fails when the email has capital letters. Find out why and fix it.”  turn 9 · 41,200 tokens · $0.00
+  Asked you › Model 9 turns › Gate nothing held › Tools 8 calls, 1 failed › Checks none run › Outcome not yet
+
+  + - zoom the clock · 0 everything · q quit      showing the last 5 min
 ```
 
-Each run is a lane, and time runs from left to right for every lane alike. Runs that work at
-the same time sit under each other, and a run handed over by another sits under its caller and
-starts where it was called. A mark is the most serious thing that happened in that slice of
+Each agent is a lane, and time runs from left to right for every lane alike. Agents that work
+at the same time sit under each other, an agent's runs follow each other on its lane, and an
+agent handed work by another sits under it and starts where it was called. The clock under the
+lanes is marked at round steps back from now. `+` and `-` zoom it (15 s, 1 min, 5 min, 15 min,
+1 h, everything), `0` shows everything, `q` leaves. A lane that is at work says what it is
+doing. A mark is the most serious thing that happened in that slice of
 time: a model step, a tool by what it can do, a wait for a person, a failure, a check, a stop.
 Under the lanes, the run that most needs a reader is told stage by stage, as in the browser
 view. In a small terminal the legend goes first, then the stage line; the lanes stay.
@@ -657,8 +708,8 @@ class MyModel:
 | `safe-agent-harness audit file.py[:name]` | Reports findings against the pointers. Exits 1 on a blocking finding, so it can gate CI. `--ignore ID` accepts a finding; `--env production` checks it as production will |
 | `safe-agent-harness selfeval` | Plays 46 scripted runs, with and without problems, and says how many the live view's checks judge correctly. `--min 0.95` fails below a score; `--json` for machines |
 | `safe-agent-harness report trace.jsonl` | Counts stops, failures, fallbacks, denials, and corrections across runs, and says what to look at first. `--json` for machines |
-| `safe-agent-harness watch [trace.jsonl]` | Opens the live view on a demo, or on a trace file another process is writing |
-| `safe-agent-harness watch --term [trace.jsonl]` | The same runs as lanes in the terminal; `--once` prints one frame |
+| `safe-agent-harness watch [trace.jsonl]` | Opens the live view on your coding agents in this folder, or on a trace file another process is writing. `--code FOLDER` names the folder; `--demo story` or `--demo endings` plays a scripted demo |
+| `safe-agent-harness watch --term [...]` | The same as lanes in the terminal; `--once` prints one frame |
 | `safe-agent-harness evals-from-failures failures.jsonl` | Drafts eval cases from logged failures |
 | `safe-agent-harness init` | Installs the Sarathi skill and commands into a repo |
 

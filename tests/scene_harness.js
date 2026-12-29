@@ -46,7 +46,7 @@ function mkel(tag, id) {
     setAttribute(k, v) { this.attrs[k] = v; if (k === "class") this.className = v; }, getAttribute(k) { return this.attrs[k]; },
     toggleAttribute() {}, querySelector() { return null; }, querySelectorAll() { return []; },
     getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight }; },
-    getAnimations() { return []; }, animate() {}, getTotalLength() { return 100; }, getPointAtLength() { return { x: 0, y: 0 }; },
+    getAnimations() { return []; }, animate() { return { playState: "finished", finish() {} }; }, getTotalLength() { return 100; }, getPointAtLength() { return { x: 0, y: 0 }; },
     getContext() { return this._ctx || (this._ctx = mkctx()); }, nodeType: 1,
   };
   if (tag === "canvas") { e.width = 0; e.height = 0; }

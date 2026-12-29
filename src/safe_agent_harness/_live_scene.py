@@ -17,28 +17,66 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 #scene.over { cursor: pointer; }
 #scene:active { cursor: grabbing; }
 #scene:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#lanes { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 10px; display: grid; gap: 2px; font-size: 12.5px; }
-.lane { display: grid; grid-template-columns: minmax(90px, 150px) 1fr minmax(120px, 230px); align-items: center; gap: 12px; }
-.lname { font: inherit; text-align: left; background: none; border: 0; padding: 2px 4px; border-radius: 6px; color: var(--ink);
+#timeline { border-top: 1px solid var(--hairline); margin-top: 10px; padding-top: 10px; font-size: 12.5px; }
+.tlhead { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.tlhead h3 { margin: 0 4px 0 0; font-size: 13px; font-weight: 600; }
+.tlhead .btn { padding: 2px 9px; font-size: 12px; min-width: 28px; }
+.tlhead .btn[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); color: var(--ink); }
+.tlhead .btn[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.tlgroup { display: inline-flex; gap: 4px; }
+#tlLive::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px;
+  background: var(--ink-2); vertical-align: 1px; }
+#tlLive.live::before { background: var(--good); }
+#tlSpan { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tlkey { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--ink-2); font-size: 11.5px; }
+.tlkey span { display: inline-flex; align-items: center; gap: 5px; }
+.tlkey .lmark, .tlkey .lbar { position: static; margin: 0; flex: none; }
+.tlkey .lbar { width: 16px; }
+#lanes { display: grid; gap: 1px; }
+.lane { display: grid; grid-template-columns: minmax(90px, 150px) 1fr minmax(120px, 230px); align-items: center; gap: 12px;
+  border-radius: 6px; }
+.lane.on { background: var(--accent-wash); }
+.lname { font: inherit; text-align: left; background: none; border: 0; padding: 3px 6px; border-radius: 6px; color: var(--ink);
   cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lname.child::before { content: "└ "; color: var(--ink-2); }
 .lane.on .lname { font-weight: 600; }
 .lname:hover, .lname:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.ltrack { position: relative; height: 18px; }
-.lbar { position: absolute; top: 8px; height: 2px; min-width: 2px; background: var(--axis); border-radius: 1px; }
-.lane.on .lbar { background: var(--accent); }
-.lbar.held, .lane.on .lbar.held { top: 7px; height: 4px; background: repeating-linear-gradient(90deg, var(--serious) 0 4px, transparent 4px 7px); }
-.lmark { position: absolute; top: 5px; width: 8px; height: 8px; margin-left: -4px; box-sizing: border-box; border-radius: 50%;
+/* a line at every tick of the clock, counted back from the right edge */
+.ltrack { position: relative; height: 22px; cursor: pointer;
+  background: repeating-linear-gradient(to left, var(--grid) 0 1px, transparent 1px var(--tick, 100%)); }
+.lbar { position: absolute; top: 10px; height: 2px; min-width: 2px; background: var(--axis); border-radius: 1px; }
+.lbar.on { background: var(--accent); height: 3px; }
+.lbar.held, .lbar.held.on { top: 9px; height: 4px; background: repeating-linear-gradient(90deg, var(--serious) 0 4px, transparent 4px 7px); }
+.tlkey .lbar, .tlkey .lbar.held { top: auto; }
+.lmark { position: absolute; top: 7px; width: 8px; height: 8px; margin-left: -4px; box-sizing: border-box; border-radius: 50%;
   border: 1.5px solid var(--accent); background: var(--surface); }
 .lmark.good { background: var(--good); border-color: var(--good); }
 .lmark.warn { background: var(--warning); border-color: var(--warning); border-radius: 1px; transform: rotate(45deg); }
-.lmark.wait { background: var(--serious); border-color: var(--serious); border-radius: 1px; width: 4px; margin-left: -2px; height: 12px; top: 3px; }
+.lmark.wait { background: var(--serious); border-color: var(--serious); border-radius: 1px; width: 4px; margin-left: -2px; height: 12px; top: 5px; }
+.tlkey .lmark.wait { margin: 0; }
 .lmark.bad { background: var(--critical); border-color: var(--critical); border-radius: 1px; }
 .lsays, .laxis { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.laxis .ltrack { display: flex; justify-content: space-between; height: auto; font-size: 11.5px; }
-@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays { display: none; } }
+.laxis .ltrack { background: none; cursor: default; height: 18px; border-top: 1px solid var(--axis); font-size: 11px;
+  font-variant-numeric: tabular-nums; }
+.laxis .ltrack span { position: absolute; top: 3px; transform: translateX(50%); white-space: nowrap; }
+.laxis .ltrack span::before { content: ""; position: absolute; left: 50%; top: -4px; height: 4px; border-left: 1px solid var(--axis); }
+.laxis .ltrack span.end { transform: none; font-weight: 600; color: var(--ink); }
+.laxis .ltrack span.end::before { left: auto; right: 0; }
+@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays { display: none; } .tlkey { margin-left: 0; } }
+/* wide: the picture with the run it tells beside it, and the timeline across the full width under both */
+.scenesplit { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1180px) {
+  .scenesplit { grid-template-columns: minmax(0, 7fr) minmax(300px, 3fr); gap: 0 18px; align-items: start; }
+  .scenesplit:has(#trace[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .scenesplit #trace { border-top: 0; border-left: 1px solid var(--hairline); margin-top: 6px; padding: 4px 0 0 18px; }
+  .scenesplit #traceFlow { flex-direction: column; gap: 6px; }
+  .scenesplit #traceFlow li + li::before { content: none; }
+  .scenesplit .fstage { width: 100%; }
+  .scenesplit .tracewho { order: -1; flex-basis: 100%; }
+}
 #trace { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 10px; }
-#trace[hidden] { display: none; }
+#trace[hidden], #traceRow[hidden] { display: none; }
+#traceRow { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 4px; }
 .tracehead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tracewho { flex: 1 1 260px; min-width: 0; }
 .tracewho b { font-weight: 600; }
@@ -105,8 +143,8 @@ document.getElementById("sceneSlot").innerHTML = `<div class="card" id="sceneCar
       <button class="btn" id="zoomOut" type="button" aria-label="Zoom out">&minus;</button>
       <button class="btn" id="zoomIn" type="button" aria-label="Zoom in">+</button>
       <button class="btn" id="viewReset" type="button">Reset view</button></span></div>
+  <div class="scenesplit">
   <canvas id="scene" tabindex="0" role="img" aria-label="The latest eight runs around the harness. Each run carries its steps on a ring around it, and the steps of the run in focus are listed under the picture. Arrow keys turn and tilt, plus and minus zoom, Enter opens the run in focus."></canvas>
-  <div id="lanes" role="group" aria-label="The runs shown, each on the same clock, oldest at the top. A run handed over by another sits under it."></div>
   <div id="trace" hidden>
     <div class="tracehead">
       <button class="btn" id="tracePrev" type="button" aria-label="Trace the run before this one">&lsaquo;</button>
@@ -117,8 +155,26 @@ document.getElementById("sceneSlot").innerHTML = `<div class="card" id="sceneCar
     </div>
     <p id="traceStory"></p>
     <ol id="traceFlow" aria-label="The flow of the run in focus, stage by stage. Choose a stage to pick out its steps."></ol>
+  </div>
+  </div>
+  <div id="traceRow" hidden>
     <ol id="traceSteps" aria-label="Steps of the run in focus, in order"></ol>
     <p id="traceDetail" aria-live="polite"></p>
+  </div>
+  <div id="timeline">
+    <div class="tlhead">
+      <h3 id="tlTitle">Timeline</h3>
+      <span class="tlgroup" id="tlRange" role="group" aria-label="How much time the timeline covers"></span>
+      <span class="tlgroup">
+        <button class="btn" id="tlEarlier" type="button" aria-label="Earlier">&lsaquo;</button>
+        <button class="btn" id="tlLater" type="button" aria-label="Later">&rsaquo;</button>
+        <button class="btn live" id="tlLive" type="button" aria-pressed="true">Live</button></span>
+      <span id="tlSpan"></span>
+      <span class="tlkey" aria-hidden="true"><span><i class="lmark"></i>step</span><span><i class="lmark good"></i>went well</span>
+        <span><i class="lmark warn"></i>needs a look</span><span><i class="lmark bad"></i>failed or refused</span>
+        <span><i class="lmark wait"></i>asked a person</span><span><i class="lbar held"></i>waiting</span><span><i class="lbar"></i>at work</span></span>
+    </div>
+    <div id="lanes" role="group" aria-labelledby="tlTitle" aria-label="The runs shown, each on the same clock, oldest at the top. A run handed over by another sits under it."></div>
   </div>
   <details class="legendbox"><summary>What the shapes and icons mean</summary>
     <div class="legend" id="sceneLegend"></div></details>
@@ -729,7 +785,7 @@ function drawScene() {
     const s = sceneHit(scene.px, scene.py);
     if (!sameHit(s, scene.hover)) { scene.hover = s; busy = true; canvas.classList.toggle("over", !!s && !s.quiet); document.getElementById("tip").hidden = true; }
   }
-  lanesSync(shown, now);
+  lanesSync(shown, now, calm);
   traceSync();
 
   // It turns by itself only while something is happening and the reader is not reaching
@@ -738,8 +794,12 @@ function drawScene() {
   // is drawn on far fewer.
   // A run that has said nothing for half a minute is drawn when its next event comes.
   const waits = (r) => r.status === "running" && r.asks.some((x) => x.open);
-  const moving = shown.some((r) => (r.status === "running" && !waits(r) && recent(r)) || now - (r.tEnd || 0) < 2.5);
-  const slow = shown.some(waits) || (flow.hop && clock - flow.hop.t0 < flow.hop.dur + 80);
+  // Every frame only around something that just happened; a run that has been at work for a
+  // while, as a coding session is for hours, is drawn about 19 times a second like a replay.
+  const just = (r) => now - (r.t0 + ((r.rows[r.rows.length - 1] || {}).t || 0)) < 3;
+  const working = (r) => r.status === "running" && !waits(r) && recent(r);
+  const moving = shown.some((r) => (working(r) && just(r)) || now - (r.tEnd || 0) < 2.5);
+  const slow = shown.some((r) => waits(r) || working(r)) || (flow.hop && clock - flow.hop.t0 < flow.hop.dur + 80);
   if (window.SARATHI_FREEZE || scene.drag || away()) return;       // out of sight, nothing is drawn
   if (!calm && !scene.inside && !map.run && scene.to === null && Math.abs(scene.vel) < 0.0004 && (moving || slow)) {
     const sway = 0.16 * Math.sin((clock - scene.swayAt) / 2600);    // it sways a little about the run in focus, and stays with it
@@ -762,7 +822,7 @@ function markStep(r, i) {
 }
 function traceSync() {
   const r = runs.get(map.focus), box = document.getElementById("trace"), steps = document.getElementById("traceSteps");
-  box.hidden = !r;
+  box.hidden = !r; document.getElementById("traceRow").hidden = !r;
   if (!r) return;
   const key = [r.id, r.events.length, r.status, r.steps, r.tokens, map.run === r.id, r.asks.some((x) => x.open), r.evals.length].join(":");
   // The row moves by itself only while the reader is not using it: not pointing at it, not
@@ -823,16 +883,39 @@ function traceSync() {
 // them alike: runs that work at the same time sit under each other, and a run handed over
 // by another sits under its caller and starts where it was called. A mark is a step, placed
 // at the moment it was recorded.
-function lanesSync(shown, now) {
+// How much time the timeline covers (seconds; 0 is everything shown), and where a tick may fall.
+const RANGES = [[15, "15 s"], [60, "1 min"], [300, "5 min"], [1800, "30 min"], [0, "All"]];
+const TICKS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400];
+const dur = (sec) => sec < 60 || (sec < 120 && sec % 60) ? Math.round(sec) + " s" : sec < 7200 ? +(sec / 60).toFixed(1) + " min" : +(sec / 3600).toFixed(1) + " h";
+function lanesSync(shown, now, calm) {
   const live = shown.some((r) => r.status === "running");
   const endOf = (r) => r.tEnd || r.t0 + ((r.rows[r.rows.length - 1] || {}).t || 0);
-  const end = live ? now : Math.max(...shown.map(endOf));     // a finished trace is read at its own last moment
-  const key = [map.focus, live ? Math.floor(now) : 0,
+  const last = live ? now : Math.max(...shown.map(endOf));    // a finished trace is read at its own last moment
+  const first = Math.min(...shown.map((r) => r.t0));
+  if (scene.until && (!scene.range || scene.until >= last)) scene.until = 0;      // caught up: it follows again
+  const end = scene.until || last, span = scene.range || Math.max(end - first, 1), from = end - span;
+  Object.assign(scene, { tlEnd: end, tlSpan: span, tlFirst: first });
+  // While it follows live work the clock moves it: more often when a short time fills the width.
+  const every = span <= 20 ? 250 : span <= 90 ? 500 : 1000, follows = live && !scene.until;
+  if (follows && !calm && !scene.clock && !away()) scene.clock = setTimeout(() => { scene.clock = 0; drawSoon(); }, every);
+  if (scene.pressed) return;                                  // a press on a lane is not rebuilt away before it is a click
+  const key = [map.focus, scene.range, scene.until, follows ? Math.floor(now * 1000 / every) : 0,
                ...shown.map((r) => [r.id, r.events.length, r.status, r.asks.some((x) => x.open)].join("."))].join(":");
   if (key === scene.lanesKey) return;
   scene.lanesKey = key;
-  const from = Math.min(...shown.map((r) => r.t0)), span = Math.max(end - from, 0.001);
-  const at = (t) => Math.max(0, Math.min(100, (t - from) / span * 100));
+  const at = (t) => (t - from) / span * 100;
+  const step = TICKS.find((x) => span / x <= 7) || Math.ceil(span / 6 / 86400) * 86400, ticks = [];
+  for (let k = 1; k * step < span * 0.97; k++)
+    ticks.push(h("span", { style: "right:" + (k * step / span * 100).toFixed(2) + "%" }, "\u2212" + dur(k * step)));
+  scene.rangeBtns.forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.range === scene.range)));
+  const live1 = document.getElementById("tlLive");
+  live1.textContent = scene.until ? (live ? "Back to live" : "Back to latest") : live ? "Live" : "Latest";
+  live1.setAttribute("aria-pressed", String(!scene.until)); live1.className = "btn" + (follows ? " live" : "");
+  document.getElementById("tlEarlier").setAttribute("aria-disabled", String(!scene.range || from <= first));
+  document.getElementById("tlLater").setAttribute("aria-disabled", String(!scene.until));
+  document.getElementById("tlSpan").textContent = (scene.range ? (scene.until ? "" : "Last ") + dur(span) : "All " + dur(span))
+    + ", " + clock(from) + " to " + (follows ? "now" : clock(end));
+  document.getElementById("lanes").setAttribute("style", "--tick:" + (step / span * 100).toFixed(3) + "%");
   const ids = new Set(shown.map((r) => r.id)), under = (r) => ids.has(r.parent) && r.parent !== r.id;
   const sorted = [], depth = new Map();
   const walk = (r, d) => {                                   // a run handed over sits under its caller, at any depth
@@ -842,27 +925,49 @@ function lanesSync(shown, now) {
   };
   shown.filter((r) => !under(r)).forEach((r) => walk(r, 0));
   shown.forEach((r) => walk(r, 0));                          // two runs that name each other: neither is lost
+  // An agent's runs that follow each other share one lane: a lane is an agent, not a turn. Runs of one
+  // agent that overlap get a lane each. A run handed over stays under the lane of the run that called it.
+  const lanes = [], laneOf = new Map();
+  for (const r of sorted) {
+    const mark = depth.get(r.id) + "|" + r.agent + "|" + (under(r) ? laneOf.get(r.parent) : "");
+    let lane = lanes.find((x) => x.mark === mark && endOf(x.runs[x.runs.length - 1]) <= r.t0 && x.runs[x.runs.length - 1].status !== "running");
+    if (!lane) lanes.push(lane = { mark, runs: [], n: lanes.length });
+    lane.runs.push(r); laneOf.set(r.id, lane.n);
+  }
   const using = ((document.activeElement || {}).dataset || {}).run, names = new Map();   // only a lane's name carries a run
-  const ago = (sec) => sec < 90 ? Math.round(sec) + " s" : Math.round(sec / 60) + " min";
-  document.getElementById("lanes").replaceChildren(...sorted.map((r) => {
-    const t = tally(r), held = t.held, says = held ? (t.mine ? "Waiting for you" : "Waiting for an approval") : verdict(r).text;
-    const stop = r.status === "running" ? end : endOf(r);
-    const bar = h("i", { class: "lbar" + (held ? " held" : "") });
-    bar.style.left = at(r.t0) + "%"; bar.style.width = Math.max(0, at(stop) - at(r.t0)) + "%";
-    const marks = r.rows.slice(-80).map((q) => {
-      const m = h("i", { class: "lmark " + q.kind, title: q.text });
-      m.style.left = at(r.t0 + q.t) + "%";
-      return m;
+  document.getElementById("lanes").replaceChildren(...lanes.map((lane) => {
+    const r = lane.runs.find((x) => x.id === map.focus) || lane.runs[lane.runs.length - 1];      // the run the lane speaks for
+    const t = tally(r), held = t.held, doing = r.rows[r.rows.length - 1];
+    const says = held ? (t.mine ? "Waiting for you" : "Waiting for an approval")
+      : r.status === "running" && doing ? doing.text : verdict(r).text;      // at work: what it is doing now
+    const drawn = lane.runs.flatMap((x) => {
+      const stop = x.status === "running" ? last : endOf(x), wait = x === r && held;
+      const lo = Math.max(0, at(x.t0)), hi = Math.min(100, at(stop));     // what lies outside the time shown is not drawn
+      const bar = hi >= 0 && lo <= 100 && h("i", { class: "lbar" + (wait ? " held" : "") + (x.id === map.focus ? " on" : "") });
+      if (bar) { bar.style.left = lo + "%"; bar.style.width = Math.max(0, hi - lo) + "%"; }
+      return [bar, ...x.rows.filter((q) => x.t0 + q.t >= from && x.t0 + q.t <= end).slice(-120).map((q) => {
+        const m = h("i", { class: "lmark " + q.kind, title: q.text + " (" + clock(x.t0 + q.t) + ", " + q.t.toFixed(1) + " s into the run)" });
+        m.style.left = at(x.t0 + q.t) + "%";
+        return m;
+      })];
     });
-    names.set(r.id, h("button", { class: "lname" + (depth.get(r.id) ? " child" : ""), type: "button", title: short(r.task || r.id, 90),
-                    "data-run": r.id, style: depth.get(r.id) > 1 ? "padding-left:" + (4 + 14 * (depth.get(r.id) - 1)) + "px" : null,
-                    "aria-label": r.agent + ": " + says + (under(r) ? ", handed over by " + runs.get(r.parent).agent : ""),
-                    onclick: () => scene.pick(r.id) }, r.agent));
-    return h("div", { class: "lane" + (r.id === map.focus ? " on" : "") }, names.get(r.id),
-      h("div", { class: "ltrack", "aria-hidden": "true" }, bar, marks),
-      h("span", { class: "lsays" }, says));
+    const pickAt = (e) => {                          // the run under the pointer, else the lane's latest
+      const box = e.currentTarget.getBoundingClientRect(), when = from + (e.clientX - box.left) / (box.width || 1) * span;
+      scene.pick((lane.runs.find((x) => x.t0 <= when && when <= (x.status === "running" ? last : endOf(x))) || r).id);
+    };
+    const d = depth.get(r.id), on = lane.runs.some((x) => x.id === map.focus);
+    for (const x of lane.runs) names.set(x.id, null);
+    const name = h("button", { class: "lname" + (d ? " child" : ""), type: "button", title: short(r.task || r.id, 90),
+                    "data-run": r.id, style: d > 1 ? "padding-left:" + (4 + 14 * (d - 1)) + "px" : null,
+                    "aria-label": r.agent + ": " + says + (lane.runs.length > 1 ? ", " + lane.runs.length + " runs" : "")
+                      + (under(r) ? ", handed over by " + runs.get(r.parent).agent : ""),
+                    onclick: () => scene.pick(r.id) }, r.agent);
+    for (const x of lane.runs) names.set(x.id, name);
+    return h("div", { class: "lane" + (on ? " on" : "") }, name,
+      h("div", { class: "ltrack", "aria-hidden": "true", onclick: pickAt }, drawn),
+      h("span", { class: "lsays", title: says }, says));
   }), h("div", { class: "lane laxis", "aria-hidden": "true" }, h("span", {}, ""),
-        h("div", { class: "ltrack" }, h("span", {}, ago(span) + " ago"), h("span", {}, live ? "now" : "last event")), h("span", {}, "")));
+        h("div", { class: "ltrack" }, ticks, h("span", { class: "end", style: "right:0" }, follows ? "now" : clock(end))), h("span", {}, "")));
   if (using && names.has(using)) names.get(using).focus();    // the lane in use keeps the keyboard
 }
 
@@ -893,6 +998,20 @@ const sameHit = (m, k) => !!m === !!k && (!m || (m.id === k.id && m.bead === k.b
     drawSoon();
   };
   scene.pick = pickRun;
+  // The timeline's controls: how much time it covers, earlier and later, and back to live.
+  const again = () => { scene.lanesKey = ""; drawSoon(); };
+  document.getElementById("lanes").addEventListener("pointerdown", () => { scene.pressed = true; });
+  for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => { if (scene.pressed) { scene.pressed = false; drawSoon(); } });
+  scene.range = 60; scene.until = 0;
+  scene.rangeBtns = RANGES.map(([sec, text]) => h("button", { class: "btn", type: "button", "data-range": sec, "aria-pressed": "false",
+    onclick: () => { scene.range = sec; again(); } }, text));
+  document.getElementById("tlRange").replaceChildren(...scene.rangeBtns);
+  document.getElementById("tlEarlier").addEventListener("click", () => {
+    if (scene.range && scene.tlEnd - scene.tlSpan > scene.tlFirst) scene.until = scene.tlEnd - scene.tlSpan / 2;
+    again();
+  });
+  document.getElementById("tlLater").addEventListener("click", () => { if (scene.until) scene.until += scene.tlSpan / 2; again(); });
+  document.getElementById("tlLive").addEventListener("click", () => { scene.until = 0; again(); });
   const followLive = () => {
     if (document.activeElement === byId("traceFollow")) byId("traceOpen").focus();   // the button is about to hide
     map.run = ""; map.pin = ""; render(); drawSoon();

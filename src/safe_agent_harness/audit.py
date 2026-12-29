@@ -156,7 +156,7 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             f"No price is set for {', '.join(unpriced)}, so its calls count as $0 and the "
             "dollar limit cannot stop them.",
             "Pass price=(input, output) in dollars per million tokens; (0, 0) for a local model.")
-    if budget.max_steps > 50:
+    if budget.max_steps > 100:              # more than a run gets when no budget is set
         add("P7.many-steps", "advice", f"A run may take {budget.max_steps} steps.",
             "Lower max_steps to a little above what real runs need.")
 

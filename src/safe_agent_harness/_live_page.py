@@ -238,6 +238,8 @@ button.mnode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .mnode small { color: var(--ink-2); font-size: 11px; }
 .mnode small:empty { display: none; }
 @keyframes appear { from { opacity: 0; } }
+#map .bang { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%;
+  border: 2px solid var(--accent); pointer-events: none; }
 .mnode.core { width: 168px; font-size: 14px; border-color: var(--accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 30%, transparent); }
 .mnode.guard, .mnode.src { border-radius: 999px; }
 .mnode.src, .mnode.more { border-style: dashed; }
@@ -340,11 +342,12 @@ const STAGES = [
   ["answer", "Answer", "What goes back"],
 ];
 const STOPS = {
-  completed: "Completed", budget: "Stopped: budget reached", stalled: "Stopped: no progress",
+  completed: "Completed", budget: "Stopped: a limit was reached", stalled: "Stopped: no progress",
   rate_limited: "Stopped: rate limit reached", disabled: "Stopped: kill switch is on",
   output_rejected: "Stopped: the answer failed a safety check",
   verification_failed: "Stopped: the answer failed verification",
-  error: "Stopped: internal error",
+  error: "Stopped: internal error", interrupted: "Stopped: interrupted by you",
+  quiet: "Stopped: the session went quiet",
   truncated: "Stopped: the model's reply was cut off",
   empty_reply: "Stopped: the model returned no answer",
   preflight: "Stopped: the configuration is not safe for production",
@@ -523,7 +526,7 @@ function reduce(r, e) {
           "Key " + e.key + ". If the run dies now, " + t + " is checked, not sent again."); break;
     case "tool_call":
       r.used[t] = (r.used[t] || 0) + 1; r.lastUse[t] = e.ts || 0;
-      row(r, e, "info", "Running " + t, short(e.args || {}, 220), true, e.risk);
+      row(r, e, "info", "Running " + t + about(e.args), short(e.args || {}, 220), true, e.risk);
       move(r, e, t, "running");
       at(r, "tool", "Running " + t); break;
     case "tool_result":
@@ -592,6 +595,9 @@ function outcome(r) {
   if (r.status === "ok" && r.fallbacks.length)
     return { kind: "warn", big: "Completed on a backup", why: "The first model failed, so " + r.fallbacks.join(", ") + " answered." };
   if (r.status === "ok") return { kind: "good", big: "Completed", why: "The model returned an answer and every check passed." };
+  if (r.stop === "budget" && r.reason)     // say which limit, and where it is set
+    return { kind: "bad", big: "Stopped: " + r.reason, why: "The work so far is kept. Its limits are set with budget= where the agent is made, "
+             + "for example Harness(models, tools, budget=lambda: Budget(max_steps=30))." };
   return { kind: "bad", big: STOPS[r.stop] || "Stopped", why: r.reason };
 }
 // How the run should be read at a glance. A test case's own verdict wins: a run that was
@@ -617,7 +623,7 @@ const kept = (saved("sarathi.detail") || "").split(":");      // a choice made u
 let detail = kept[0] === BASE && LEVELS.includes(kept[1]) ? kept[1] : BASE;
 let asksKey = "", asksMoved = 0;                               // when the list of open questions last changed
 let nav = { level: who === "developer" ? "run" : "fleet", agent: "" };
-let filter = "all", sceneOn = detail === "full", focusTurn = null;
+let filter = "all", sceneOn = detail !== "lite", focusTurn = null;     // the scene opens with the page, except at "lite"
 const turnOpen = new Map();                // turns the reader opened or closed by hand
 follow = who === "developer";
 
@@ -930,8 +936,13 @@ const mapBox = document.getElementById("map"), mapSvg = document.getElementById(
 const mapLayers = [...mapBox.querySelectorAll(".mlayer")];
 const map = { nodes: new Map(), links: new Map(), d: new Map(), seen: new Set(), dots: [], n: 0,
               pin: "", run: "", focus: null, agent: "" };
-const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : "code";
-const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code" };
+// What a tool call is about, when its arguments say: what it is for, the file, the search, the command.
+const about = (a) => {
+  const what = a && ["description", "file_path", "path", "pattern", "query", "url", "command"].map((k) => a[k]).find((v) => typeof v === "string" && v);
+  return what ? ": " + short(what, 64) : "";
+};
+const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : r.user === "you" ? "you" : "code";
+const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code", you: "You" };
 
 function mnode(key, x, y, cls, label, sub, click, title) {
   let el = map.nodes.get(key);
@@ -948,6 +959,33 @@ function mnode(key, x, y, cls, label, sub, click, title) {
   el.onclick = click || null;
   map.seen.add(key);
   return [Math.round(x), Math.round(y)];
+}
+// The opening, once, when the page first has work to show: the harness bursts and every part
+// flies out from it to its place, the nearest first. Under a second; any press or key ends it;
+// with motion off the page opens as it ends up.
+function openMap(H) {
+  map.opened = true;
+  if (REDUCED || flow.paused || detail === "lite" || document.hidden || !mapBox.animate) return;
+  const from = "translate(" + H[0] + "px," + H[1] + "px) translate(-50%,-50%) scale(0.2)", ease = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+  const playing = [mapSvg.animate([{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], { duration: 900 })];
+  let i = 0;
+  for (const el of map.nodes.values()) {
+    const y = +((el.style.transform.match(/,\s*(-?\d+)px\)/) || [])[1] || H[1]);
+    playing.push(el.animate([{ transform: from, opacity: 0 }],
+      { duration: 460, delay: 60 + Math.abs(y - H[1]) * 0.8 + i++ * 8, easing: ease, fill: "backwards" }));
+  }
+  for (const delay of [0, 140]) {                 // the burst itself: two rings from the harness
+    const ring = h("i", { class: "bang", "aria-hidden": "true" });
+    ring.style.left = H[0] + "px"; ring.style.top = H[1] + "px";
+    mapBox.append(ring);
+    const a = ring.animate([{ transform: "scale(0.3)", opacity: 0.8 }, { transform: "scale(16)", opacity: 0 }],
+                           { duration: 800, delay, easing: "ease-out", fill: "both" });
+    a.onfinish = () => ring.remove();
+    playing.push(a);
+  }
+  const end = () => { for (const a of playing) if (a.playState !== "finished") a.finish(); };
+  addEventListener("pointerdown", end, { once: true, capture: true });
+  addEventListener("keydown", end, { once: true, capture: true });
 }
 function mlink(key, d, cls) {
   let p = map.links.get(key);
@@ -1146,8 +1184,10 @@ function drawMap(all) {
   // layer 2: the harness and its guards
   const s = stats(all), flagged = all.filter((r) => failing(r).length).length;
   const over = all.filter((r) => r.stop === "budget").length;
-  mnode("g:budget", fx(COLS[0]), Y.harness, "guard" + (over ? " warn" : ""), "Budget",
-        over ? over + " stopped" : "within limits");
+  const capped = all.some((r) => ["max_steps", "max_tokens", "max_seconds", "max_dollars"].some((k) => r.limits && r.limits[k]));
+  mnode("g:budget", fx(COLS[0]), Y.harness, "guard" + (over ? " warn" : ""), "Limits",
+        over ? over + " stopped at a limit" : capped ? "none reached" : "none set", null,
+        "Limits on turns, time, tokens and money. They are set with budget= where an agent is made.");
   mnode("g:approve", fx(COLS[1]), Y.harness, "guard" + (s.waiting ? " wait" : ""), "Approvals",
         s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
         toAsks);
@@ -1239,6 +1279,7 @@ function drawMap(all) {
   }
   if (lost) map.nodes.get("a:" + f.agent).focus();
   for (const [key, p] of map.links) if (!map.seen.has("L" + key)) { p.remove(); map.links.delete(key); map.d.delete(key); }
+  if (!map.opened) openMap(H);
   flowKick();
 }
 

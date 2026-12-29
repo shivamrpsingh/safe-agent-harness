@@ -138,3 +138,53 @@ def test_cli_init_is_idempotent(tmp_path):
     assert (tmp_path / ".claude/skills/sarathi/SKILL.md").read_text(encoding="utf-8").startswith("---\nname: sarathi\n")
     assert len(list((tmp_path / ".claude/commands").glob("sarathi-*.md"))) == 11
     assert (tmp_path / "AGENTS.md").read_text().count("<!-- sarathi -->") == 1
+
+
+def test_waiting_for_a_person_is_not_the_runs_time_and_the_defaults_leave_room():
+    import time
+
+    from safe_agent_harness import Budget, MemorySink, Tracer
+
+    class Pay(BaseModel):
+        idempotency_key: str = "pay-00000001"
+
+    def slow(tool, args):                       # a person who takes longer than the whole time limit
+        time.sleep(0.5)
+        return True
+
+    sink = MemorySink()
+
+    def payer(key):
+        return Harness([FakeModel([("pay", {"idempotency_key": key}), "paid"])],
+                       ToolRegistry([Tool("pay", "Pay", Pay, lambda a: "ok", Risk.IRREVERSIBLE)]),
+                       approver=slow, tracer=Tracer(sink), budget=lambda: Budget(max_seconds=0.3))
+    out = payer("pay-00000001").run("u", "s", "pay it", structured=True)
+    assert (out.status, out.stop_reason) == ("ok", "completed")
+
+    class Ask(BaseModel):
+        pass
+
+    # the wait is also not the time of a run that called this one
+    outer = Harness([FakeModel([("ask_payer", {}), "done"])],
+                    ToolRegistry([Tool("ask_payer", "Hand the payment over", Ask,
+                                       lambda a: payer("pay-00000002").run("u", "s2", "pay it"))]),
+                    budget=lambda: Budget(max_seconds=0.3))
+    out = outer.run("u", "s3", "get it paid", structured=True)
+    assert (out.status, out.stop_reason) == ("ok", "completed")
+    b = Budget()                                # ordinary work does not reach the defaults
+    assert (b.max_steps, b.max_seconds, b.max_tokens) == (100, 3600.0, float("inf"))
+    assert sink.of("run_start")[0]["max_tokens"] is None and Budget.restore(b.snapshot()).max_tokens == float("inf")
+
+
+def test_the_demo_story_is_a_change_to_a_codebase_and_nothing_in_it_is_made_to_fail():
+    from safe_agent_harness import LiveView
+    from safe_agent_harness._demo import run_demo
+
+    v = LiveView()
+    results = run_demo(v, delay=0, parallel=True)
+    assert all((r.status, r.stop_reason) == ("ok", "completed") for r in results)
+    assert results[3].unresolved == ["deploy: approval denied"]          # production needs a person, and it says so
+    starts = {e["trace_id"]: e for e in v.events if e["event"] == "run_start"}
+    by = {e["agent"]: starts[e["parent"]]["agent"] if e.get("parent") else "" for e in starts.values()}
+    assert by == {"planner": "", "coder": "planner", "tester": "coder", "reviewer": "", "writer": "", "releaser": ""}
+    assert {"tool_fallback", "injection_suspected", "verification_passed", "approval_denied"} <= {e["event"] for e in v.events}

@@ -585,7 +585,8 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
     return view
 
 
-def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True) -> int:
+def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
+          demo: str = "story", code: str | None = None) -> int:
     """The `safe-agent-harness watch` command.
 
     With a trace file, follow it. With none, play the built-in demo on a loop.
@@ -599,11 +600,17 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True)
             view.follow(trace)
             while True:
                 time.sleep(1)
+        elif code:
+            from .sessions import Watcher
+            watcher = Watcher(code, view)
+            print(f"Watching {watcher.step()} coding session(s) in {watcher.folder}. "
+                  "Nothing is saved and nothing leaves this machine.")
+            watcher.follow(threading.Event())
         else:
             from ._demo import run_demo
             print("No trace file given: playing the demo.")
             while True:
-                run_demo(view, delay=0.8, parallel=True)
+                run_demo(view, delay=0.8, parallel=True, demo=demo)
                 time.sleep(6)
     except KeyboardInterrupt:
         pass

@@ -30,6 +30,14 @@ log = logging.getLogger("safe_agent_harness")
 
 # The run that is going in this thread. A run started inside one of its tools is its child.
 _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", default="")
+# The budgets of the runs that are open here, outermost first: a wait in one is a wait for all that called it.
+_OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets", default=())
+
+
+def _waited(since: float) -> None:
+    """Time spent waiting for a person is taken off the clock of this run and of every run that called it."""
+    for budget in _OPEN.get():
+        budget.waited(since)
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
 ENV_VAR = "AGENT_ENV"
@@ -142,13 +150,19 @@ class BudgetExceeded(Exception):
 class Budget:
     """Step, token, time, dollar, and GPU-minute cap. Also exported as CostBudget.
 
+    A budget is the stop for a run that will not end by itself: a model that keeps calling
+    tools, or a task that costs more than it is worth. The defaults are set so that ordinary
+    work does not reach them: 100 model turns and one hour of the run's own time, with no cap
+    on tokens or money. Set a tighter one where the agent is made:
+    `Harness(models, tools, budget=lambda: Budget(max_steps=12, max_dollars=2))`.
+
     `max_seconds` counts the time a run was active. Time between a checkpoint and a later
-    `resume()` does not count.
+    `resume()` does not count, and neither does time spent waiting for a person to approve.
     """
 
-    max_steps: int = 8
-    max_tokens: int = 50_000
-    max_seconds: float = 60.0
+    max_steps: int = 100
+    max_tokens: float = math.inf
+    max_seconds: float = 3600.0
     max_dollars: float = math.inf
     max_gpu_minutes: float = math.inf
     steps: int = 0
@@ -195,7 +209,7 @@ class Budget:
             "started": self.started,
             "elapsed": max(0.0, time.time() - self.started),
         }
-        for key in ("max_dollars", "max_gpu_minutes"):
+        for key in ("max_tokens", "max_dollars", "max_gpu_minutes"):
             if data[key] == math.inf:
                 data[key] = None
         return data
@@ -204,8 +218,8 @@ class Budget:
     def restore(cls, data: dict) -> Budget:
         values = dict(data)
         elapsed = values.pop("elapsed", None)
-        for key in ("max_dollars", "max_gpu_minutes"):
-            if values.get(key) is None:
+        for key in ("max_tokens", "max_dollars", "max_gpu_minutes"):
+            if key in values and values[key] is None:
                 values[key] = math.inf
         budget = cls(**values)
         if elapsed is not None:          # the clock restarts now, less the time already used
@@ -214,9 +228,14 @@ class Budget:
 
     def limits(self) -> dict:
         """The caps, for trace events. Unlimited caps are None."""
-        return {"max_steps": self.max_steps, "max_tokens": self.max_tokens,
+        return {"max_steps": self.max_steps,
+                "max_tokens": None if self.max_tokens == math.inf else self.max_tokens,
                 "max_seconds": self.max_seconds,
                 "max_dollars": None if self.max_dollars == math.inf else self.max_dollars}
+
+    def waited(self, since: float) -> None:
+        """Take the time since `since` off the clock: waiting for a person is not the run's time."""
+        self.started += max(0.0, time.time() - since)
 
 
 CostBudget = Budget
@@ -785,11 +804,14 @@ class Harness:
                                   recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id)
         self.tracer.event(run.trace_id, "approval_requested", tool=t.name, args=raw_args,
                           undo=t.undo)
+        asked = time.time()
         try:
             ok = ask(self.approver, t.name, raw_args, request)
         except Exception as e:  # noqa: BLE001 - approver failure = deny
             ok = False
             self.tracer.event(run.trace_id, "approver_error", tool=t.name, error=str(e))
+        finally:
+            _waited(asked)
         if not ok:
             self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args)
             run.note(f"{t.name}: approval denied")
@@ -1059,10 +1081,13 @@ class Harness:
         elif self.reviewer is None:
             why = "no reviewer is set, so nothing can approve it"
         else:
+            asked = time.time()
             try:
                 answer = self.reviewer(fix)
             except Exception as e:  # noqa: BLE001 - a failed reviewer approves nothing
                 why = f"reviewer error: {e}"
+            finally:
+                _waited(asked)
         # Only True, or the edited text as a string, approves. Anything else is a no.
         edited = answer.strip() if isinstance(answer, str) else ""
         if answer is not True and not edited:
@@ -1151,10 +1176,12 @@ class Harness:
     def _execute(self, user_id: str, session_id: str, task: str,
                  checkpoint: Path | None, resumed: dict | None) -> RunResult:
         token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
+        opened = _OPEN.set(_OPEN.get())
         try:
             return self._loop(user_id, session_id, task, checkpoint, resumed)
         finally:
             _CURRENT.reset(token)
+            _OPEN.reset(opened)
 
     def _loop(self, user_id: str, session_id: str, task: str,
               checkpoint: Path | None, resumed: dict | None) -> RunResult:
@@ -1209,6 +1236,7 @@ class Harness:
 
         trace_id, budget = run.trace_id, run.budget
         _CURRENT.set(trace_id)
+        _OPEN.set((*_OPEN.get(), budget))
         try:
             while True:
                 if run.calls is None:

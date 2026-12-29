@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 import safe_agent_harness
 from safe_agent_harness import term
 from safe_agent_harness.cli import main
@@ -60,7 +62,7 @@ def test_a_run_that_waits_is_not_told_as_done_and_a_tool_asked_for_is_not_a_call
     b.add({"ts": 108.0, "trace_id": "a", "event": "approval_denied", "tool": "refund"})
     b.add({"ts": 109.0, "trace_id": "a", "event": "run_end", "status": "stopped", "stop_reason": "budget", "steps": 2})
     flow = dict(b.flow(b.runs["a"]))
-    assert (flow["Gate"], flow["Tools"], flow["Outcome"]) == ("1 refused", "1 call", "stopped: budget reached")
+    assert (flow["Gate"], flow["Tools"], flow["Outcome"]) == ("1 refused", "1 call", "stopped: a limit was reached")
     assert b.state(b.runs["a"])[1] == "bad"
 
 
@@ -106,7 +108,9 @@ def test_the_clock_covers_a_window_and_a_stale_trace_is_read_at_its_own_last_mom
     assert not any(line.strip().startswith("early") for line in lines) and "2 ended" in lines[0]
     assert any(line.strip().startswith("early") for line in b.frame(now=108.0, window=0))
     b.add({"ts": 109.0, "trace_id": "a", "event": "run_end", "status": "ok", "stop_reason": "completed"})
-    assert any("9 s ago" in line for line in b.frame(now=99999.0))      # not stretched to today
+    axis = next(line for line in b.frame(now=99999.0) if "last event" in line)   # not stretched to today
+    assert " -4 s ┬" in axis and " -2 s ┬" in axis                      # the clock is marked at round steps back
+    assert "+ - zoom the clock" in "\n".join(b.frame(now=109.0, keys=True)) and "zoom" not in "\n".join(b.frame(now=109.0))
 
 
 def test_without_utf8_or_color_the_frame_is_plain_text_and_fits_the_width():
@@ -136,3 +140,45 @@ def test_the_watch_command_prints_one_frame_of_a_trace_file(tmp_path, capsys):
     assert "following trace.jsonl" in out and "└ ledger" in out and "Gate waiting for approval" in out and "\x1b" not in out
     assert main(["watch", "--term", "--once", str(tmp_path / "missing.jsonl")]) == 1      # a file that is not there is said
     assert "cannot read" in capsys.readouterr().err
+
+
+def test_in_a_real_terminal_the_demo_plays_a_key_zooms_and_q_gives_the_screen_back():
+    pty = pytest.importorskip("pty")                    # not on Windows
+    import os
+    import select
+    import subprocess
+    import sys
+    import time
+
+    fd, slave = pty.openpty()                           # the command itself, in a pseudo-terminal
+    proc = subprocess.Popen([sys.executable, "-m", "safe_agent_harness.cli", "watch", "--term", "--demo", "story"],
+                            stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm"})
+    os.close(slave)
+    seen, sent, start = "", [], time.time()
+    while time.time() - start < 20:
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:                             # the child closed the terminal: it has left
+                break
+            if not data:
+                break
+            seen += data.decode("utf-8", "replace")
+        if "planner" in seen and not sent:              # the demo's agents arrived: zoom in
+            sent.append(os.write(fd, b"+"))
+        elif "showing the last 15 s" in seen and len(sent) == 1:
+            sent.append(os.write(fd, b"q"))
+    code = proc.wait(timeout=10)
+    os.close(fd)
+    assert "planner" in seen and "showing the last 15 s" in seen
+    assert code == 0 and seen.rstrip().endswith("\x1b[?25h\x1b[?1049l")     # cursor and screen are given back
+
+
+def test_a_tool_whose_environment_failed_is_counted_and_marks_between_minutes_say_so():
+    board = term.Board()
+    for i, event in enumerate([{"event": "run_start", "agent": "a", "task": "t"}, {"event": "tool_call", "tool": "db"},
+                               {"event": "tool_result", "tool": "db", "status": "environment_failure"}]):
+        board.add({"ts": 1000.0 + i, "trace_id": "r1", **event})
+    run = board.runs["r1"]
+    assert run["tally"]["environment"] == 1 and run["tally"]["failed"] == 0 and run["doing"] == ""
+    assert [term._ago(s) for s in (30, 240, 270, 285, 3600, 7200)] == ["30 s", "4 min", "4.5 min", "4.75 min", "60 min", "2.0 h"]

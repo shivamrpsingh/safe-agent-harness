@@ -92,7 +92,7 @@ def test_a_line_that_is_not_json_is_ignored():
 
 def test_the_demo_shows_each_way_a_run_can_end():
     v = LiveView()
-    results = run_demo(v, delay=0)
+    results = run_demo(v, delay=0, demo="endings")
     assert [r.stop_reason for r in results] == ["completed", "completed", "stalled", "completed",
                                                 "completed", "budget"]
     assert results[0].status == "ok" and "[REDACTED:email]" in results[0].answer
@@ -118,7 +118,7 @@ def test_the_page_draws_the_agents_and_lists_what_each_is_about_to_do(view):
 
 def test_the_demo_can_run_its_agents_side_by_side():
     v = LiveView()
-    results = run_demo(v, delay=0, parallel=True)
+    results = run_demo(v, delay=0, parallel=True, demo="endings")
     assert sorted(r.stop_reason for r in results) == ["budget", "completed", "completed",
                                                       "completed", "completed", "stalled"]
     starts = [e for e in v.events if e["event"] == "run_start"]

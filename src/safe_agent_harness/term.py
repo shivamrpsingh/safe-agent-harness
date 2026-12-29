@@ -59,14 +59,17 @@ NOTES = {
 }
 LEGEND = ("▸ start  ✦ model  ○ ◇ ◆ tool: reads, writes, cannot be undone  ✓ went well  ✗ failed or refused  "
           "‖ waits for a person  ! needs a look  ↻ correction  ⇄ backup  ● answer  ■ stopped  ─ at work")
-PLAIN = str.maketrans("▸✦↕↑↓✗⇄‖✓·◆○◇↻●■─└›“”…", ">*^^vx=|v.#o+~@X-`>\"\"~")   # for a terminal without UTF-8
+PLAIN = str.maketrans("▸✦↕↑↓✗⇄‖✓·◆○◇↻●■─└›“”…┬", ">*^^vx=|v.#o+~@X-`>\"\"~+")   # for a terminal without UTF-8
+TICKS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400)   # where the clock may be marked
+ZOOM = (15.0, 60.0, 300.0, 900.0, 3600.0, 0.0)     # the windows the + and - keys step through; 0 is everything
 SERIOUS = ["info", "good", "warn", "wait", "bad"]
 COLOR = {"good": "32", "warn": "33", "wait": "1;33", "bad": "31", "dim": "2", "bold": "1"}
 STOPS = {  # the same words as the browser view
-    "budget": "stopped: budget reached", "stalled": "stopped: no progress",
+    "budget": "stopped: a limit was reached", "stalled": "stopped: no progress",
     "rate_limited": "stopped: rate limit reached", "disabled": "stopped: kill switch is on",
     "output_rejected": "stopped: the answer failed a safety check",
     "verification_failed": "stopped: the answer failed verification", "error": "stopped: internal error",
+    "interrupted": "stopped: interrupted by you", "quiet": "stopped: the session went quiet",
     "truncated": "stopped: the model's reply was cut off", "empty_reply": "stopped: the model returned no answer",
     "preflight": "stopped: the configuration is not safe for production",
 }
@@ -123,6 +126,8 @@ class Board:
             mark, tone, kind = "!", "warn", "tool_passed_over"   # failed: it did not run, so it did not fail
         r["skipping"] = tool if kind == "tool_skipped" else ""
         r["marks"].append((ts, mark, tone))
+        if kind in ("tool_result", "tool_failed"):
+            r["doing"] = ""                 # between calls it is the model's turn
         if kind in NOTES:
             stage, words = NOTES[kind]
             if words not in r["notes"].setdefault(stage, []):
@@ -133,8 +138,14 @@ class Board:
             r["steps"], r["tokens"], r["dollars"] = e.get("step", r["steps"]), e.get("tokens", r["tokens"]), e.get("dollars", r["dollars"])
         elif kind == "model_fallback":
             r["backups"] += 1
+        elif kind == "degraded":            # why it is about to stop, in the harness's words
+            r["why"] = str(e.get("reason") or "")
         elif kind == "tool_call":           # recorded when the tool runs, after any approval
             t["calls"] += 1
+            args = e.get("args") if isinstance(e.get("args"), dict) else {}
+            what = next((str(args[k]) for k in ("description", "file_path", "path", "pattern", "query", "url", "command")
+                         if args.get(k)), "")
+            r["doing"] = tool + (": " + " ".join(what.split()) if what else "")
         elif kind == "tool_skipped":
             t["skipped"] += 1
         elif kind == "tool_failed" or (kind == "tool_result" and e.get("status") == "failed"):
@@ -176,9 +187,9 @@ class Board:
     def state(r: dict) -> tuple[str, str, str]:
         """(mark, tone, words) for where a run stands now."""
         if r["status"] == "running":
-            return ("‖", "wait", WAITING) if r["open"] else ("─", "info", "at work")
+            return ("‖", "wait", WAITING) if r["open"] else ("─", "info", r.get("doing") or "at work")
         if r["status"] != "ok":
-            return "■", "bad", STOPS.get(r["stop"], "stopped")
+            return "■", "bad", "stopped: " + r["why"] if r["stop"] == "budget" and r.get("why") else STOPS.get(r["stop"], "stopped")
         if r["unresolved"]:
             return "!", "warn", "completed with open items"
         if r["backups"]:
@@ -211,7 +222,7 @@ class Board:
 
     # ---------- one frame
     def frame(self, width: int = 100, height: int = 30, now: float | None = None, color: bool = False,
-              utf8: bool = True, source: str = "", window: float = 60.0) -> list[str]:
+              utf8: bool = True, source: str = "", window: float = 60.0, keys: bool = False) -> list[str]:
         """The lanes as lines of text, none wider than `width` and no more than `height` of them.
 
         `window` is how many seconds the clock covers; 0 is the whole trace.
@@ -239,6 +250,9 @@ class Board:
         about: list[Line] = [[], [("  ", ""), (_clip(focus["agent"], 24), "bold"), (f"  “{_clip(task, 200)}”  {cost}", "")]]
         about += [[("  " + line, "")] for line in textwrap.wrap(" › ".join(f"{s} {t}" for s, t in self.flow(focus)), width - 4)]
         legend: list[Line] = [[], *([("  " + line, "dim")] for line in textwrap.wrap(LEGEND, width - 4))]
+        if keys:                                        # only where a key can be read
+            legend.append([("  + - zoom the clock · 0 everything · q quit      showing "
+                            + (f"the last {_ago(window)}" if window else "everything"), "dim")])
         # What does not fit goes in this order: the legend, the flow line, the line about the run, then lanes.
         want = min(3, len(inside))
         if height - len(head) - 1 - len(about) - len(legend) < want:
@@ -269,9 +283,19 @@ class Board:
         for r in shown:                                 # two runs that name each other: neither is lost
             walk(r, 0)
 
-        label = {r["id"]: ("  " * (depth - 1) + "└ " if depth else "") + r["agent"] for r, depth in order}
-        names = min(max(len(x) for x in label.values()), 16, width // 4)
-        words = min(max(len(self.state(r)[2]) for r, _ in order) + 2, max(8, width // 3))
+        # An agent's runs that follow each other share one lane: a lane is an agent, not a turn.
+        rows: list[dict] = []
+        row_of: dict[str, int] = {}
+        for r, depth in order:
+            mark = (depth, r["agent"], row_of.get(r["parent"], -1) if depth else -1)
+            row = next((x for x in rows if x["mark"] == mark and 0 < x["runs"][-1]["end"] <= r["t0"]), None)
+            if row is None:
+                row = {"mark": mark, "runs": [], "label": ("  " * (depth - 1) + "└ " if depth else "") + r["agent"]}
+                rows.append(row)
+            row["runs"].append(r)
+            row_of[r["id"]] = rows.index(row)
+        names = min(max(len(x["label"]) for x in rows), 24, width // 4)
+        words = min(max(len(self.state(x["runs"][-1])[2]) for x in rows) + 2, max(8, width // 3))
         cols = max(4, width - names - words - 6)
         t0 = max(lo, min(r["t0"] for r, _ in order))
         span = max(now - t0, 1e-6)
@@ -280,26 +304,38 @@ class Board:
             return min(cols - 1, max(0, int((ts - t0) / span * cols)))
 
         lanes: list[Line] = []
-        for r, _ in order:
+        for row in rows:
             cells = [(" ", "")] * cols
-            last = col(r["end"] or now)
-            for i in range(col(r["t0"]), last + 1):
-                cells[i] = ("─", "dim")
-            for ts, mark, tone in r["marks"]:            # the most serious thing in a slice of time wins it
-                if ts < t0:
-                    continue
-                held = cells[col(ts)][1] if cells[col(ts)][1] in SERIOUS else ""
-                if not held or SERIOUS.index(tone) >= SERIOUS.index(held):
-                    cells[col(ts)] = (mark, tone)
+            for r in row["runs"]:
+                last = col(r["end"] or now)
+                for i in range(col(r["t0"]), last + 1):
+                    cells[i] = ("─", "dim")
+                for ts, mark, tone in r["marks"]:        # the most serious thing in a slice of time wins it
+                    if ts < t0:
+                        continue
+                    held = cells[col(ts)][1] if cells[col(ts)][1] in SERIOUS else ""
+                    if not held or SERIOUS.index(tone) >= SERIOUS.index(held):
+                        cells[col(ts)] = (mark, tone)
+                if r["status"] == "running" and r["open"]:      # it has been waiting since it asked
+                    for i in range(col(r["asked"]), last + 1):
+                        cells[i] = ("‖", "wait")
+            r = row["runs"][-1]                          # the lane speaks for its latest run
             mark, tone, text = self.state(r)
-            if r["status"] == "running" and r["open"]:  # it has been waiting since it asked
-                for i in range(col(r["asked"]), last + 1):
-                    cells[i] = ("‖", "wait")
-            lanes.append([("  ", ""), (_clip(label[r["id"]], names).ljust(names), "bold" if r["status"] == "running" else ""),
+            lanes.append([("  ", ""), (_clip(row["label"], names).ljust(names), "bold" if r["status"] == "running" else ""),
                           ("  ", ""), *cells, ("  ", ""), (_clip(mark + " " + text, words), tone)])
+        # The clock under the lanes: a mark at each round step back from the right edge, with how long ago it was.
         end = " now" if fresh else " last event"
-        axis = (_ago(span) + " ago ").ljust(max(cols - len(end), 0), "─")[:max(cols - len(end), 0)] + end
-        lanes.append([("  " + " " * names + "  " + axis[-cols:], "dim")])
+        axis = list("─" * max(cols - len(end), 0) + end)[-cols:]
+        step = next((x for x in TICKS if span / x * 10 <= cols), TICKS[-1])
+        free = cols - len(end)                          # nothing is written over the words at the right edge
+        for k in range(1, cols):
+            at, text = cols - round(k * step / span * cols), f" -{_ago(k * step)} "
+            if k * step >= span or at - len(text) < 0:
+                break
+            if at < free:
+                axis[at - len(text):at + 1] = text + "┬"
+                free = at - len(text)
+        lanes.append([("  " + " " * names + "  " + "".join(axis), "dim")])
         return self._emit([*head, *lanes, *about, *legend], width, height, color, utf8)
 
     @staticmethod
@@ -322,7 +358,7 @@ def _clip(text: str, width: int) -> str:
 
 
 def _ago(seconds: float) -> str:
-    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.3g} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
 
 
 def _feed(board: Board, line: str) -> None:
@@ -335,7 +371,7 @@ def _feed(board: Board, line: str) -> None:
 
 
 def watch_term(trace: str | None = None, once: bool = False, window: float = 60.0,
-               out: TextIO | None = None) -> int:
+               out: TextIO | None = None, demo: str = "story", code: str | None = None) -> int:
     """The `safe-agent-harness watch --term` command.
 
     With a trace file, follow it; with none, play the built-in demo. When the output is not
@@ -347,10 +383,15 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
     utf8 = "utf" in (getattr(out, "encoding", "") or "").lower()
     board = Board()
     source = f"following {os.path.basename(trace)}" if trace else "demo"
+    if code and not trace:
+        source = f"coding sessions in {os.path.basename(os.path.abspath(code))}"
+
+    view = {"window": max(window, 0.0), "keys": False}
 
     def draw() -> list[str]:
         size = shutil.get_terminal_size((100, 30))
-        return board.frame(size.columns, size.lines, color=color, utf8=utf8, source=source, window=window)
+        return board.frame(size.columns, size.lines, color=color, utf8=utf8, source=source,
+                           window=view["window"], keys=bool(view["keys"]))
 
     if not tty:                              # one frame of everything there is, read here and now
         if trace:
@@ -361,6 +402,9 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
             except OSError as error:
                 print(f"cannot read {trace}: {error.strerror or error}", file=sys.stderr)
                 return 1
+        elif code:
+            from .sessions import Watcher
+            Watcher(code, lambda line: _feed(board, line)).step()
         else:
             from ._demo import run_demo
             lock = threading.Lock()          # the demo's agents write from several threads
@@ -368,7 +412,7 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
             def sink(line: str) -> None:
                 with lock:
                     _feed(board, line)
-            run_demo(sink, delay=0.05, parallel=True)
+            run_demo(sink, delay=0.05, parallel=True, demo=demo)
         print("\n".join(draw()), file=out)
         return 0
 
@@ -392,22 +436,54 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
             else:
                 stop.wait(0.25)
 
-    def demo() -> None:
+    def play() -> None:
         from ._demo import run_demo
         while not stop.is_set():
-            run_demo(lines.put, delay=0.8, parallel=True)
+            run_demo(lines.put, delay=0.8, parallel=True, demo=demo)
             stop.wait(6)
+
+    def handle(line: str) -> None:
+        if not line.startswith("\x00"):
+            return _feed(board, line)
+        key, now = line[1:], view["window"] or float("inf")     # a key: step the clock in or out, or leave
+        if key in "qQ":
+            raise KeyboardInterrupt
+        if key in "+=":
+            view["window"] = max((z for z in ZOOM if 0 < z < now), default=ZOOM[0])
+        elif key in "-_":
+            view["window"] = min((z for z in ZOOM if z > now), default=0.0)
+        elif key == "0":
+            view["window"] = 0.0
 
     def take(wait: float) -> bool:
         try:
-            _feed(board, lines.get(timeout=wait) if wait else lines.get_nowait())
+            handle(lines.get(timeout=wait) if wait else lines.get_nowait())
         except queue.Empty:
             return False
         while True:
             try:
-                _feed(board, lines.get_nowait())
+                handle(lines.get_nowait())
             except queue.Empty:
                 return True
+
+    restore = None                               # how the keyboard was, to give it back
+    try:                                         # keys are read one at a time where the system allows it
+        import select
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        if os.isatty(fd):
+            restore = (fd, termios.tcgetattr(fd))
+            tty.setcbreak(fd)                    # Ctrl+C still works: it stays a signal
+            view["keys"] = True
+
+            def keys() -> None:
+                while not stop.is_set():
+                    if select.select([fd], [], [], 0.2)[0]:
+                        lines.put("\x00" + os.read(fd, 1).decode("ascii", "replace"))
+            threading.Thread(target=keys, daemon=True, name="term-keys").start()
+    except (ImportError, OSError, ValueError):   # Windows, or no keyboard: it runs without keys
+        pass
 
     def ended(*_: Any) -> None:
         raise KeyboardInterrupt
@@ -416,7 +492,13 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
         signal.signal(signal.SIGTERM, ended)     # a kill gives the screen back too
     except ValueError:                           # not the main thread: Ctrl+C still works
         pass
-    threading.Thread(target=tail if trace else demo, daemon=True, name="term-feed").start()
+    def sessions() -> None:
+        from .sessions import Watcher
+        watcher = Watcher(str(code), lines.put)
+        watcher.step()
+        watcher.follow(stop)
+
+    threading.Thread(target=tail if trace else sessions if code else play, daemon=True, name="term-feed").start()
     out.write("\x1b[?1049h\x1b[?25l")            # its own screen, no cursor; both are given back on the way out
     try:
         while True:
@@ -431,6 +513,9 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
         pass
     finally:
         stop.set()
+        if restore:
+            import termios
+            termios.tcsetattr(restore[0], termios.TCSADRAIN, restore[1])
         out.write("\x1b[?25h\x1b[?1049l")
         out.flush()
     return 0

@@ -573,7 +573,7 @@ def test_the_older_demo_runs_are_judged_as_their_names_say():
 
     v = LiveView()
     v.review_after = True
-    results = run_demo(v, delay=0)
+    results = run_demo(v, delay=0, demo="endings")
     by_run: dict = {}                       # a run passes when every check after it does
     for e in v.events:
         if e["event"] == "eval" and e["where"] == "after":
