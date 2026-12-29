@@ -455,7 +455,7 @@ class ModelClient(Protocol):
         "api": the api of the client that wrote it, "raw": what that client returned as
         "raw"}, and tool results are {"role": "user", "content": [{"type": "tool_result",
         "tool_use_id", "content"}, ...]}. It should replay "raw" only for its own `api`.
-        A client without `api` gets "raw" (or the text) as the content, as before 0.6.
+        A client without `api` gets "raw" (or the text) as the content, as before 0.7.
         """
 
 

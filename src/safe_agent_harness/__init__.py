@@ -22,7 +22,7 @@ from .routing import RouteMemory, ladder
 from .viz import (FileSink, LiveView, live, live_switch, save_settings, set_live, settings,
                   step_check, wire)
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "Harness", "Tool", "ToolRegistry", "tool", "Risk",

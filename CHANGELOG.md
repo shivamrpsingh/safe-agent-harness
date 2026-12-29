@@ -1,19 +1,8 @@
 # Changelog
 
-## 0.6.0
+## 0.7.0
 
-The live view is rebuilt around a diagram of the work in layers, and three levels under it: all agents, one agent, one run.
-
-- **A layer diagram leads the page.** Five layers, top to bottom: who asks (and the environment), the harness and its guards, the agents, the loop of the run in focus, and that run's tools. A dot travels along a link when a run starts, the model is asked, or a tool is called; a running agent's link moves; a step that waits for a person glows. Each node is one element that is moved, not redrawn, and the dots come from a pool of ten. Lite detail or the system's reduced-motion setting turns the motion off.
-
-- **Runs are grouped under their agent.** Before, every run was drawn as its own agent, so twenty runs of one agent looked like twenty agents. Now there is one card for each agent, its runs are rows under it, and a run opens into the loop, turn by turn.
-- **A tool is marked by use, not only by permission.** The old page drew every allowed tool beside every run, so an irreversible tool that was never called still showed in red. A tool that was allowed and not called now has a dashed label and says "allowed, not used".
-- **Runs that call other agents are linked.** A run started inside another run's tool carries that run's `trace_id` as `parent` in `run_start`. The page shows "called by" and "handed work to".
-- **Checks say what they are about.** `Verdict.about` and the `eval` event's `about` are `task`, `model`, `system`, or `sdlc`. The free checks set it, `Judge` sets it from its level, and the check after the work is now one event for each kind instead of one event. Each failed check carries `step`, the turn it is about, and the page links to that turn. `run_findings(events)` returns the same findings as data; `run_check` is unchanged.
-- **Eval suites can be watched.** `run_evals(make, cases, sink=view)` sends every case's run to the view and marks it with the case's verdict as a release test. A run that was meant to be stopped, and was, reads as gone well.
-- **Detail is a setting.** `.sarathi` takes `detail lite|standard|full`, or `watch`, `trace`, and `eval` one at a time, and `checks task model system`. `safe-agent-harness live --detail lite` writes them, `settings(root)` reads them, and `SARATHI_DETAIL` overrides them. `trace lite` keeps tool arguments, tool results, tool error text, and answers out of trace events; a question waiting for approval still shows its arguments. `eval full` adds a model judge on each step. `wire(agent, view, eval=, trace=, checks=)` takes the same values.
-- **Three readers.** "View as" on the page: operator, developer, or product manager.
-- **The 3D scene is an extra.** It moved to `/scene.js`, is fetched when someone presses "3D scene", and draws only while a run is moving. The page itself no longer runs a frame loop.
+The harness picks the model for each step, and a run can use any vendor's models: Claude, GPT, Gemini and open models, in one ladder. See [docs/routing.md](docs/routing.md).
 
 Choosing the model for each step:
 
@@ -35,6 +24,21 @@ Any vendor's model, and moving between them:
 - A custom `ModelClient` without `api` receives the same messages as before, with one difference: a `raw` made of SDK objects now comes back as plain dicts. Set `api` to get the shared history.
 - Changed for a `monitor` or `verifier` that reads `view["messages"]`: an assistant turn with tool calls is now `{"role", "content": text, "tool_calls", "api", "raw"}`; before, `content` held the provider's raw blocks.
 - `RouteMemory` does not learn from a run that ended in an outage, the kill switch or a rate limit, or in which a backup model answered.
+
+## 0.6.0
+
+The live view is rebuilt around a diagram of the work in layers, and three levels under it: all agents, one agent, one run.
+
+- **A layer diagram leads the page.** Five layers, top to bottom: who asks (and the environment), the harness and its guards, the agents, the loop of the run in focus, and that run's tools. A dot travels along a link when a run starts, the model is asked, or a tool is called; a running agent's link moves; a step that waits for a person glows. Each node is one element that is moved, not redrawn, and the dots come from a pool of ten. Lite detail or the system's reduced-motion setting turns the motion off.
+
+- **Runs are grouped under their agent.** Before, every run was drawn as its own agent, so twenty runs of one agent looked like twenty agents. Now there is one card for each agent, its runs are rows under it, and a run opens into the loop, turn by turn.
+- **A tool is marked by use, not only by permission.** The old page drew every allowed tool beside every run, so an irreversible tool that was never called still showed in red. A tool that was allowed and not called now has a dashed label and says "allowed, not used".
+- **Runs that call other agents are linked.** A run started inside another run's tool carries that run's `trace_id` as `parent` in `run_start`. The page shows "called by" and "handed work to".
+- **Checks say what they are about.** `Verdict.about` and the `eval` event's `about` are `task`, `model`, `system`, or `sdlc`. The free checks set it, `Judge` sets it from its level, and the check after the work is now one event for each kind instead of one event. Each failed check carries `step`, the turn it is about, and the page links to that turn. `run_findings(events)` returns the same findings as data; `run_check` is unchanged.
+- **Eval suites can be watched.** `run_evals(make, cases, sink=view)` sends every case's run to the view and marks it with the case's verdict as a release test. A run that was meant to be stopped, and was, reads as gone well.
+- **Detail is a setting.** `.sarathi` takes `detail lite|standard|full`, or `watch`, `trace`, and `eval` one at a time, and `checks task model system`. `safe-agent-harness live --detail lite` writes them, `settings(root)` reads them, and `SARATHI_DETAIL` overrides them. `trace lite` keeps tool arguments, tool results, tool error text, and answers out of trace events; a question waiting for approval still shows its arguments. `eval full` adds a model judge on each step. `wire(agent, view, eval=, trace=, checks=)` takes the same values.
+- **Three readers.** "View as" on the page: operator, developer, or product manager.
+- **The 3D scene is an extra.** It moved to `/scene.js`, is fetched when someone presses "3D scene", and draws only while a run is moving. The page itself no longer runs a frame loop.
 
 Changed behaviour to know about: with the live switch on, a finished run now gets up to three `eval` events with `where: "after"` (one for each kind of check) where it got one. Code that counted them should group by `trace_id`; `process_report` counts them once for a run. A passing step check no longer repeats the tool's result in its reason.
 
