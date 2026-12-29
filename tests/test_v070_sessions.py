@@ -83,7 +83,7 @@ def test_a_coding_session_is_read_as_runs_steps_and_sub_agents(tmp_path):
     starts = [e for e in events if e["event"] == "run_start"]
     # the older prompt is left in the past; the prompt, the sub-agent it started, and the work after the wake are told
     assert [(e["agent"], e["user"], e["env"]) for e in starts] == [("login fix", "you", "fix/login"),
-                                                                    ("Review the fix", "you", "local"),
+                                                                    ("Review the fix", "you", "fix/login"),
                                                                     ("login fix", "you", "fix/login")]
     main_run, sub_run, woken = (e["trace_id"] for e in starts)
     assert starts[0]["task"] == "Fix the login bug, mail [REDACTED:email] when done" and starts[2]["task"] == starts[0]["task"]
@@ -161,8 +161,10 @@ def test_what_a_session_must_not_show_and_what_it_must_survive(tmp_path):
     for secret in ("hunter2", "abcdefgh12345678", "pw123", "tok_123456", "sk-aaaa", "cat .env", "/model"):
         assert secret not in text
     starts = {e["agent"]: e for e in events if e["event"] == "run_start"}
-    assert sorted(starts) == ["Check the docs", "Claude Code in shop", "Dig"]       # a shell line or a local command is no run
+    # a shell line or a local command is no run; two sessions with one name are told apart, or the views would merge them
+    assert sorted(starts) == ["Check the docs", "Claude Code in shop", "Claude Code in shop 2", "Dig"]
     assert len([e for e in events if e["event"] == "run_start"]) == 4               # those three, and s3
+    assert {e["source"] for e in events if e["event"] == "run_start"} == {"Claude Code"}   # the views tell a watched session by it
     ship = next(e for e in events if e["event"] == "run_start" and e["task"] == "Ship it")
     assert starts["Check the docs"]["parent"] == ship["trace_id"]
     assert starts["Dig"]["parent"] == starts["Check the docs"]["trace_id"]

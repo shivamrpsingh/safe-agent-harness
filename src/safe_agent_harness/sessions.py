@@ -96,7 +96,7 @@ class Session:
         self._names: dict[str, str] = {}
         self._seen: set[str] = set()
         self._t0 = self._steps = self._tokens = 0
-        self._branch = self._said = self._task = ""
+        self._branch = self._said = self._task = self._model = ""
 
     def _event(self, kind: str, ts: float, **fields: Any) -> dict:
         return {"ts": ts, "trace_id": self.run, "event": kind, **fields}
@@ -196,7 +196,9 @@ class Session:
                 self._steps += 1
                 self._tokens += sum(v for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens")
                                     if isinstance(v := usage.get(k), int))
-                out.append(self._event("model_step", ts, model=_clean(message.get("model") or "", 60), step=self._steps,
+                model = _clean(message.get("model") or "", 60)
+                self._model = self._model if model.startswith("<") else model    # "<synthetic>": a notice the tool wrote itself
+                out.append(self._event("model_step", ts, model=self._model, step=self._steps,
                                        tokens=self._tokens, dollars=0.0, seconds=round(ts - self._t0, 2),
                                        tool_calls=[_clean(b.get("name"), 60)] if b.get("type") == "tool_use" else []))
             if b.get("type") == "text":
@@ -222,7 +224,9 @@ class Session:
         self.starts.append((ts, self.run))
         where = _clean(Path(self.cwd).name, 40) if self.cwd else ""
         return [self._event("run_start", ts, agent=self.agent or ("Claude Code in " + where if where else "Claude Code"),
-                            user="you", env=self._branch or "local", task=task, parent=None, tools=[],  # the watcher
+                            user="you", source="Claude Code", task=task,
+                            env=self._branch or (self.boss._branch if self.boss else "") or "local",   # a sub-agent works on its session's branch
+                             parent=None, tools=[],  # the watcher
                             max_steps=None, max_tokens=None, max_seconds=None, max_dollars=None)]   # finds the parent
 
 
@@ -256,6 +260,7 @@ class Watcher:
         self.open: dict[Path, Session] = {}     # a session is always in here before its sub-agents
         self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
         self.told: set[str] = set()             # the runs the sink was given the start of
+        self.named: dict[str, Session] = {}     # two sessions never share a name: the views keep one agent for each name
 
     @staticmethod
     def _read(session: Session) -> list[dict]:
@@ -322,6 +327,11 @@ class Watcher:
             session.fresh = session.fresh and not session.offset
             events += [(e, session) for e in new]
         for event, session in sorted(events, key=lambda pair: pair[0]["ts"]):
+            if event["event"] in ("run_start", "run_resumed") and event["agent"]:   # a session not yet named keeps the name it has
+                name, n = event["agent"], 1
+                while self.named.setdefault(event["agent"], session) is not session:
+                    n += 1
+                    event["agent"] = f"{name} {n}"
             if event["event"] == "run_start":
                 if session.sub:     # under the run that called it, or the turn its session was in; without one, not shown
                     event["parent"] = self.owners.get(session.tool_use) or session.boss.at(event["ts"])

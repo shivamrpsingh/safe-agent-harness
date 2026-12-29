@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import sys
@@ -117,6 +118,7 @@ class Board:
                 "id": rid, "agent": str(e.get("agent") or rid[:8]), "task": e.get("task") or "", "user": e.get("user") or "",
                 "parent": e.get("parent") or "", "t0": ts, "end": 0.0, "status": "running", "stop": "", "asked": 0.0,
                 "steps": 0, "tokens": 0, "dollars": 0.0, "marks": [], "open": set(), "unsure": set(), "skipping": "",
+                "model": "", "via": str(e.get("source") or ""), "used": {},
                 "unresolved": [], "backups": 0, "verified": "", "notes": {},
                 "tally": dict.fromkeys(("calls", "failed", "skipped", "environment", "unknown", "approved", "refused",
                                         "passed", "flagged", "fixed"), 0)}
@@ -136,12 +138,14 @@ class Board:
             r.update(status="running", stop="", end=0.0, agent=str(e.get("agent") or r["agent"]), task=e.get("task") or r["task"])
         elif kind == "model_step":
             r["steps"], r["tokens"], r["dollars"] = e.get("step", r["steps"]), e.get("tokens", r["tokens"]), e.get("dollars", r["dollars"])
+            r["model"] = _model(e.get("model")) or r["model"]
         elif kind == "model_fallback":
             r["backups"] += 1
         elif kind == "degraded":            # why it is about to stop, in the harness's words
             r["why"] = str(e.get("reason") or "")
         elif kind == "tool_call":           # recorded when the tool runs, after any approval
             t["calls"] += 1
+            r["used"][tool] = r["used"].get(tool, 0) + 1
             args = e.get("args") if isinstance(e.get("args"), dict) else {}
             what = next((str(args[k]) for k in ("description", "file_path", "path", "pattern", "query", "url", "command")
                          if args.get(k)), "")
@@ -207,18 +211,22 @@ class Board:
         def some(n: int, one: str, many: str) -> str:
             return f"{n} {one if n == 1 else many}" if n else ""
 
-        return [
+        most = sorted(r["used"].items(), key=lambda x: -x[1])    # which tools, the most used first
+        which = " (" + ", ".join(f"{name} {n}" for name, n in most[:4]) + (f", +{len(most) - 4} more" if len(most) > 4 else "") + ")" if most else ""
+        stages = [
             ("Asked", giver["agent"] if giver else "another run" if r["parent"] else (r["user"] or "your code")),
             told("Model", f"{r['steps']} turn{'' if r['steps'] == 1 else 's'}", r["backups"] and "backup used"),
             told("Gate", waiting and WAITING, t["approved"] and f"{t['approved']} approved",
                  t["refused"] and f"{t['refused']} refused", quiet="nothing held"),
-            told("Tools", some(t["calls"], "call", "calls"), t["failed"] and f"{t['failed']} failed",
+            told("Tools", some(t["calls"], "call", "calls") + which, t["failed"] and f"{t['failed']} failed",
                  t["skipped"] and f"{t['skipped']} skipped", some(t["environment"], "environment problem", "environment problems"),
                  t["unknown"] and f"{t['unknown']} not confirmed", quiet="none used"),
             told("Checks", t["passed"] and f"{t['passed']} passed", t["flagged"] and f"{t['flagged']} flagged",
                  t["fixed"] and f"{t['fixed']} corrected", r["verified"], quiet="none run"),
             ("Outcome", ("waiting" if waiting else "not yet") if r["status"] == "running" else self.state(r)[2]),
         ]
+        # A coding tool's session file says nothing of a gate or of checks, so they are not told as "nothing".
+        return [s for s in stages if not (r["via"] and s[0] in ("Gate", "Checks"))]
 
     # ---------- one frame
     def frame(self, width: int = 100, height: int = 30, now: float | None = None, color: bool = False,
@@ -235,19 +243,35 @@ class Board:
         fresh = bool(live) and clock - self.last <= 30
         now = clock if fresh else self.last
         waiting = sum(1 for r in live if r["open"])
-        head: list[Line] = [[(f"✦ Sarathi  {len(live) - waiting} at work · {waiting} {WAITING} · {len(runs) - len(live)} ended"
-                              + (f"   {source}" if source else ""), "bold")], []]
+        head: list[Line] = [[(_clip(f"✦ Sarathi  {len(live) - waiting} at work · {waiting} {WAITING} · {len(runs) - len(live)} ended"
+                                    + (f"   {source}" if source else ""), width), "bold")], []]
         if not runs:
             return self._emit([*head, [("  No run yet. Lanes appear here as agents start.", "dim")]], width, height, color, utf8)
+        # Which model each agent is on (that of its latest run that says), and how many agents each model has.
+        on: dict[str, str] = {}
+        for r in runs:
+            on[r["agent"]] = r["model"] or on.get(r["agent"], "")
+        busy = {r["agent"] for r in live}
+        count = {m: sum(1 for x in on.values() if x == m) for m in on.values() if m}
+        if count and height >= 10:
+            parts = []
+            for m in sorted(count, key=lambda m: (-count[m], m)):
+                at_work = sum(1 for a, x in on.items() if x == m and a in busy)
+                parts.append(f"{m} {count[m]} agent{'s' if count[m] != 1 else ''}" + (f", {at_work} at work" if at_work else ""))
+            fits = [p for i, p in enumerate(parts) if len(" · ".join(parts[:i + 1])) <= width - 20] or parts[:1]   # whole models only
+            more = f" · +{len(parts) - len(fits)} more" if len(parts) > len(fits) else ""
+            head.insert(1, [("  models  ", "dim"), (_clip(" · ".join(fits) + more, width - 10), "")])
 
         lo = now - window if window else 0.0            # runs that ended before the clock begins have no lane
         inside = [r for r in runs if (r["end"] or now) >= lo] or runs[-1:]
         # the run that most needs a reader: one that waits, else one at work, else the newest
         focus = next((r for r in reversed(inside) if r["status"] == "running" and r["open"]),
                      next((r for r in reversed(inside) if r["status"] == "running"), inside[-1]))
-        cost = f"turn {focus['steps']} · {int(focus['tokens'] or 0):,} tokens · ${float(focus['dollars'] or 0):.2f}"
+        cost = (f"{focus['model']} · " if focus["model"] else "") + f"turn {focus['steps']} · {int(focus['tokens'] or 0):,} tokens" \
+            + ("" if focus["via"] else f" · ${float(focus['dollars'] or 0):.2f}")
         task = " ".join(str(focus["task"]).split())
-        about: list[Line] = [[], [("  ", ""), (_clip(focus["agent"], 24), "bold"), (f"  “{_clip(task, 200)}”  {cost}", "")]]
+        about: list[Line] = [[], [("  ", ""), (_clip(focus["agent"], 24), "bold"),
+                                  (f"  {cost}  “{_clip(task, max(12, width - 30 - len(cost) - min(len(focus['agent']), 24)))}”", "")]]
         about += [[("  " + line, "")] for line in textwrap.wrap(" › ".join(f"{s} {t}" for s, t in self.flow(focus)), width - 4)]
         legend: list[Line] = [[], *([("  " + line, "dim")] for line in textwrap.wrap(LEGEND, width - 4))]
         if keys:                                        # only where a key can be read
@@ -255,16 +279,29 @@ class Board:
                             + (f"the last {_ago(window)}" if window else "everything"), "dim")])
         # What does not fit goes in this order: the legend, the flow line, the line about the run, then lanes.
         want = min(3, len(inside))
-        if height - len(head) - 1 - len(about) - len(legend) < want:
+        lanes_in = len({(r["agent"], r["parent"] and self.runs.get(r["parent"], r)["agent"]) for r in inside})
+        if height - len(head) - 1 - len(about) - len(legend) < max(want, lanes_in):     # an agent's lane before the key to the marks
             legend = []
         if height - len(head) - 1 - len(about) < want:
             about = about[:2]
         if height - len(head) - 1 - len(about) < want:
             about = []
         room = height - len(head) - 1 - len(about) - len(legend)
-        shown = inside[-max(1, room):]
+        if lanes_in > room > 1:
+            room -= 1                                   # a line to say how many are not shown
+        shown = sorted(inside, key=lambda r: (r["status"] == "running", r["t0"]))[-max(1, room):]   # those at work, then the newest
         if focus not in shown:
             shown = [focus, *shown[1:]]
+        kept = {focus["id"]}
+        for r in list(shown):                           # the agent a shown lane works for is shown too, in place of the oldest other
+            boss = self.runs.get(r["parent"])
+            if boss and boss in inside and boss not in shown:
+                called = {x["parent"] for x in shown}    # a lane others work for is not the one to give up its place
+                spare = next((x for x in shown if x["id"] not in kept and x is not r and x["id"] not in called), None)
+                if spare:
+                    shown[shown.index(spare)] = boss
+                    kept.add(boss["id"])
+        shown.sort(key=lambda r: r["t0"])
 
         ids, order, seen = {r["id"] for r in shown}, [], set()
 
@@ -294,9 +331,12 @@ class Board:
                 rows.append(row)
             row["runs"].append(r)
             row_of[r["id"]] = rows.index(row)
-        names = min(max(len(x["label"]) for x in rows), 24, width // 4)
+        names = min(max(len(x["label"]) for x in rows), 24 if width < 120 else 34, width // 4)
         words = min(max(len(self.state(x["runs"][-1])[2]) for x in rows) + 2, max(8, width // 3))
-        cols = max(4, width - names - words - 6)
+        tags = [next((r["model"] for r in reversed(x["runs"]) if r["model"]), "") for x in rows]
+        mcol = min(max(map(len, tags)), 20 if width >= 100 else 11) if width >= 70 else 0    # a column for the model, where there is room
+        cols = max(4, width - names - words - 6 - (mcol + 2 if mcol else 0))
+        gap = [(_clip(t, mcol).ljust(mcol) + "  ", "dim") for t in tags] if mcol else [("", "")] * len(rows)
         t0 = max(lo, min(r["t0"] for r, _ in order))
         span = max(now - t0, 1e-6)
 
@@ -304,7 +344,7 @@ class Board:
             return min(cols - 1, max(0, int((ts - t0) / span * cols)))
 
         lanes: list[Line] = []
-        for row in rows:
+        for row, tag in zip(rows, gap):
             cells = [(" ", "")] * cols
             for r in row["runs"]:
                 last = col(r["end"] or now)
@@ -322,7 +362,7 @@ class Board:
             r = row["runs"][-1]                          # the lane speaks for its latest run
             mark, tone, text = self.state(r)
             lanes.append([("  ", ""), (_clip(row["label"], names).ljust(names), "bold" if r["status"] == "running" else ""),
-                          ("  ", ""), *cells, ("  ", ""), (_clip(mark + " " + text, words), tone)])
+                          ("  ", ""), tag, *cells, ("  ", ""), (_clip(mark + " " + text, words), tone)])
         # The clock under the lanes: a mark at each round step back from the right edge, with how long ago it was.
         end = " now" if fresh else " last event"
         axis = list("─" * max(cols - len(end), 0) + end)[-cols:]
@@ -335,7 +375,9 @@ class Board:
             if at < free:
                 axis[at - len(text):at + 1] = text + "┬"
                 free = at - len(text)
-        lanes.append([("  " + " " * names + "  " + "".join(axis), "dim")])
+        lanes.append([("  " + " " * names + "  " + " " * (mcol + 2 if mcol else 0) + "".join(axis), "dim")])
+        if lanes_in > len(rows) and len(head) + len(lanes) + len(about) + len(legend) < height:
+            lanes.insert(-1, [(f"  +{lanes_in - len(rows)} more not shown: those at work come first. A taller window shows more.", "dim")])
         return self._emit([*head, *lanes, *about, *legend], width, height, color, utf8)
 
     @staticmethod
@@ -346,7 +388,7 @@ class Board:
             for piece, tone in line:
                 if not utf8:                             # plain marks, and nothing a narrow encoding cannot write
                     piece = piece.translate(PLAIN).encode("ascii", "replace").decode("ascii")
-                piece = piece[:room]
+                piece = _plain(piece)[:room]             # a name from a trace cannot move the cursor or break the line
                 room -= len(piece)
                 text += f"\x1b[{COLOR[tone]}m{piece}\x1b[0m" if color and tone in COLOR and piece else piece
             out.append(text)
@@ -355,6 +397,16 @@ class Board:
 
 def _clip(text: str, width: int) -> str:
     return text if len(text) <= width else text[:max(width - 1, 0)] + "…"
+
+
+def _model(name: Any) -> str:
+    """A model's name as short as it stays clear: no vendor path, no date, no build."""
+    return re.sub(r"^(models/|[\w.]+\.)?(anthropic\.)?(claude-)?|(-\d{8})?(-v\d+(:\d+)?)?$", "", _plain(name))
+
+
+def _plain(text: Any) -> str:
+    """Text from a trace with nothing in it that moves the cursor or colours the terminal."""
+    return re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]", " ", str(text or ""))
 
 
 def _ago(seconds: float) -> str:

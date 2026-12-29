@@ -207,6 +207,12 @@ writes. No hook, no wrapper, no key.
   "Running Read: auth/login.py", "Running Bash: Run the tests". A command is told by its
   description; its text is shown only when it has none. A command that pushes, publishes,
   deploys or deletes is drawn as one that cannot be undone.
+- **Each agent says which model it is on**, taken from the model named on its latest reply:
+  on its node in the diagram, on its lane in the timeline, and in the terminal. The diagram
+  lists the models in use with how many agents each has and how many of those are working;
+  click a model to pick out its agents.
+- **A swarm is drawn as a tree.** A sub-agent sits under the agent that started it, in the
+  diagram, the timeline and the terminal.
 - **A lane says what its agent is doing now**, and how the turn ended: answered,
   interrupted by you, or gone quiet (no new line for 30 minutes).
 
@@ -235,13 +241,22 @@ The page opens with a diagram of the work in five layers, top to bottom:
 
 1. **Who asks.** Where runs come from (your code, an eval suite, this page) and the
    environment they run in.
-2. **Harness.** The harness and its guards: budget, approvals, checks, trace. A guard
-   lights up when it has acted, and "Approvals" jumps to the question that is waiting.
-3. **Agents.** One node for each agent. A dotted arc joins an agent to one it handed work to.
+2. **Harness, or the coding tool.** For agents run by the harness: the harness and its
+   guards (limits, approvals, checks, trace). A guard lights up when it has acted, and
+   "Approvals" jumps to the question that is waiting. For coding sessions that are only
+   watched: the coding tool and one node for each model in use, with how many agents are on
+   it and how many of those are working. Click a model to dim the agents that are not on it.
+3. **Agents.** A tree. An agent nobody started is on the top row; the agents it started sit
+   in one frame under it, those on the same model side by side. Each says what it is doing
+   now and which model it is on, with a dot in that model's colour. What does not fit is
+   counted in "+N more"; the agent in focus and those at work keep their place.
 4. **Loop.** The loop of the run in focus: model, gate, tool, checks, then back to the
-   model, with the turn it is on, and the step it is at or waiting at.
+   model, with the turn it is on, and the step it is at or waiting at. A coding tool's
+   session file records no gate and no checks, so for a watched session the loop is model,
+   tool, answer.
 5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
-   tool it is allowed to use but has not called is dashed.
+   tool it is allowed to use but has not called is dashed. For a watched session only the
+   tools it has used are known, with how often.
 
 Click an agent to bring its loop into focus; click it again, or a step, to open it.
 
@@ -364,15 +379,26 @@ safe-agent-harness watch --term trace.jsonl     # an agent in another process
 ```
 
 ```text
-✦ Sarathi  2 at work · 0 waiting for approval · 3 ended   coding sessions in shop
+✦ Sarathi  6 at work · 0 waiting for approval · 4 ended   coding sessions in shop
+  models  haiku-5-5 5 agents, 2 at work · opus-5-6 3 agents, 2 at work · fable-5-2 1 agent, 1 at work · +1 more
 
-  fix the login bug   ▸✦○✓✦◇✓✦○✓●      ▸✦○✓─✦◇✓──✦○✗✦○✓─✦◇✓───✦○  ─ Bash: Run the login tests
-  └ Review the fix                          ▸✦○✓✦○✓─✦○✓●            ● completed
-  update the docs               ▸✦○✓──✦◇✓─✦◇✓──✦○✓───✦◇            ─ Edit: docs/sign-in.md
-                      ── -4 min ┬───── -3 min ┬───── -2 min ┬───── -1 min ┬──── now
+  fix tax rounding          fable-5-2   ✓──○──○───✓──○───○───○──○───○✓──✓───✓───────◇  ─ Bash: Look at what the team changed
+  └ Map the checkout code   haiku-5-5      ✓○✓✓───●                                    ● completed
+  └ Trace the tax roundin…  opus-5-6          ▸✓✓○✓○─────────────────────────────────  ─ Read: cart/tax.py
+  └ Write the failing test  sonnet-5-6            ◇✓✓✓◇✓◇────────────────────────────  ─ Edit: tests/test_tax.py
+  └ Fix rounding in tax.py  opus-5-6                  ✓◇✓◇───────────────────────────  ─ Edit: cart/tax.py
+  └ Run the cart test sui…  haiku-5-5                    ▸✓✓◇✓◇──────────────────────  ─ Bash: Run the cart tests
+  └ Review the fix          opus-5-6                         ○✓✓✓○✓✓●                  ● completed
+  └ Check the docs mentio…  haiku-5-5                            ✓○✓✓───●              ● completed
+  └ Update the changelog    haiku-5-5                               ▸✓✓◇✓✓──●          ● completed
+  └ Search for other call…  haiku-5-5                                   ○✓✓✓○✓○──────  ─ Grep: round_tax
+                                        ─ -4 min ┬───────── -2 min ┬────── ──── now
 
-  fix the login bug  “Sign-in fails when the email has capital letters. Find out why and fix it.”  turn 9 · 41,200 tokens · $0.00
-  Asked you › Model 9 turns › Gate nothing held › Tools 8 calls, 1 failed › Checks none run › Outcome not yet
+  Search for other callers  haiku-5-5 · turn 5 · 22,900 tokens  “Search for other callers”
+  Asked fix tax rounding › Model 5 turns › Tools 5 calls (Grep 5) › Outcome not yet
+
+  ▸ start  ✦ model  ○ ◇ ◆ tool: reads, writes, cannot be undone  ✓ went well  ✗ failed or refused  ‖ waits for a person  !
+  needs a look  ↻ correction  ⇄ backup  ● answer  ■ stopped  ─ at work
 
   + - zoom the clock · 0 everything · q quit      showing the last 5 min
 ```
@@ -382,7 +408,10 @@ at the same time sit under each other, an agent's runs follow each other on its 
 agent handed work by another sits under it and starts where it was called. The clock under the
 lanes is marked at round steps back from now. `+` and `-` zoom it (15 s, 1 min, 5 min, 15 min,
 1 h, everything), `0` shows everything, `q` leaves. A lane that is at work says what it is
-doing. A mark is the most serious thing that happened in that slice of
+doing. Beside each name is the model that agent is on, and the line under the title totals
+the models: how many agents each has, and how many of those are at work. When the window is
+too short for every lane, the lead agent, the agents at work and then the newest are shown,
+and a line says how many are not. A mark is the most serious thing that happened in that slice of
 time: a model step, a tool by what it can do, a wait for a person, a failure, a check, a stop.
 Under the lanes, the run that most needs a reader is told stage by stage, as in the browser
 view. In a small terminal the legend goes first, then the stage line; the lanes stay.

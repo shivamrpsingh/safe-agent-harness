@@ -33,7 +33,7 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 .tlkey .lmark, .tlkey .lbar { position: static; margin: 0; flex: none; }
 .tlkey .lbar { width: 16px; }
 #lanes { display: grid; gap: 1px; }
-.lane { display: grid; grid-template-columns: minmax(90px, 150px) 1fr minmax(120px, 230px); align-items: center; gap: 12px;
+.lane { display: grid; grid-template-columns: minmax(90px, 150px) 74px 1fr minmax(120px, 230px); align-items: center; gap: 12px;
   border-radius: 6px; }
 .lane.on { background: var(--accent-wash); }
 .lname { font: inherit; text-align: left; background: none; border: 0; padding: 3px 6px; border-radius: 6px; color: var(--ink);
@@ -55,14 +55,15 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 .lmark.wait { background: var(--serious); border-color: var(--serious); border-radius: 1px; width: 4px; margin-left: -2px; height: 12px; top: 5px; }
 .tlkey .lmark.wait { margin: 0; }
 .lmark.bad { background: var(--critical); border-color: var(--critical); border-radius: 1px; }
-.lsays, .laxis { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lsays, .laxis, .lmodel { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lmodel { font-size: 11px; }
 .laxis .ltrack { background: none; cursor: default; height: 18px; border-top: 1px solid var(--axis); font-size: 11px;
   font-variant-numeric: tabular-nums; }
 .laxis .ltrack span { position: absolute; top: 3px; transform: translateX(50%); white-space: nowrap; }
 .laxis .ltrack span::before { content: ""; position: absolute; left: 50%; top: -4px; height: 4px; border-left: 1px solid var(--axis); }
 .laxis .ltrack span.end { transform: none; font-weight: 600; color: var(--ink); }
 .laxis .ltrack span.end::before { left: auto; right: 0; }
-@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays { display: none; } .tlkey { margin-left: 0; } }
+@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays, .lmodel { display: none; } .tlkey { margin-left: 0; } }
 /* wide: the picture with the run it tells beside it, and the timeline across the full width under both */
 .scenesplit { display: grid; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1180px) {
@@ -89,6 +90,7 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 .fstage { font: inherit; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
   background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: 8px;
   padding: 4px 10px; text-align: left; }
+.fstage[hidden] { display: none; }
 .fstage b { font-weight: 600; }
 .fstage span { color: var(--ink-2); }
 .fstage svg { flex: none; color: var(--accent); }
@@ -284,6 +286,8 @@ function flowOf(r) {                       // one line and one tone for each sta
   };
   const quiet = { gate: "nothing held", tools: "none used", checks: "none run" };
   return FLOW.map(([id]) => {
+    // A coding tool's session file records no gate and no checks: for a watched run those stages are left out.
+    if (r.via && (id === "gate" || id === "checks")) return { id, tone: "info", text: "", hide: true };
     // A wait is told from what is open now. A paused tool is recorded as skipped and then as
     // failed, and it did not fail; an answer sent back and then verified is not left as a problem.
     const here = r.rows.filter((q, i) => stageOf(q.ev) === id && q.kind !== "wait"
@@ -668,7 +672,7 @@ function drawScene() {
       const tool = key.startsWith("loop>t:") && spots[key.slice(7)];
       let where = null;
       if (tool) where = (u) => between(tool.from || a, tool, u);
-      else if (key.startsWith("h>a:")) where = (u) => between(core, a, u);
+      else if (key.startsWith("h>a:") || key.startsWith("kids:")) where = (u) => between(core, a, u);
       else if (key.startsWith("s>h:")) { const s = asks[key.slice(4)]; if (s) where = (u) => between(s, core, u); }
       else {                                       // a step inside the loop: along its ring to that step
         const n = hopAt(hop, r);
@@ -839,7 +843,9 @@ function traceSync() {
     const atEnd = steps.scrollLeft + steps.clientWidth >= steps.scrollWidth - 24;
     document.getElementById("traceName").textContent = r.agent;
     document.getElementById("traceStory").textContent = storyOf(r);
-    flowOf(r).forEach((f, i) => { scene.stages[i].className = "fstage " + f.tone; scene.stages[i].lastChild.textContent = f.text; });
+    flowOf(r).forEach((f, i) => {
+      scene.stages[i].className = "fstage " + f.tone; scene.stages[i].lastChild.textContent = f.text; scene.stages[i].hidden = !!f.hide;
+    });
     document.getElementById("traceState").textContent = (held ? (tally(r).mine ? "Waiting for you" : "Waiting for an approval") : verdict(r).text) + ". Turn " + r.steps + ", "
       + Number(r.tokens || 0).toLocaleString() + " tokens, " + money(r.dollars) + (r.model ? ", " + r.model : "") + ".";
     document.getElementById("traceFollow").hidden = map.run !== r.id;
@@ -960,13 +966,16 @@ function lanesSync(shown, now, calm) {
     const name = h("button", { class: "lname" + (d ? " child" : ""), type: "button", title: short(r.task || r.id, 90),
                     "data-run": r.id, style: d > 1 ? "padding-left:" + (4 + 14 * (d - 1)) + "px" : null,
                     "aria-label": r.agent + ": " + says + (lane.runs.length > 1 ? ", " + lane.runs.length + " runs" : "")
-                      + (under(r) ? ", handed over by " + runs.get(r.parent).agent : ""),
+                      + (under(r) ? ", handed over by " + runs.get(r.parent).agent : "")
+                      + (modelOf(lane.runs) ? ", on " + modelOf(lane.runs) : ""),
                     onclick: () => scene.pick(r.id) }, r.agent);
     for (const x of lane.runs) names.set(x.id, name);
+    const model = modelOf(lane.runs);
     return h("div", { class: "lane" + (on ? " on" : "") }, name,
+      h("span", { class: "lmodel" + hueOf(model), title: model ? "The model it is on: " + model : "" }, mshort(model)),
       h("div", { class: "ltrack", "aria-hidden": "true", onclick: pickAt }, drawn),
       h("span", { class: "lsays", title: says }, says));
-  }), h("div", { class: "lane laxis", "aria-hidden": "true" }, h("span", {}, ""),
+  }), h("div", { class: "lane laxis", "aria-hidden": "true" }, h("span", {}, ""), h("span", { class: "lmodel" }, ""),
         h("div", { class: "ltrack" }, ticks, h("span", { class: "end", style: "right:0" }, follows ? "now" : clock(end))), h("span", {}, "")));
   if (using && names.has(using)) names.get(using).focus();    // the lane in use keeps the keyboard
 }
