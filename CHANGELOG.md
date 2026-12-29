@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.0
+
+The harness picks the model for each step, and a run can use any vendor's models: Claude, GPT, Gemini and open models, in one ladder. See [docs/routing.md](docs/routing.md).
+
+Choosing the model for each step:
+
+- **`Harness(route=...)`.** A function the harness asks before every model step. Without it nothing changes: the first model takes every step and the rest are backups.
+- **`ladder()`**, the default route, with models listed cheapest first. It moves a run up one rung after a failed check, an answer the verifier sent back, two invalid calls in a row, or a repeated call; it moves down one rung, once, when 80% of the dollar limit is spent. A rung is any model client, so the same model at two efforts is two rungs.
+- **`RouteMemory(path)`** remembers which rung finished each kind of task and starts later runs of that kind there. It stores a hash, not the task; it retries the cheaper model every tenth time; a changed model list starts over.
+- Each move is a `model_routed` event, a row on the live view, a note in the check after the work, and an entry in `RunResult.routes`. A checkpoint keeps the rung. A route that raises or returns nonsense is traced as `route_error` and changes nothing.
+- `claude-haiku-5-5` has a price, so a budget no longer counts it at the dearest rate.
+
+Any vendor's model, and moving between them:
+
+- **`OpenAIClient(model, base_url=, price=, effort=, params=)`** speaks the OpenAI Chat Completions format: OpenAI's models and, with `base_url`, Gemini's compatible endpoint, OpenRouter, DeepSeek, vLLM, llama.cpp, LM Studio and Ollama's `/v1`. Install with `safe-agent-harness[openai]`.
+- **`OpenAIClient(responses=True)`** uses OpenAI's Responses API, which their current reasoning models need for tools. Reasoning items are returned to the model as they came, and requests are sent with `store=False`.
+- **`unsigned=`** on `OpenAIClient` marks tool calls another vendor wrote, for Gemini 3 and later, which reject calls without a thought signature.
+- **`OllamaClient` works past the first tool call.** It sent tool definitions in Claude's shape and the whole reply object as history; it now sends Ollama's shapes, gives each call its own id, and takes `options=` (set `num_ctx` for agent work).
+- **One history for every provider.** A turn with tool calls is kept as text plus tool calls, and each adapter writes it in its own format, so a run can move from one vendor's model to another's and back. What a provider wants returned unchanged (thinking blocks, a signature on a tool call) goes back only to the API and endpoint that issued it.
+- **A checkpoint is plain JSON whatever the provider.** Before, a checkpoint taken after a real Claude reply with tool calls held SDK objects and could not be saved.
+- Arguments that are not a JSON object are answered with "invalid arguments" instead of ending the run. `audit()` reports `P7.model-not-priced` when a dollar limit is set and a model has no price.
+- A custom `ModelClient` without `api` receives the same messages as before, with one difference: a `raw` made of SDK objects now comes back as plain dicts. Set `api` to get the shared history.
+- Changed for a `monitor` or `verifier` that reads `view["messages"]`: an assistant turn with tool calls is now `{"role", "content": text, "tool_calls", "api", "raw"}`; before, `content` held the provider's raw blocks.
+- `RouteMemory` does not learn from a run that ended in an outage, the kill switch or a rate limit, or in which a backup model answered.
+
 ## 0.6.0
 
 The live view is rebuilt around a diagram of the work in layers, and three levels under it: all agents, one agent, one run.

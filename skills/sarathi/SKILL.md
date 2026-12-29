@@ -94,7 +94,8 @@ from safe_agent_harness import (
     OutputValidator, redact, scan_injection,            # P5 P8
     Tracer, MemorySink, FailureLog,                     # P9
     EvalCase, run_evals, FakeModel,                     # P10
-    AnthropicClient, OllamaClient,                      # model adapters
+    AnthropicClient, OpenAIClient, OllamaClient,        # model adapters
+    ladder, RouteMemory,                                # route= : which model takes a step
     RunResult, ToolResult, Verdict, ApprovalRequest,    # R2 R4 R6
     NotExecuted, TaskRecord, MemoryStore,               # R3 R5
     LiveView, draft_cases_from_failures,                # P9 P10
@@ -146,13 +147,14 @@ Harness(models, tools, env="production",             # or AGENT_ENV; production 
 | "What did the agent do?" | 9 | P9 | `Tracer(sink=...)`, `FailureLog(path=...)`, `LiveView` |
 | Model or prompt change, release | 10 | P10 | `EvalCase`, `run_evals(threshold=...)` |
 | Flaky tools or model outage | 1, R2 | P1, R2 | `TransientError`, `fallback=`, model list |
-| Different LLM provider | 1 | P1 | `OllamaClient` or implement `ModelClient.step()` |
+| Different LLM provider (GPT, Gemini, open models) | 1 | P1 | `OpenAIClient(model, base_url=, price=)`, `OllamaClient`, or implement `ModelClient.step()` and set `api` |
 | Agent says "done" but the task isn't | R1, R6 | R1, R6 | `verifier=`, `Verdict`, `verify_retries=` |
 | Agent repeats work, forgets, or uses stale facts | R3 | R3 | `TaskRecord`, `MemoryStore`, live lookups |
 | Run must survive a restart, timeout, or long wait | R5 | R5 | `checkpoint=`, `resume`, `reconcile=`, `NotExecuted` |
 | Several agents, parallel work, or handoffs | R7 | R7 | One `Harness` per worker, work packages |
 | Deploying to staging or production | O1, O3 | O1, O3 | `AGENT_ENV`, `env=`, `Tool(envs=...)`, `audit --env production` |
 | Model or tool outage, silent fallbacks | O2 | O2 | `breaker=CircuitBreaker()`, `RunResult.fallbacks`, kill switch |
+| Cost of a repeated task, or a small model that struggles | O2, 7 | O2, P7 | `route=ladder(memory=RouteMemory(path))`, models listed cheapest first, `RunResult.routes` |
 | A tool fetches URLs or calls the network | O3, 5 | O3, P5 | `check_url(url, allowed_hosts)`, `untrusted_output=True` |
 | Evaluate or correct a run while it happens | O4 | O4 | `monitor=`, `reviewer=`, `Judge`, `LiveView(store=...)`, `view.reviewer` |
 | Approve actions from a GUI | O4, 4 | O4, P4 | `approver=view.approver` |

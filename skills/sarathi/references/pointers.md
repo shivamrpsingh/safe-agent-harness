@@ -24,7 +24,7 @@ P-all Review checklist
 - At least two models in the list for fallback
 - Tools raise `TransientError` only for retryable failures (timeout, 429, 5xx)
 - Flaky external tools declare a `fallback`
-- New providers implement `ModelClient.step()` returning `text`, `tool_calls`, `tokens`, `raw`, plus `dollars` and `gpu_minutes`. `OllamaClient` is the local adapter (`pip install safe-agent-harness[ollama]`).
+- New providers implement `ModelClient.step()` returning `text`, `tool_calls`, `tokens`, `raw`, plus `dollars` and `gpu_minutes`. A client that sets `api` receives one history that is the same for every provider, so a run can move between vendors; `OpenAIClient` covers every server in the OpenAI format. `OllamaClient` is the local adapter (`pip install safe-agent-harness[ollama]`).
 **Mistake:** Safety rules that exist only in the system prompt.
 
 ## P2 — Narrow scope

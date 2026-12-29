@@ -16,12 +16,13 @@ from .evals import (EvalCase, EvalReport, Judge, draft_cases_from_failures, proc
 from .guards import (EgressDenied, OutputRejected, OutputValidator, check_url, redact,
                      scan_injection, wrap_tool_output)
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
-from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient
+from .models import AnthropicClient, FakeModel, ModelRefused, OllamaClient, OpenAIClient
 from .sandbox import run_in_sandbox
+from .routing import RouteMemory, ladder
 from .viz import (FileSink, LiveView, live, live_switch, save_settings, set_live, settings,
                   step_check, wire)
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "Harness", "Tool", "ToolRegistry", "tool", "Risk",
@@ -32,11 +33,11 @@ __all__ = [
     "run_in_sandbox",
     "deny_all", "allow_all", "cli_approver", "policy_approver",
     "OutputValidator", "OutputRejected", "redact", "scan_injection", "wrap_tool_output",
-    "AnthropicClient", "FakeModel", "ModelRefused", "OllamaClient",
+    "AnthropicClient", "FakeModel", "ModelRefused", "OllamaClient", "OpenAIClient",
     "RunResult",
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
     "EvalCase", "EvalReport", "run_evals", "draft_cases_from_failures",
-    "LiveView", "FileSink", "live", "live_switch", "set_live", "step_check", "wire", "settings", "save_settings",
+    "LiveView", "FileSink", "live", "live_switch", "set_live", "step_check", "wire", "settings", "save_settings", "ladder", "RouteMemory",
     "ENV_VAR", "current_env", "CircuitBreaker", "Correction", "Lessons",
     "Judge", "process_report", "EgressDenied", "check_url",
     "AuditReport", "Finding",

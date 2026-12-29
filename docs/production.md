@@ -84,6 +84,9 @@ finding. Accept a finding you have read with `--ignore ID`, and at run time with
 
 - **Models.** Pass at least two. A backup that answers is named in `RunResult.fallbacks` and
   a `model_fallback` event. Decide what your caller does with a backup's answer.
+- **Route.** `route=ladder()` treats the list as a ladder, cheapest first: it moves a run up
+  after trouble and down when the dollar limit is nearly spent. If the chosen model is down,
+  a stronger one is tried before a weaker one. See [routing.md](routing.md).
 - **Breaker.** `CircuitBreaker(threshold=5, cooldown=30)` stops calling a model or tool after
   five failures in a row, and tests it once after the cooldown. With no model left, runs end
   quickly as `error` instead of each waiting out its retries.

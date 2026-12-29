@@ -303,6 +303,11 @@ def run_findings(events: list[dict]) -> list[dict]:
         elif kind in ("tool_fallback", "model_fallback"):
             seen.setdefault("backup", []).append(f"{e.get('frm')} -> {e.get('to')}")
             first.setdefault("backup", step)
+        elif kind == "model_routed" and e.get("direction") in ("up", "down"):
+            add("model" if e["direction"] == "up" else "system", "the run was moved "
+                f"{e['direction']} to {e.get('to')}: {str(e.get('why') or '')[:100]}", "note")
+        elif kind == "route_error":
+            add("system", "the model route failed, so the run kept its model")
         elif kind == "model_failed":
             seen.setdefault(kind, []).append(str(e.get("model", "?")))
         elif kind == "idempotency_rejected":
