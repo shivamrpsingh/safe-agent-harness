@@ -39,6 +39,10 @@ turn by turn. "View as" suits it to an operator, a developer, or a product manag
 If no agent is named, run `safe-agent-harness watch` and give me the address it prints. It
 plays six demo runs and needs no API key.
 
+If I ask for the terminal, or say the page is too heavy, use `safe-agent-harness watch --term`
+(with a trace file to follow an agent). It shows one lane for each run on a shared clock and
+needs no browser. Tell me that approving an action is still done on the page or by the approver.
+
 For an agent in this repo, add a `LiveView` to its tracer, start the agent, and give me the
 address:
 

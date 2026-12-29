@@ -1,0 +1,436 @@
+"""The live view in a terminal: one lane for each run, on one shared clock.
+
+    safe-agent-harness watch --term [trace.jsonl]
+
+It reads the same events as the browser view and needs no browser and no dependency. Each
+run is a line. Across the line, time runs from left to right for every run alike, so runs
+that work at the same time sit under each other, and a run handed over by another sits
+under its caller and starts where that one called it. A mark is the most serious thing that
+happened in that slice of time. Under the lanes, the run that most needs a reader is told
+stage by stage.
+
+Nothing is drawn that was not recorded: a tool that was asked for and has not run is not a
+call, a paused tool that was passed over did not fail, and a run that waits or is still
+working is never told as ended.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import signal
+import sys
+import textwrap
+import threading
+import time
+from typing import Any, TextIO
+
+# event kind -> (mark, tone). Tones: info, good, warn, wait, bad. The mark alone says how
+# it went; color only repeats it.
+MARKS: dict[str, tuple[str, str]] = {
+    "run_start": ("▸", "info"), "run_resumed": ("▸", "info"),
+    "model_step": ("✦", "info"), "model_routed": ("↕", "info"),
+    "model_failed": ("✗", "bad"), "model_fallback": ("⇄", "warn"), "model_skipped": ("⇄", "warn"),
+    "route_error": ("✗", "bad"), "degraded": ("!", "warn"),
+    "approval_requested": ("‖", "wait"), "decision_requested": ("‖", "wait"),
+    "approval_granted": ("✓", "good"), "decision_made": ("·", "info"),
+    "approval_denied": ("✗", "bad"), "approver_error": ("✗", "bad"), "args_rejected": ("✗", "bad"),
+    "idempotency_rejected": ("✗", "bad"), "unknown_tool": ("✗", "bad"), "env_blocked": ("✗", "bad"),
+    "preflight_failed": ("✗", "bad"), "tool_skipped": ("!", "warn"),
+    "tool_submitted": ("◆", "info"), "tool_call": ("○", "info"), "tool_result": ("✓", "good"),
+    "tool_failed": ("✗", "bad"), "tool_fallback": ("⇄", "warn"), "reconciled": ("✓", "good"),
+    "reconcile_error": ("✗", "bad"), "outcome_unknown": ("?", "bad"), "output_redacted": ("!", "warn"),
+    "output_blocked": ("✗", "bad"), "injection_suspected": ("!", "warn"),
+    "eval": ("✓", "good"), "verification_failed": ("✗", "bad"), "verification_passed": ("✓", "good"),
+    "monitor_error": ("✗", "bad"), "stalled": ("!", "bad"),
+    "correction_suggested": ("↻", "warn"), "correction_applied": ("↻", "good"), "correction_rejected": ("↻", "info"),
+    "run_end": ("●", "good"), "run_error": ("■", "bad"),
+}
+RISK = {"read": "○", "write": "◇", "irreversible": "◆"}       # a tool is drawn by what it can do
+# Trouble the counts in the flow line do not speak for is told there in words: kind -> (stage, words).
+NOTES = {
+    "model_failed": ("Model", "a model call failed"), "route_error": ("Model", "routing error"),
+    "env_blocked": ("Gate", "blocked in this environment"), "preflight_failed": ("Gate", "preflight failed"),
+    "approver_error": ("Gate", "approver error"),
+    "injection_suspected": ("Tools", "injection suspected"), "reconcile_error": ("Tools", "could not reconcile"),
+    "output_blocked": ("Checks", "answer blocked"), "output_redacted": ("Checks", "answer redacted"),
+    "stalled": ("Checks", "no progress"), "monitor_error": ("Checks", "monitor error"),
+}
+LEGEND = ("▸ start  ✦ model  ○ ◇ ◆ tool: reads, writes, cannot be undone  ✓ went well  ✗ failed or refused  "
+          "‖ waits for a person  ! needs a look  ↻ correction  ⇄ backup  ● answer  ■ stopped  ─ at work")
+PLAIN = str.maketrans("▸✦↕↑↓✗⇄‖✓·◆○◇↻●■─└›“”…", ">*^^vx=|v.#o+~@X-`>\"\"~")   # for a terminal without UTF-8
+SERIOUS = ["info", "good", "warn", "wait", "bad"]
+COLOR = {"good": "32", "warn": "33", "wait": "1;33", "bad": "31", "dim": "2", "bold": "1"}
+STOPS = {  # the same words as the browser view
+    "budget": "stopped: budget reached", "stalled": "stopped: no progress",
+    "rate_limited": "stopped: rate limit reached", "disabled": "stopped: kill switch is on",
+    "output_rejected": "stopped: the answer failed a safety check",
+    "verification_failed": "stopped: the answer failed verification", "error": "stopped: internal error",
+    "truncated": "stopped: the model's reply was cut off", "empty_reply": "stopped: the model returned no answer",
+    "preflight": "stopped: the configuration is not safe for production",
+}
+WAITING = "waiting for approval"           # this view cannot answer, so it does not say "for you"
+Line = list[tuple[str, str]]                # a line is pieces of (text, tone), clipped to the width before it is colored
+
+
+def _mark(e: dict) -> tuple[str, str]:
+    kind = e.get("event", "")
+    mark, tone = MARKS.get(kind, ("·", "info"))
+    if kind in ("tool_call", "tool_submitted"):
+        mark = RISK.get(e.get("risk", ""), mark)
+    elif kind == "tool_result" and e.get("status") == "failed":
+        mark, tone = "✗", "bad"
+    elif (kind == "tool_result" and e.get("status") == "environment_failure") or (kind == "eval" and not e.get("passed")):
+        mark, tone = "!", "warn"
+    elif kind == "verification_failed" and e.get("retrying"):
+        tone = "warn"
+    elif kind == "model_routed":
+        mark = {"up": "↑", "down": "↓"}.get(e.get("direction", ""), mark)
+    elif kind == "run_end" and e.get("status") != "ok":
+        mark, tone = "■", "bad"
+    return mark, tone
+
+
+class Board:
+    """What the events say so far, run by run. Feed it events; ask it for a frame."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.last = 0.0                     # the time of the newest event
+
+    def add(self, e: dict) -> None:
+        rid, kind = e.get("trace_id"), e.get("event", "")
+        if not rid or not isinstance(rid, str):
+            return
+        try:
+            ts = float(e.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = self.last
+        self.last = max(self.last, ts)
+        r = self.runs.get(rid)
+        if r is None:                       # a run met part-way through still gets a lane
+            r = self.runs[rid] = {
+                "id": rid, "agent": str(e.get("agent") or rid[:8]), "task": e.get("task") or "", "user": e.get("user") or "",
+                "parent": e.get("parent") or "", "t0": ts, "end": 0.0, "status": "running", "stop": "", "asked": 0.0,
+                "steps": 0, "tokens": 0, "dollars": 0.0, "marks": [], "open": set(), "unsure": set(), "skipping": "",
+                "unresolved": [], "backups": 0, "verified": "", "notes": {},
+                "tally": dict.fromkeys(("calls", "failed", "skipped", "environment", "unknown", "approved", "refused",
+                                        "passed", "flagged", "fixed"), 0)}
+        mark, tone = _mark(e)
+        t, was_open, tool = r["tally"], bool(r["open"]), str(e.get("tool"))
+        if kind == "tool_failed" and r["skipping"] == tool:      # a paused tool is recorded as skipped and then as
+            mark, tone, kind = "!", "warn", "tool_passed_over"   # failed: it did not run, so it did not fail
+        r["skipping"] = tool if kind == "tool_skipped" else ""
+        r["marks"].append((ts, mark, tone))
+        if kind in NOTES:
+            stage, words = NOTES[kind]
+            if words not in r["notes"].setdefault(stage, []):
+                r["notes"][stage].append(words)
+        if kind == "run_resumed":           # it is at work again: its earlier stop is no longer how it stands
+            r.update(status="running", stop="", end=0.0, agent=str(e.get("agent") or r["agent"]), task=e.get("task") or r["task"])
+        elif kind == "model_step":
+            r["steps"], r["tokens"], r["dollars"] = e.get("step", r["steps"]), e.get("tokens", r["tokens"]), e.get("dollars", r["dollars"])
+        elif kind == "model_fallback":
+            r["backups"] += 1
+        elif kind == "tool_call":           # recorded when the tool runs, after any approval
+            t["calls"] += 1
+        elif kind == "tool_skipped":
+            t["skipped"] += 1
+        elif kind == "tool_failed" or (kind == "tool_result" and e.get("status") == "failed"):
+            t["failed"] += 1
+        elif kind == "tool_result" and e.get("status") == "environment_failure":
+            t["environment"] += 1
+        elif kind == "outcome_unknown":     # one call can be reported as unconfirmed more than once
+            r["unsure"].add(e.get("key") or tool)
+            t["unknown"] = len(r["unsure"])
+        elif kind == "approval_requested":
+            r["open"].add("tool:" + tool)
+        elif kind == "decision_requested":
+            r["open"].add(str(e.get("id")))
+        elif kind == "decision_made":
+            r["open"].discard(str(e.get("id")))
+        elif kind in ("approval_granted", "approval_denied"):
+            r["open"].discard("tool:" + tool)
+            t["approved" if kind == "approval_granted" else "refused"] += 1
+        elif kind in ("args_rejected", "idempotency_rejected", "unknown_tool"):
+            t["refused"] += 1
+        elif kind == "eval":
+            t["passed" if e.get("passed") else "flagged"] += 1
+        elif kind == "correction_applied":
+            t["fixed"] += 1
+        elif kind == "verification_failed":
+            r["verified"] = "verification failed, sent back" if e.get("retrying") else "verification failed"
+        elif kind == "verification_passed":
+            r["verified"] = "verified after a retry" if r["verified"] else "verified"
+        elif kind == "run_end":
+            r.update(status=e.get("status") or "ended", stop=e.get("stop_reason") or "", end=ts,
+                     steps=e.get("steps", r["steps"]), tokens=e.get("tokens", r["tokens"]),
+                     dollars=e.get("dollars", r["dollars"]), unresolved=e.get("unresolved") or [])
+            r["open"].clear()
+        if r["open"] and not was_open:
+            r["asked"] = ts                 # it has been waiting for a person since now
+
+    # ---------- how a run stands, in words
+    @staticmethod
+    def state(r: dict) -> tuple[str, str, str]:
+        """(mark, tone, words) for where a run stands now."""
+        if r["status"] == "running":
+            return ("‖", "wait", WAITING) if r["open"] else ("─", "info", "at work")
+        if r["status"] != "ok":
+            return "■", "bad", STOPS.get(r["stop"], "stopped")
+        if r["unresolved"]:
+            return "!", "warn", "completed with open items"
+        if r["backups"]:
+            return "!", "warn", "completed on a backup"
+        return "●", "good", "completed"
+
+    def flow(self, r: dict) -> list[tuple[str, str]]:
+        """The run stage by stage, as the browser view tells it: (stage, what happened there)."""
+        t, giver = r["tally"], self.runs.get(r["parent"])
+        waiting = r["status"] == "running" and bool(r["open"])
+
+        def told(stage: str, *parts: Any, quiet: str = "") -> tuple[str, str]:
+            return stage, ", ".join([p for p in parts if p] + r["notes"].get(stage, [])) or quiet
+
+        def some(n: int, one: str, many: str) -> str:
+            return f"{n} {one if n == 1 else many}" if n else ""
+
+        return [
+            ("Asked", giver["agent"] if giver else "another run" if r["parent"] else (r["user"] or "your code")),
+            told("Model", f"{r['steps']} turn{'' if r['steps'] == 1 else 's'}", r["backups"] and "backup used"),
+            told("Gate", waiting and WAITING, t["approved"] and f"{t['approved']} approved",
+                 t["refused"] and f"{t['refused']} refused", quiet="nothing held"),
+            told("Tools", some(t["calls"], "call", "calls"), t["failed"] and f"{t['failed']} failed",
+                 t["skipped"] and f"{t['skipped']} skipped", some(t["environment"], "environment problem", "environment problems"),
+                 t["unknown"] and f"{t['unknown']} not confirmed", quiet="none used"),
+            told("Checks", t["passed"] and f"{t['passed']} passed", t["flagged"] and f"{t['flagged']} flagged",
+                 t["fixed"] and f"{t['fixed']} corrected", r["verified"], quiet="none run"),
+            ("Outcome", ("waiting" if waiting else "not yet") if r["status"] == "running" else self.state(r)[2]),
+        ]
+
+    # ---------- one frame
+    def frame(self, width: int = 100, height: int = 30, now: float | None = None, color: bool = False,
+              utf8: bool = True, source: str = "", window: float = 60.0) -> list[str]:
+        """The lanes as lines of text, none wider than `width` and no more than `height` of them.
+
+        `window` is how many seconds the clock covers; 0 is the whole trace.
+        """
+        width, height, window = max(width, 20), max(height, 4), max(window, 0.0)
+        runs = sorted(self.runs.values(), key=lambda r: r["t0"])
+        live = [r for r in runs if r["status"] == "running"]
+        # A trace that stopped being written is read at its own last moment, not stretched to today.
+        clock = time.time() if now is None else now
+        fresh = bool(live) and clock - self.last <= 30
+        now = clock if fresh else self.last
+        waiting = sum(1 for r in live if r["open"])
+        head: list[Line] = [[(f"✦ Sarathi  {len(live) - waiting} at work · {waiting} {WAITING} · {len(runs) - len(live)} ended"
+                              + (f"   {source}" if source else ""), "bold")], []]
+        if not runs:
+            return self._emit([*head, [("  No run yet. Lanes appear here as agents start.", "dim")]], width, height, color, utf8)
+
+        lo = now - window if window else 0.0            # runs that ended before the clock begins have no lane
+        inside = [r for r in runs if (r["end"] or now) >= lo] or runs[-1:]
+        # the run that most needs a reader: one that waits, else one at work, else the newest
+        focus = next((r for r in reversed(inside) if r["status"] == "running" and r["open"]),
+                     next((r for r in reversed(inside) if r["status"] == "running"), inside[-1]))
+        cost = f"turn {focus['steps']} · {int(focus['tokens'] or 0):,} tokens · ${float(focus['dollars'] or 0):.2f}"
+        task = " ".join(str(focus["task"]).split())
+        about: list[Line] = [[], [("  ", ""), (_clip(focus["agent"], 24), "bold"), (f"  “{_clip(task, 200)}”  {cost}", "")]]
+        about += [[("  " + line, "")] for line in textwrap.wrap(" › ".join(f"{s} {t}" for s, t in self.flow(focus)), width - 4)]
+        legend: list[Line] = [[], *([("  " + line, "dim")] for line in textwrap.wrap(LEGEND, width - 4))]
+        # What does not fit goes in this order: the legend, the flow line, the line about the run, then lanes.
+        want = min(3, len(inside))
+        if height - len(head) - 1 - len(about) - len(legend) < want:
+            legend = []
+        if height - len(head) - 1 - len(about) < want:
+            about = about[:2]
+        if height - len(head) - 1 - len(about) < want:
+            about = []
+        room = height - len(head) - 1 - len(about) - len(legend)
+        shown = inside[-max(1, room):]
+        if focus not in shown:
+            shown = [focus, *shown[1:]]
+
+        ids, order, seen = {r["id"] for r in shown}, [], set()
+
+        def walk(r: dict, depth: int) -> None:          # a run handed over by another sits under it, at any depth
+            if r["id"] in seen:
+                return
+            seen.add(r["id"])
+            order.append((r, depth))
+            for c in shown:
+                if c["parent"] == r["id"]:
+                    walk(c, depth + 1)
+
+        for r in shown:
+            if r["parent"] not in ids or r["parent"] == r["id"]:
+                walk(r, 0)
+        for r in shown:                                 # two runs that name each other: neither is lost
+            walk(r, 0)
+
+        label = {r["id"]: ("  " * (depth - 1) + "└ " if depth else "") + r["agent"] for r, depth in order}
+        names = min(max(len(x) for x in label.values()), 16, width // 4)
+        words = min(max(len(self.state(r)[2]) for r, _ in order) + 2, max(8, width // 3))
+        cols = max(4, width - names - words - 6)
+        t0 = max(lo, min(r["t0"] for r, _ in order))
+        span = max(now - t0, 1e-6)
+
+        def col(ts: float) -> int:
+            return min(cols - 1, max(0, int((ts - t0) / span * cols)))
+
+        lanes: list[Line] = []
+        for r, _ in order:
+            cells = [(" ", "")] * cols
+            last = col(r["end"] or now)
+            for i in range(col(r["t0"]), last + 1):
+                cells[i] = ("─", "dim")
+            for ts, mark, tone in r["marks"]:            # the most serious thing in a slice of time wins it
+                if ts < t0:
+                    continue
+                held = cells[col(ts)][1] if cells[col(ts)][1] in SERIOUS else ""
+                if not held or SERIOUS.index(tone) >= SERIOUS.index(held):
+                    cells[col(ts)] = (mark, tone)
+            mark, tone, text = self.state(r)
+            if r["status"] == "running" and r["open"]:  # it has been waiting since it asked
+                for i in range(col(r["asked"]), last + 1):
+                    cells[i] = ("‖", "wait")
+            lanes.append([("  ", ""), (_clip(label[r["id"]], names).ljust(names), "bold" if r["status"] == "running" else ""),
+                          ("  ", ""), *cells, ("  ", ""), (_clip(mark + " " + text, words), tone)])
+        end = " now" if fresh else " last event"
+        axis = (_ago(span) + " ago ").ljust(max(cols - len(end), 0), "─")[:max(cols - len(end), 0)] + end
+        lanes.append([("  " + " " * names + "  " + axis[-cols:], "dim")])
+        return self._emit([*head, *lanes, *about, *legend], width, height, color, utf8)
+
+    @staticmethod
+    def _emit(lines: list[Line], width: int, height: int, color: bool, utf8: bool) -> list[str]:
+        out = []
+        for line in lines[:height]:
+            room, text = width, ""
+            for piece, tone in line:
+                if not utf8:                             # plain marks, and nothing a narrow encoding cannot write
+                    piece = piece.translate(PLAIN).encode("ascii", "replace").decode("ascii")
+                piece = piece[:room]
+                room -= len(piece)
+                text += f"\x1b[{COLOR[tone]}m{piece}\x1b[0m" if color and tone in COLOR and piece else piece
+            out.append(text)
+        return out
+
+
+def _clip(text: str, width: int) -> str:
+    return text if len(text) <= width else text[:max(width - 1, 0)] + "…"
+
+
+def _ago(seconds: float) -> str:
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+
+
+def _feed(board: Board, line: str) -> None:
+    try:
+        event = json.loads(line)
+    except (TypeError, ValueError):
+        return
+    if isinstance(event, dict):
+        board.add(event)
+
+
+def watch_term(trace: str | None = None, once: bool = False, window: float = 60.0,
+               out: TextIO | None = None) -> int:
+    """The `safe-agent-harness watch --term` command.
+
+    With a trace file, follow it; with none, play the built-in demo. When the output is not
+    a terminal, or with `once`, print one frame of what is there and stop.
+    """
+    out = out or sys.stdout
+    tty = out.isatty() and not once and os.environ.get("TERM") != "dumb"
+    color = tty and "NO_COLOR" not in os.environ
+    utf8 = "utf" in (getattr(out, "encoding", "") or "").lower()
+    board = Board()
+    source = f"following {os.path.basename(trace)}" if trace else "demo"
+
+    def draw() -> list[str]:
+        size = shutil.get_terminal_size((100, 30))
+        return board.frame(size.columns, size.lines, color=color, utf8=utf8, source=source, window=window)
+
+    if not tty:                              # one frame of everything there is, read here and now
+        if trace:
+            try:
+                with open(trace, encoding="utf-8") as f:
+                    for line in f:
+                        _feed(board, line)
+            except OSError as error:
+                print(f"cannot read {trace}: {error.strerror or error}", file=sys.stderr)
+                return 1
+        else:
+            from ._demo import run_demo
+            lock = threading.Lock()          # the demo's agents write from several threads
+
+            def sink(line: str) -> None:
+                with lock:
+                    _feed(board, line)
+            run_demo(sink, delay=0.05, parallel=True)
+        print("\n".join(draw()), file=out)
+        return 0
+
+    lines: queue.SimpleQueue[str] = queue.SimpleQueue()   # every event, in order; nothing is dropped
+    stop = threading.Event()
+
+    def tail() -> None:
+        offset, pending = 0, ""
+        while not stop.is_set():
+            try:
+                with open(str(trace), encoding="utf-8") as f:
+                    f.seek(offset)
+                    chunk = f.read()
+                    offset = f.tell()
+            except OSError:
+                chunk = ""
+            if chunk:
+                *whole, pending = (pending + chunk).split("\n")
+                for line in whole:
+                    lines.put(line)
+            else:
+                stop.wait(0.25)
+
+    def demo() -> None:
+        from ._demo import run_demo
+        while not stop.is_set():
+            run_demo(lines.put, delay=0.8, parallel=True)
+            stop.wait(6)
+
+    def take(wait: float) -> bool:
+        try:
+            _feed(board, lines.get(timeout=wait) if wait else lines.get_nowait())
+        except queue.Empty:
+            return False
+        while True:
+            try:
+                _feed(board, lines.get_nowait())
+            except queue.Empty:
+                return True
+
+    def ended(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, ended)     # a kill gives the screen back too
+    except ValueError:                           # not the main thread: Ctrl+C still works
+        pass
+    threading.Thread(target=tail if trace else demo, daemon=True, name="term-feed").start()
+    out.write("\x1b[?1049h\x1b[?25l")            # its own screen, no cursor; both are given back on the way out
+    try:
+        while True:
+            changed = take(1.0)                  # sleeps here until something happens
+            if changed:
+                time.sleep(0.15)                 # let a burst of events land, then draw them together
+                take(0)
+            if changed or any(r["status"] == "running" for r in board.runs.values()):   # the clock moves the lanes
+                out.write("\x1b[H" + "\x1b[K\n".join(draw()) + "\x1b[K\x1b[J")
+                out.flush()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        out.write("\x1b[?25h\x1b[?1049l")
+        out.flush()
+    return 0

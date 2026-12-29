@@ -399,7 +399,8 @@ function newRun(id, e) {
 }
 function row(r, e, kind, text, detail, mono, chip) {
   r.rows.push({ kind, text, detail: detail || "", mono: !!mono, chip: chip || "", turn: r.turn,
-                t: Math.max(0, (e.ts || r.t0) - r.t0) });
+                t: Math.max(0, (e.ts || r.t0) - r.t0),
+                ev: e.event || "", tool: e.tool || "", risk: e.risk || "", n: r.events.length });   // which event made it, for the 3D scene
 }
 function at(r, stage, note) { r.stage = stage; r.note = note || ""; }
 
@@ -621,7 +622,7 @@ const turnOpen = new Map();                // turns the reader opened or closed 
 follow = who === "developer";
 
 function go(change) {                      // a move between levels, animated where the browser can
-  const act = () => { map.pin = ""; change(); render(); };
+  const act = () => { map.pin = ""; map.run = ""; change(); render(); };
   if (document.startViewTransition && !REDUCED && detail !== "lite") document.startViewTransition(act);
   else act();
 }
@@ -928,7 +929,7 @@ function runView(r) {
 const mapBox = document.getElementById("map"), mapSvg = document.getElementById("mapLinks");
 const mapLayers = [...mapBox.querySelectorAll(".mlayer")];
 const map = { nodes: new Map(), links: new Map(), d: new Map(), seen: new Set(), dots: [], n: 0,
-              pin: "", focus: null, agent: "" };
+              pin: "", run: "", focus: null, agent: "" };
 const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : "code";
 const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code" };
 
@@ -1045,7 +1046,7 @@ function flowStep() {
     const [r, e, tq] = flow.events.shift(), mine = r.id === map.focus;
     if (now - tq > 10000) continue;          // it waited out of sight: too old to show as live
     const live = hopsOf(r, e, r.fl || (r.fl = {}), mine)
-      .map((x) => ({ key: x[0], back: !!x[1], replay: false, run: r.id, tq }));
+      .map((x) => ({ key: x[0], back: !!x[1], replay: false, run: r.id, tq, e }));
     if (live.length) { flow.hops = mine ? live : live.concat(flow.hops); flow.rested = false; }
   }
   if (!flow.hops.length) {                   // nothing is happening
@@ -1056,7 +1057,7 @@ function flowStep() {
     if (!flow.rested) { flow.rested = true; flow.timer = setTimeout(flowStep, 1600); return flowNote(); }
     const st = {};
     for (const e of r.events)
-      for (const x of hopsOf(r, e, st, true)) flow.hops.push({ key: x[0], back: !!x[1], replay: true, run: r.id, tq: now });
+      for (const x of hopsOf(r, e, st, true)) flow.hops.push({ key: x[0], back: !!x[1], replay: true, run: r.id, tq: now, e });
     flow.rested = false;
     if (!flow.hops.length) return flowNote();
   }
@@ -1076,12 +1077,12 @@ function flowStep() {
   flowNote(); drawSoon();
 }
 function flowKick() { if (!flow.timer) flow.timer = setTimeout(flowStep, 0); }
-document.addEventListener("visibilitychange", flowKick);
+document.addEventListener("visibilitychange", () => { flowKick(); drawSoon(); });
 if (window.IntersectionObserver) {           // scrolled out of sight, the diagram and the 3D scene play nothing
   const eye = new IntersectionObserver((seen) => {
     flow.seen = flow.seen || new Set();
     for (const s of seen) flow.seen[s.isIntersecting ? "add" : "delete"](s.target);
-    flowKick();
+    flowKick(); drawSoon();
   });
   eye.observe(mapBox); eye.observe(document.getElementById("sceneSlot"));
 }
@@ -1105,7 +1106,7 @@ function toAsks() {                        // to the question that waits, with t
 }
 function clickAgent(name) {                // first click brings its loop into focus, the next opens it
   if (nav.level !== "fleet" || map.agent === name) return openAgent(name);
-  map.pin = name; render();
+  map.pin = name; map.run = ""; render();
 }
 
 function drawMap(all) {
@@ -1126,6 +1127,10 @@ function drawMap(all) {
     f = cur && pool.includes(cur) && cur.status === "running" && quiet < 30 ? cur   // stay with a run while it works
       : pool.find((r) => r.asks.some((a) => a.open)) || pool.slice().reverse().find((r) => r.status === "running")
         || pool[pool.length - 1];
+    // A run the reader chose in the 3D scene stays in focus for as long as it is shown there.
+    const own = runs.get(map.run);
+    if (!own || !sceneOn || detail === "lite" || !order.slice(-8).includes(own.id)) map.run = "";
+    else if (nav.level === "fleet" || own.agent === nav.agent) f = own;
   }
   map.focus = f.id; map.agent = f.agent;
   document.getElementById("mapHint").textContent = "In focus: " + f.agent + ", \u201c" + short(f.task || f.id, 60)
@@ -1147,7 +1152,7 @@ function drawMap(all) {
         s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
         toAsks);
   mnode("harness", H[0], H[1], "core", "Harness", runsText(s.n) + ", " + s.tokens.toLocaleString() + " tokens",
-        () => { map.pin = ""; render(); }, "Harness: click to follow the work as it happens");
+        () => { map.pin = ""; map.run = ""; render(); }, "Harness: click to follow the work as it happens");
   mnode("g:checks", fx(COLS[3]), Y.harness, "guard" + (flagged ? " warn" : ""), "Checks",
         flagged ? runsText(flagged) + " flagged" : "nothing flagged");
   mnode("g:trace", fx(COLS[4]), Y.harness, "guard", "Trace",
@@ -1342,7 +1347,7 @@ addEventListener("resize", () => { if (!queued) { queued = true; requestAnimatio
   detailBox.addEventListener("change", () => {
     detail = detailBox.value; saved("sarathi.detail", BASE + ":" + detail); motionShow(); showScene(); render();
   });
-  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); });
+  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); render(); });
   showScene();
 })();
 

@@ -269,6 +269,17 @@ def page_gaps() -> list[str]:
     return sorted(emitted - shown)
 
 
+def scene_gaps() -> list[str]:
+    """Event kinds the harness emits that the 3D scene has no drawing for."""
+    from ._live_scene import SCENE
+    here = Path(__file__).parent
+    emitted = {kind for name in ("core.py", "viz.py")
+               for kind in re.findall(r'(?:\.event\(\s*[\w.]+,|\bsay\()\s*"(\w+)"', (here / name).read_text(encoding="utf-8"))}
+    table = re.search(r"const KIND = \{(.*?)\};", SCENE, re.S)
+    drawn = set(re.findall(r"(\w+):", table.group(1))) if table else set()
+    return sorted(emitted - drawn)
+
+
 def run_case(case: Case) -> dict:
     agent = case.make()
     agent.reviewer = lambda fix: False          # nobody is at the page during a self-check
@@ -303,6 +314,9 @@ def selfeval() -> dict:
     gaps = page_gaps()
     rows.append({"name": "the page shows every event kind", "split": "dev", "problem": True,
                  "ok": not gaps, "why": "no page case for: " + ", ".join(gaps) if gaps else ""})
+    undrawn = scene_gaps()
+    rows.append({"name": "the 3D scene has a drawing for every event kind", "split": "dev", "problem": True,
+                 "ok": not undrawn, "why": "no drawing for: " + ", ".join(undrawn) if undrawn else ""})
 
     def score(pick) -> float:
         chosen = [r for r in rows if pick(r)]
