@@ -182,6 +182,7 @@ happened; without one, the outcome is reported as unknown and listed in `unresol
 
 ```bash
 safe-agent-harness watch                # plays six demo runs, no API key
+safe-agent-harness watch --term         # the same runs in this terminal: no browser, no server
 python examples/live_view.py            # the support agent, step by step
 ```
 
@@ -199,11 +200,25 @@ The page opens with a diagram of the work in five layers, top to bottom:
 5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
    tool it is allowed to use but has not called is dashed.
 
-Click an agent to bring its loop into focus; click it again, or a step, to open it. The
-diagram moves only when the work does: a dot travels along a link when a run starts, the
-model is asked, or a tool is called, and a link to a running agent is drawn as moving dashes.
-Each node is one element that is moved, not redrawn, so the motion costs little; "Detail:
-lite" or the system's reduced-motion setting turns it off.
+Click an agent to bring its loop into focus; click it again, or a step, to open it.
+
+The work is shown moving in its real order and direction. Each event is a few hops along
+the links, played one after another: down from who asked, through the harness and the agent,
+round the loop to the tool, and back up with the answer. A run that took ten milliseconds
+still takes a few seconds to watch. Every link carries an arrowhead, so the direction is
+there when nothing moves.
+
+Between events, the run in focus is played again as far as it has got, with hollow dots and
+a note beside the diagram ("Replaying the last run of ...", or "... so far" for a run that is
+still working or waiting for you), so a replay is not taken for live work.
+Only what happened is played: a call stopped at the gate turns back there, and a run that
+was stopped never reaches Answer. The 3D scene plays the same hop at the same moment.
+
+"Pause motion" stops everything that moves by itself; so do "Detail: lite" and the system's
+reduced-motion setting. A hidden tab, or a diagram scrolled out of sight, plays nothing. One
+dot moves at a time, by transform only: a replay measured about 1.5% of one core in the
+browser (about 5% with the 3D scene open, which redraws about 19 times a second), and
+nothing on the machine that runs your agents.
 
 Under the diagram the page has three levels, and a trail at the top to move between them:
 
@@ -220,9 +235,60 @@ Under the diagram the page has three levels, and a trail at the top to move betw
 
 "View as" changes what is open first: an operator starts at all agents, a developer at the
 latest run with every turn open and the raw events, and a product manager sees outcomes and
-cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. The
-3D scene of agents around the harness is an extra: the "3D scene" button fetches it, and it
-draws only while a run is moving. A question that waits for a person is shown at every level.
+cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. A
+question that waits for a person is shown at every level.
+
+#### The 3D scene
+
+The "3D scene" button fetches a second view of the same work, drawn by hand on a canvas with
+no library.
+
+![The 3D scene: the run in focus faces the reader, with its steps on a ring around it](docs/live-scene.png)
+
+It has three levels. Above the harness are the places runs come from. The harness is the hub
+of a wheel, and the latest eight runs sit on its rim. Under the run you are reading, on the
+floor, are the tools it may use.
+
+- **One run is told at a time.** A run that is not open wears its trace as a thin band, one
+  segment for each step, thicker where a step needs a look or went wrong. The run in focus,
+  or the one you point at, opens: its band becomes a ring with a mark for every step, in
+  order, starting on the side that faces the harness, with a gap and a number where each
+  turn begins. Each mark shows an icon for its kind: a model step, a tool by what it can do,
+  the gate, a wait for a person, a check, a correction, a move to another model, a stop, the
+  answer. "What the shapes and icons mean" lists them. A band or ring holds the latest 36
+  steps; the row under the picture has all of them.
+- **Under the picture, the same runs on one clock.** Each run is a lane, and time runs from
+  left to right for all of them alike, so runs that work at the same time sit under each
+  other, and a run handed over by another sits under its caller and starts where it was
+  called. A mark is a step at the moment it was recorded; a dashed bar is a run waiting for
+  a person. Click a name to hold that run in focus.
+- **Then the run in focus, as a developer reads it.** A few plain sentences say who
+  asked, what it ran, what was flagged or refused, and how it ended. Then its flow, stage by
+  stage: Asked, Model, Gate, Tools, Checks, Outcome, each with what happened there and a
+  color for how it went. Choose a stage to pick out its steps in the ring and in the row.
+  Both are counted from the run's own recorded steps: a tool that was asked for and has not
+  run is not counted as a call, a paused tool that was skipped is not a failed call, and a
+  run that waits is never told as finished. When a stage is colored for trouble the counts do
+  not cover, it says what happened in the event's own words.
+- **A run's face says where it is**, and its rim how it stands: at the model, at the gate, in
+  a tool, waiting for you, stopped, or answered.
+- **Point at anything** for what it is: a run's task, turn, tokens and cost; a tool's risk and
+  how often it ran; a step's text. The other runs step back while you do.
+- **Click a run to trace it.** It turns to face you and stays in focus, here and in the layer
+  diagram, until you click the harness or "Follow the latest work". Click it again, or any
+  step, to open it. Drag to turn and tilt, pinch or use the buttons to zoom.
+- **The steps are also a row of buttons** under the picture, grouped by turn, for a keyboard or
+  a screen reader. A step and its mark light each other up, and during a replay the row and
+  the ring show how far it has played. With the pointer on the picture every step is shown in
+  full.
+
+The scene opens once with the hub bursting and each run flying out to its seat in the order
+it started. That takes under a second, holds nothing up, and any press or key ends it. After
+that the scene sways a little about the run in focus while something happens, and holds still
+under the pointer. It draws on every frame only while a run is at work; a replay, or a run
+that only waits for a person, is drawn about 19 times a second. "Pause motion" and the
+system's reduced-motion setting stop everything that moves by itself, and nothing is drawn
+while the scene is out of view.
 
 Give each agent a name with `Harness(..., name="billing")`. To watch your own agent, pass a
 `LiveView` to the tracer:
@@ -240,6 +306,43 @@ another process, write events with `Tracer(FileSink("trace.jsonl"))` and run
 `safe-agent-harness watch trace.jsonl`. The server listens on this machine only. Trace
 events are redacted (emails, card numbers, keys) before they reach any sink, but they still
 contain tool arguments and results, so do not expose the page publicly.
+
+### In a terminal
+
+```bash
+safe-agent-harness watch --term                 # the demo
+safe-agent-harness watch --term trace.jsonl     # an agent in another process
+```
+
+```text
+✦ Sarathi  2 at work · 1 waiting for approval · 2 ended   following trace.jsonl
+
+  support   ▸─────✦─────○──────✗─────⇄──────○─────✓──────✦─────‖‖‖‖‖‖‖‖‖‖‖‖‖‖‖‖  ‖ waiting for approval
+  └ ledger                ▸────✦─────○─────✓──────●                               ● completed
+  billing                   ▸─────✦──────○─────✓──────✦─────◆─────✓─────✦──────  ─ at work
+  tracker                                   ▸─────✦──────○─────✓──────✦─────○──  ─ at work
+  batch                                                     ▸─────✦──────○────■   ■ stopped: budget reached
+            40 s ago ──────────────────────────────────────────────────────── now
+
+  support  “Order A1 arrived broken, please refund it.”  turn 3 · 450 tokens · $0.06
+  Asked your code › Model 3 turns › Gate waiting for approval › Tools 2 calls, 1 failed › Checks none run ›
+  Outcome waiting
+```
+
+Each run is a lane, and time runs from left to right for every lane alike. Runs that work at
+the same time sit under each other, and a run handed over by another sits under its caller and
+starts where it was called. A mark is the most serious thing that happened in that slice of
+time: a model step, a tool by what it can do, a wait for a person, a failure, a check, a stop.
+Under the lanes, the run that most needs a reader is told stage by stage, as in the browser
+view. In a small terminal the legend goes first, then the stage line; the lanes stay.
+
+It needs no browser, no server and no dependency. It draws only when an event arrives, and once
+a second while a run is at work. The mark itself says how a step went, so it reads without
+color; `NO_COLOR` turns color off, and a terminal without UTF-8 gets plain characters. When the
+output is not a terminal, or with `--once`, it prints one frame and stops, which suits a log or
+a CI job. `--window 120` sets how many seconds the lanes cover (0 for the whole trace).
+Approving an action is done in the browser view or by your approver, not here, so a run that
+waits is shown as "waiting for approval".
 
 ### Approve and correct from the page
 
@@ -555,6 +658,7 @@ class MyModel:
 | `safe-agent-harness selfeval` | Plays 46 scripted runs, with and without problems, and says how many the live view's checks judge correctly. `--min 0.95` fails below a score; `--json` for machines |
 | `safe-agent-harness report trace.jsonl` | Counts stops, failures, fallbacks, denials, and corrections across runs, and says what to look at first. `--json` for machines |
 | `safe-agent-harness watch [trace.jsonl]` | Opens the live view on a demo, or on a trace file another process is writing |
+| `safe-agent-harness watch --term [trace.jsonl]` | The same runs as lanes in the terminal; `--once` prints one frame |
 | `safe-agent-harness evals-from-failures failures.jsonl` | Drafts eval cases from logged failures |
 | `safe-agent-harness init` | Installs the Sarathi skill and commands into a repo |
 

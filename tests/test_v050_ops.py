@@ -271,6 +271,14 @@ def test_on_another_address_every_request_needs_the_token():
         assert e.value.code == 403
         with urllib.request.urlopen(base + "snapshot.json?token=" + v.token, timeout=5) as r:
             assert r.status == 200
+        # the two calls the page makes on load carry the token with their own parameter
+        for path in ("snapshot.json?ids=1", "events?once=1&from=0"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + path, timeout=5)
+            assert e.value.code == 403
+        for path in (f"snapshot.json?token={v.token}&ids=1", f"events?token={v.token}&once=1&from=0"):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                assert r.status == 200
     finally:
         v.close()
 

@@ -29,6 +29,7 @@ put it behind your own TLS and sign-in. Standard library only.
 
 from __future__ import annotations
 
+import gzip
 import hmac
 import json
 import os
@@ -125,6 +126,11 @@ class LiveView:
     def events(self) -> list[dict]:
         with self._cond:
             return list(self._events)
+
+    def _backlog(self) -> tuple[int, list[dict]]:
+        """The id of the first event still held, and every event from it on."""
+        with self._cond:
+            return self._base, list(self._events)
 
     def tee(self, other: Callable[[str], None]) -> Callable[[str], None]:
         """A sink that feeds this view and `other`, for when you already have a trace backend."""
@@ -292,7 +298,15 @@ class LiveView:
                            b"ok" if found else b"no such decision, or already answered")
 
             def _send(self, status: int, content_type: str, body: bytes) -> None:
+                # A long history is mostly repeated field names: it shrinks about twenty
+                # times, and costs less to send than it did as one message for each event.
+                packed = len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
+                if packed:
+                    body = gzip.compress(body, 3)
                 self.send_response(status)
+                if packed:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
@@ -320,16 +334,20 @@ class LiveView:
                                       default=str).encode("utf-8")
                     self._send(200, "application/json", body)
                 elif path == "/snapshot.json":
-                    body = json.dumps(view.events, default=str).encode("utf-8")
-                    self._send(200, "application/json", body)
+                    base, events = view._backlog()
+                    # ids=1: the page's first load, with the id to carry on from on /events
+                    whole = {"base": base, "events": events} if "ids=1" in query.split("&") else events
+                    self._send(200, "application/json", json.dumps(whole, default=str).encode("utf-8"))
                 elif path == "/events":
-                    self._stream(once="once=1" in query)
+                    self._stream(query, once="once=1" in query)
                 else:
                     self._send(404, "text/plain; charset=utf-8", b"not found")
 
-            def _stream(self, once: bool) -> None:
-                try:
-                    cursor = int(self.headers.get("Last-Event-ID", "-1")) + 1
+            def _stream(self, query: str, once: bool) -> None:
+                start = [p[5:] for p in query.split("&") if p.startswith("from=")]
+                try:        # a browser that reconnects says where it got to; a first call may too
+                    cursor = int(self.headers["Last-Event-ID"]) + 1 \
+                        if "Last-Event-ID" in self.headers else int(start[0]) if start else 0
                 except ValueError:
                     cursor = 0
                 self.send_response(200)

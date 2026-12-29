@@ -125,3 +125,274 @@ def test_the_demo_can_run_its_agents_side_by_side():
     assert {e["agent"] for e in starts} == {"support", "billing", "tracker", "payments", "fixer",
                                             "batch"}
     assert any(e.get("planned") for e in v.events if e["event"] == "model_step")
+
+
+def test_the_history_loads_in_one_compressed_download_and_the_stream_carries_on_from_it(view):
+    import gzip as gz
+    import urllib.request
+
+    for n in range(40):
+        view(json.dumps({"event": "run_start", "trace_id": f"t{n}", "task": "a task that repeats", "ts": 1.0}))
+    ask = urllib.request.Request(view.url + "snapshot.json?ids=1", headers={"Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(ask) as res:
+        packed = res.read()
+        assert res.headers["Content-Encoding"] == "gzip"
+    past = json.loads(gz.decompress(packed))
+    assert past["base"] == 0 and len(past["events"]) == 40
+    assert len(packed) < len(json.dumps(past)) / 4                   # far smaller on the wire
+    with urllib.request.urlopen(view.url + "snapshot.json") as res:   # as before for other callers
+        assert res.headers["Content-Encoding"] is None and len(json.loads(res.read())) == 40
+
+    view(json.dumps({"event": "run_end", "trace_id": "t0", "status": "ok", "ts": 2.0}))
+    with urllib.request.urlopen(view.url + "events?once=1&from=40") as res:
+        sent = res.read().decode()
+    assert sent.count("data: ") == 1 and "id: 40" in sent and "run_end" in sent
+    with urllib.request.urlopen(view.url + "events?once=1") as res:   # no place given: everything
+        assert res.read().decode().count("data: ") == 41
+
+
+def test_the_page_plays_the_work_in_order_and_says_when_it_is_a_replay(view):
+    import urllib.request
+
+    with urllib.request.urlopen(view.url) as res:
+        page = res.read().decode()
+    for needed in ("function flowStep", "hopsOf(", "the last run of ", " so far", 'id="motionBtn"',
+                   "loop:model>checks", 'snapshot.json" + query("ids=1")'):
+        assert needed in page
+    with urllib.request.urlopen(view.url + "scene.js") as res:
+        assert "flow.hop" in res.read().decode()
+
+
+def test_the_history_download_and_the_stream_agree_after_old_events_are_dropped():
+    v = LiveView(keep=5)
+    v.serve(port=0)
+    try:
+        for n in range(12):
+            v(json.dumps({"event": "run_start", "trace_id": f"t{n}", "ts": 1.0}))
+        past = json.loads(get(v.url + "snapshot.json?ids=1"))
+        assert past["base"] == 7 and [e["trace_id"] for e in past["events"]] == [f"t{n}" for n in range(7, 12)]
+        nxt = past["base"] + len(past["events"])
+        v(json.dumps({"event": "run_end", "trace_id": "t11", "ts": 2.0}))
+        assert get(v.url + f"events?once=1&from={nxt}").count("data: ") == 1      # only what is new
+        assert get(v.url + "events?once=1&from=nonsense").count("data: ") == 5    # a bad place: everything held
+        # a browser that reconnects says where it got to, and that wins over the address
+        ask = urllib.request.Request(v.url + "events?once=1&from=0", headers={"Last-Event-ID": str(nxt - 1)})
+        with urllib.request.urlopen(ask, timeout=5) as r:
+            assert r.read().decode().count("data: ") == 1
+    finally:
+        v.close()
+
+
+NODE = __import__("shutil").which("node")
+STUBS = """
+const REDUCED = false, detail = "standard", saved = () => "", source = (r) => r.source || "code";
+const note = { textContent: "" }, document = { hidden: false, getElementById: () => note };
+const runs = new Map(), played = [], map = { focus: null, d: { has: () => true } };
+let queued = false; const drawSoon = () => {}, travel = (key, back, dur, replay) => played.push({ key, back, replay });
+const setTimeout = () => 1, clearTimeout = () => {};
+"""
+
+
+def flow_js(script: str) -> dict:
+    """Run the page's own sequencer in Node, with the browser stubbed out."""
+    import subprocess
+
+    from safe_agent_harness._live_page import PAGE
+    code = PAGE[PAGE.index("const flow = {"):PAGE.index("function flowKick()")]
+    out = subprocess.run([NODE, "-e", STUBS + code + script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_flow_plays_only_what_happened():
+    got = flow_js("""
+      const r = { id: "a", agent: "refunds" }, keys = (events) => { const st = {}; return events.flatMap((e) => hopsOf(r, e, st, true).map((x) => x[0] + (x[1] ? "<" : ">"))); };
+      console.log(JSON.stringify({
+        done: keys([{ event: "run_start" }, { event: "model_step", tool_calls: ["lookup"] }, { event: "tool_call", tool: "lookup" },
+                    { event: "tool_result", tool: "lookup" }, { event: "model_step" }, { event: "run_end", status: "ok" }]),
+        denied: keys([{ event: "run_start" }, { event: "model_step", tool_calls: ["refund"] }, { event: "approval_denied", tool: "refund" },
+                      { event: "model_step", tool_calls: ["refund"] }, { event: "run_end", status: "stopped" }]),
+        resumed: keys([{ event: "run_resumed" }]),
+        other: hopsOf(r, { event: "tool_call", tool: "refund" }, {}, false),
+      }));""")
+    assert got["done"] == ["s>h:code>", "h>a:refunds>", "a>loop>", "loop:model>gate>", "loop:gate>tool>", "loop>t:lookup>",
+                           "loop>t:lookup<", "loop:tool>checks>", "loop:back>", "loop:model>checks>",
+                           "loop:checks>answer>", "a>loop<", "h>a:refunds<", "s>h:code<"]
+    # stopped at the gate: back from the gate, no tool, no trip round the loop, and no answer
+    assert got["denied"] == ["s>h:code>", "h>a:refunds>", "a>loop>", "loop:model>gate>", "loop:model>gate<",
+                             "a>loop<", "h>a:refunds<", "s>h:code<"]
+    assert got["resumed"] == ["h>a:refunds>", "a>loop>"]            # nobody asked again
+    assert got["other"] == []                                       # the loop drawn is another run's
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_a_replay_stays_with_its_run_and_a_live_step_names_its_own_run():
+    got = flow_js("""
+      const ev = [{ event: "run_start" }, { event: "model_step", tool_calls: ["refund"] }, { event: "tool_call", tool: "refund" },
+                  { event: "tool_result", tool: "refund" }, { event: "model_step" }, { event: "run_end", status: "ok" }];
+      runs.set("a", { id: "a", agent: "alpha", status: "ok", events: ev });
+      runs.set("b", { id: "b", agent: "beta", status: "ok", events: [{ event: "run_start" }, { event: "run_end", status: "stopped" }] });
+      const out = {};
+      map.focus = "a"; flowStep(); flowStep(); flowStep();          // the pause, then two hops of a's replay
+      out.first = played.map((p) => p.key + ":" + p.replay); out.noteA = note.textContent;
+      map.focus = "b"; played.length = 0; flowStep();               // the reader clicks another agent
+      out.afterClick = played.length; out.left = flow.hops.length;
+      flowStep(); flowStep(); flowStep();
+      out.second = played.map((p) => p.key); out.noteB = note.textContent; out.runB = flow.hop.run;
+      // something happens in run a while b is in focus: it is live, it is a's, and b's replay carries on after it
+      flow.live = true; played.length = 0; mapEvent(runs.get("a"), { event: "model_step", ts: 0 }); flowStep();
+      out.live = played.map((p) => p.key + ":" + p.replay); out.liveRun = flow.hop.run; out.noteLive = note.textContent;
+      flowStep(); out.then = flow.hop.replay + ":" + flow.hop.run;
+      flow.paused = true; flowStep(); out.paused = [flow.hops.length, flow.events.length, note.textContent];
+      console.log(JSON.stringify(out));""")
+    assert got["first"] == ["s>h:code:true", "h>a:alpha:true"] and got["noteA"] == "Replaying the last run of alpha"
+    assert got["afterClick"] == 0 and got["left"] == 0              # none of a's steps on b's diagram
+    assert got["second"] == ["s>h:code", "h>a:beta"] and got["runB"] == "b"
+    assert got["noteB"] == "Replaying the last run of beta"
+    assert got["live"] == ["h>a:alpha:false"] and got["liveRun"] == "a" and got["noteLive"] == "Live"
+    assert got["then"] == "true:b"
+    assert got["paused"] == [0, 0, "Motion is off"]
+
+
+def test_the_3d_scene_has_a_drawing_for_every_event_kind(monkeypatch):
+    from safe_agent_harness import _live_scene, selfeval
+
+    assert selfeval.scene_gaps() == []
+    monkeypatch.setattr(_live_scene, "SCENE", _live_scene.SCENE.replace('stalled: "stop",', ""))
+    assert selfeval.scene_gaps() == ["stalled"]                  # a kind without a drawing is caught
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_scene_loads_beside_the_page_and_names_only_drawings_it_has(tmp_path):
+    import subprocess
+
+    from safe_agent_harness._live_page import PAGE
+    from safe_agent_harness._live_scene import SCENE
+    # both scripts share one scope in the browser: a name declared twice would stop the scene loading
+    both = tmp_path / "both.js"
+    both.write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")] + SCENE.replace('"use strict";', ""))
+    out = subprocess.run([NODE, "--check", str(both)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+
+    table = SCENE[SCENE.index("const ICON = {"):SCENE.index("function svgIcon")]
+    out = subprocess.run([NODE, "-e", table + """
+      const r = { risks: { pay: "irreversible" }, events: [{}, { direction: "down" }] };
+      const named = [...Object.values(KIND), ...Object.values(STAGE), ...LEGEND.map((x) => x[0])];
+      console.log(JSON.stringify({
+        missing: named.filter((name) => !ICON[name]),
+        unexplained: [...new Set(Object.values(KIND))].filter((name) => !LEGEND.some((x) => x[0] === name)),
+        tools: [iconOf({ ev: "tool_call", risk: "write" }, r), iconOf({ ev: "tool_call", tool: "pay" }, r), iconOf({ ev: "tool_call" }, r)],
+        ends: [iconOf({ ev: "run_end", kind: "good" }, r), iconOf({ ev: "run_end", kind: "bad" }, r)],
+        checks: [iconOf({ ev: "eval", kind: "good" }, r), iconOf({ ev: "eval", kind: "warn" }, r), iconOf({ ev: "tool_result", kind: "bad" }, r)],
+        moved: iconOf({ ev: "model_routed", n: 2 }, r), unknown: iconOf({ ev: "something_new" }, r),
+      }));"""], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got["missing"] == [] and got["unexplained"] == []        # every icon exists, and the legend explains it
+    assert got["tools"] == ["write", "bolt", "read"]               # a tool is drawn by what it can do
+    assert got["ends"] == ["answer", "stop"] and got["checks"] == ["check", "flag", "no"]
+    assert got["moved"] == "down" and got["unknown"] == "dot"
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_a_step_remembers_the_event_that_made_it():
+    got = flow_js("""
+      const row = eval(PAGE_ROW);
+      const r = { rows: [], events: [{}, {}, {}], turn: 2, t0: 10 };
+      row(r, { event: "tool_call", tool: "refund", risk: "irreversible", ts: 12.5 }, "info", "Running refund");
+      console.log(JSON.stringify(r.rows[0]));""".replace("PAGE_ROW", json.dumps("(" + _row_source() + ")")))
+    assert (got["ev"], got["tool"], got["risk"], got["n"], got["turn"], got["t"]) == ("tool_call", "refund", "irreversible", 3, 2, 2.5)
+
+
+def _row_source() -> str:
+    from safe_agent_harness._live_page import PAGE
+    return PAGE[PAGE.index("function row(r, e, kind"):PAGE.index("function at(r, stage")].strip()
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_every_event_kind_belongs_to_one_stage_of_the_flow():
+    import subprocess
+
+    from safe_agent_harness._live_scene import SCENE
+    table = SCENE[SCENE.index("const ICON = {"):SCENE.index("function tally")]
+    out = subprocess.run([NODE, "-e", table + """
+      console.log(JSON.stringify({
+        unplaced: Object.keys(KIND).filter((k) => !FLOW.some((f) => f[3].includes(k))),
+        twice: FLOW.flatMap((f) => f[3]).filter((k, i, all) => all.indexOf(k) !== i),
+        icons: FLOW.map((f) => f[2]).filter((name) => !ICON[name]),
+        answer: [stageOf("output_blocked"), stageOf("tool_skipped"), stageOf("something_new")] }));"""],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got["unplaced"] == [] and got["twice"] == [] and got["icons"] == []
+    assert got["answer"] == ["checks", "tools", "model"]      # a check on the answer is a check; a tool not run is about tools
+
+
+SCENE_RUN = """
+const ev = (id, event, more) => onEvent({ trace_id: id, event, ts: nowS(), ...more });
+sceneOn = true; detail = "full";
+const tools = [{ name: "lookup", risk: "read" }, { name: "refund", risk: "irreversible" }], out = {};
+const step = (id, n, calls) => ev(id, "model_step", { step: n, tokens: 10 * n, dollars: 0.01 * n, model: "m", tool_calls: calls || [] });
+// a: lookup worked once, was asked for again while paused, and a paused model was passed over
+ev("a", "run_start", { agent: "alpha", task: "look", tools, user: "live-view" });
+step("a", 1, ["lookup"]); ev("a", "tool_call", { tool: "lookup", risk: "read" }); ev("a", "tool_result", { tool: "lookup", status: "ok" });
+step("a", 2, ["lookup"]); ev("a", "tool_skipped", { tool: "lookup" }); ev("a", "tool_failed", { tool: "lookup", error: "paused" });
+ev("a", "model_skipped", { model: "big" }); step("a", 3);
+ev("a", "run_end", { status: "ok", stop_reason: "completed", steps: 3, tokens: 30, dollars: 0.03 });
+// b: handed over by a, asked for a refund, and an approver that is not this page has not answered
+ev("b", "run_start", { agent: "beta", task: "pay it back.", tools, user: "live-view", parent: "a" });
+step("b", 1, ["refund"]); ev("b", "approval_requested", { tool: "refund" });
+frames(120);                                   // the opening plays out
+const told = (id) => ({ story: storyOf(runs.get(id)), flow: Object.fromEntries(flowOf(runs.get(id)).map((f) => [f.id, f.tone + ": " + f.text])) });
+out.focus = map.focus; out.a = told("a"); out.b = told("b"); out.nan = bad.length;
+out.state = document.getElementById("traceState").textContent;
+out.lanes = document.getElementById("lanes").children.map((x) => x.children[0].textContent + "|" + x.children[0].className);
+out.quiet = scene.hits.filter((s) => s.quiet).length;
+out.beads = scene.hits.filter((s) => s.bead !== undefined && s.id !== map.focus).length;   // a closed ring has no step to hit
+// point at the other run: its ring opens and stays open
+const run = scene.hits.find((s) => s.id === "a" && !s.quiet && s.bead === undefined && !s.tool);
+scene.px = run.x; scene.py = run.y; scene.inside = true; drawSoon();
+let flips = 0, last = "";
+for (let i = 0; i < 240; i++) { frame(); const cur = JSON.stringify(scene.hover && [scene.hover.id, scene.hover.bead]); if (i > 80 && cur !== last) flips++; last = cur; }
+out.hover = { flips, open: scene.glow.get("a"), beads: scene.hits.filter((s) => s.bead !== undefined && s.id === "a").length };
+scene.inside = false; scene.px = scene.py = -99; scene.hover = null; drawSoon(); frames(60);
+// pause: nothing draws by itself, and a run that starts is drawn at its seat at once
+flow.paused = true; drawSoon(); frames(30); out.pausedFrames = frames(200);
+// a run held in focus is let go when the scene is hidden
+flow.paused = false; scene.pick("a"); frames(3); out.held = map.run;
+detail = "lite"; render(); frames(3); out.heldInLite = map.run;
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_scene_draws_real_events_and_says_only_what_they_support(tmp_path):
+    import subprocess
+
+    from safe_agent_harness._live_page import PAGE
+    from safe_agent_harness._live_scene import SCENE
+    (tmp_path / "page.js").write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")], encoding="utf-8")
+    (tmp_path / "scene.js").write_text(SCENE, encoding="utf-8")
+    (tmp_path / "run.js").write_text(SCENE_RUN, encoding="utf-8")
+    harness = __import__("pathlib").Path(__file__).with_name("scene_harness.js")
+    out = subprocess.run([NODE, str(harness), *(str(tmp_path / n) for n in ("page.js", "scene.js", "run.js"))],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got["nan"] == 0 and got["focus"] == "b"
+    a, b = got["a"], got["b"]
+    # the one call worked: the second was never run, and no backup answered
+    assert a["flow"]["tools"] == "warn: 1 call, 1 skipped" and a["flow"]["model"].startswith("warn: 3 turns, Model big is paused")
+    assert "A paused tool was not run." in a["story"] and "failed" not in a["story"] and "backup" not in a["story"]
+    assert a["story"].endswith("Completed.") and a["flow"]["end"] == "good: Completed"
+    # asked for is not ran, and a run that waits is not told as working or ended
+    assert b["flow"]["tools"] == "info: none used" and b["flow"]["gate"] == "wait: waiting for an approval"
+    assert b["flow"]["end"] == "info: waiting" and b["flow"]["ask"] == "info: alpha"
+    assert b["story"] == "alpha handed this to beta: \u201cpay it back.\u201d In one turn it ran no tool. It is waiting for an approval now."
+    assert got["state"].startswith("Waiting for an approval.")
+    assert got["lanes"][:2] == ["alpha|lname", "beta|lname child"]        # the run handed over sits under its caller
+    assert got["quiet"] >= 1 and got["beads"] == 0
+    assert got["hover"]["flips"] == 0 and got["hover"]["open"] > 0.99 and got["hover"]["beads"] > 0
+    assert got["pausedFrames"] == 0
+    assert got["held"] == "a" and got["heldInLite"] == ""

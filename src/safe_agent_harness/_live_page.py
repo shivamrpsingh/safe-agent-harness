@@ -215,7 +215,9 @@ body.lite .agent, body.lite .bar > i { transition: none; }
 #map path.live { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; animation: march 0.9s linear infinite; }
 #map path.unused { stroke-dasharray: 3 4; opacity: 0.6; }
 #map path.call { stroke: var(--accent); stroke-dasharray: 2 4; }
-#map path.flow { marker-end: url(#arr); }
+#mapLinks > path { marker-end: url(#arr); }
+#mapLinks > path.unused { marker-end: none; }
+#map path.skip { stroke: var(--accent-hi); stroke-dasharray: 1 4; }
 #map marker path { fill: var(--accent-hi); stroke: none; }
 @keyframes march { to { stroke-dashoffset: -9; } }
 .band { position: absolute; left: 0; right: 0; border: 1px solid var(--hairline); border-radius: 10px;
@@ -256,9 +258,13 @@ button.mnode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .mnode.irreversible.used { border-color: var(--critical); border-width: 2px; }
 .mnode.turnlabel { width: auto; min-height: 0; border: 0; border-radius: 6px; padding: 1px 8px; font-size: 11.5px;
   color: var(--ink-2); background: color-mix(in srgb, var(--accent) 3%, var(--surface)); }
-.mdot { position: absolute; left: 0; top: 0; z-index: 2; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--accent); opacity: 0; offset-rotate: 0deg; pointer-events: none; }
+.mdot { position: absolute; left: -4px; top: -4px; z-index: 2; width: 8px; height: 8px; border-radius: 50%;
+  box-sizing: border-box; background: var(--accent); opacity: 0; will-change: transform, opacity; pointer-events: none; }
+.mdot.replay { background: var(--surface); border: 2px solid var(--accent); }   /* hollow: not happening now */
+.flownote { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+.flownote .btn { padding: 2px 10px; font-size: 12px; }
 body.lite #map .mnode, body.lite #map .mnode::after, body.lite #map path { transition: none !important; animation: none !important; }
+body.still #map .mnode, body.still #map .mnode::after, body.still #map path, body.still .pulse { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
   #map .mnode, #map .mnode::after, #map path { transition: none !important; animation: none !important; }
 }
@@ -300,7 +306,9 @@ body.lite #map .mnode, body.lite #map .mnode::after, body.lite #map path { trans
   </div>
   <div id="askBar" role="status" hidden></div>
   <div class="card" id="mapCard" hidden>
-    <div class="maphead"><h2>Layers of the work</h2><span class="hint" id="mapHint"></span></div>
+    <div class="maphead"><h2>Layers of the work</h2><span class="hint" id="mapHint"></span>
+      <span class="flownote"><span id="flowNote" aria-live="off"></span>
+        <button class="btn" id="motionBtn" type="button">Pause motion</button></span></div>
     <div id="map" role="group" aria-label="Layers of the work, top to bottom: who asks, the harness and its guards, the agents, the loop of the run in focus, and its tools">
       <div class="band" style="top:0;height:56px"><span>1 Who asks<small id="mapStage"></small></span></div>
       <div class="band core" style="top:78px;height:64px"><span>2 Harness<small>guards every step</small></span></div>
@@ -391,7 +399,8 @@ function newRun(id, e) {
 }
 function row(r, e, kind, text, detail, mono, chip) {
   r.rows.push({ kind, text, detail: detail || "", mono: !!mono, chip: chip || "", turn: r.turn,
-                t: Math.max(0, (e.ts || r.t0) - r.t0) });
+                t: Math.max(0, (e.ts || r.t0) - r.t0),
+                ev: e.event || "", tool: e.tool || "", risk: e.risk || "", n: r.events.length });   // which event made it, for the 3D scene
 }
 function at(r, stage, note) { r.stage = stage; r.note = note || ""; }
 
@@ -613,7 +622,7 @@ const turnOpen = new Map();                // turns the reader opened or closed 
 follow = who === "developer";
 
 function go(change) {                      // a move between levels, animated where the browser can
-  const act = () => { map.pin = ""; change(); render(); };
+  const act = () => { map.pin = ""; map.run = ""; change(); render(); };
   if (document.startViewTransition && !REDUCED && detail !== "lite") document.startViewTransition(act);
   else act();
 }
@@ -920,7 +929,7 @@ function runView(r) {
 const mapBox = document.getElementById("map"), mapSvg = document.getElementById("mapLinks");
 const mapLayers = [...mapBox.querySelectorAll(".mlayer")];
 const map = { nodes: new Map(), links: new Map(), d: new Map(), seen: new Set(), dots: [], n: 0,
-              todo: [], pin: "", focus: null, agent: "" };
+              pin: "", run: "", focus: null, agent: "" };
 const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : "code";
 const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code" };
 
@@ -953,33 +962,143 @@ const down = (a, b) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + ((a[1
 const dip = (a, b, by) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + (a[1] + by) + ","
                           + b[0] + " " + (b[1] + by) + "," + b[0] + " " + (b[1] + 20);
 
-function travel(key, back) {               // one dot along one link
-  const d = map.d.get(key);
-  if (!d || REDUCED || detail === "lite" || document.hidden) return;
+// One dot along one link. The path is sampled into a few points and the dot is moved with
+// transform and opacity only, which the browser animates off the main thread: a dot that
+// followed the path itself cost about twenty times as much while nothing else happened.
+function travel(key, back, dur, replay) {
   let dot = map.dots[map.n % 10];
-  if (!dot) { dot = h("i", { class: "mdot" }); mapBox.append(dot); map.dots.push(dot); }
+  if (!dot) { dot = h("i", {}); mapBox.append(dot); map.dots.push(dot); }
   map.n++;
-  dot.style.offsetPath = 'path("' + d + '")';
+  dot.className = replay ? "mdot replay" : "mdot";
   dot.getAnimations().forEach((a) => a.cancel());
-  const from = back ? "100%" : "0%", to = back ? "0%" : "100%";
-  dot.animate([{ offsetDistance: from, opacity: 1 }, { offsetDistance: to, opacity: 1, offset: 0.9 },
-               { offsetDistance: to, opacity: 0 }], { duration: 750, easing: "ease-in-out" });
+  const path = map.links.get(key), len = path.getTotalLength(), frames = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10, eased = t * t * (3 - 2 * t), at = path.getPointAtLength(len * (back ? 1 - eased : eased));
+    frames.push({ transform: "translate(" + at.x.toFixed(1) + "px," + at.y.toFixed(1) + "px)", opacity: i === 10 ? 0 : 1 });
+  }
+  dot.animate(frames, { duration: dur });
 }
-// Which links an event moves along. A backlog that is replayed on load does not animate.
-// shortcut: compares the event's time with this machine's clock, so a page watched from another machine with a clock a few seconds off shows no dots.
-function mapEvent(r, e) {
-  if (document.hidden || Math.abs(Date.now() / 1000 - (e.ts || 0)) > 3 || map.todo.length > 11) return;
-  const link = "h>a:" + r.agent, mine = r.id === map.focus;
+
+// ---------------------------------------------------------------- the flow
+// Each event is a few hops along the links, and hops are played one after another, so the
+// work is seen moving in its real order and direction: down from who asked to the tool,
+// and back up with the answer. A run that took ten milliseconds still takes seconds to
+// watch. When nothing is working, the run in focus is played again with hollow dots, and
+// the note beside the diagram says so. One timer and one dot at a time: nothing is drawn
+// frame by frame, and nothing runs while the tab is hidden or motion is paused.
+const flow = { events: [], hops: [], timer: 0, hop: null, rested: false, seen: null, live: false,
+               paused: saved("sarathi.motion") === "off" };
+const motionOff = () => REDUCED || detail === "lite" || flow.paused;
+const away = () => document.hidden || !!(flow.seen && !flow.seen.size);
+
+// The links one event moves along, as [key, back]. Only what happened is played: a call
+// stopped at the gate turns back there, and a run that was stopped never reaches Answer.
+// st remembers, for one run, whether the last turn got as far as the checks.
+function hopsOf(r, e, st, mine) {
+  const link = "h>a:" + r.agent, asked = "s>h:" + source(r);
   switch (e.event) {
     case "run_start": case "run_resumed":
-      if (!r.parent) map.todo.push(["s>h:" + source(r)]);
-      map.todo.push([link]); break;
-    case "model_step": map.todo.push(mine ? [r.steps > 1 ? "loop:back" : "a>loop"] : [link]); break;
-    case "tool_call": if (mine) map.todo.push(["loop>t:" + e.tool]); break;
-    case "tool_result": case "tool_failed": if (mine) map.todo.push(["loop>t:" + e.tool, true]); break;
-    case "run_end": map.todo.push([link, true]); break;
+      return [...(r.parent || e.event === "run_resumed" ? [] : [[asked]]), [link], ...(mine ? [["a>loop"]] : [])];
+    case "model_step": {
+      if (!mine) return [[link]];
+      const hops = st.checked ? [["loop:back"]] : [];
+      st.checked = !(e.tool_calls || []).length;
+      return st.checked ? [...hops, ["loop:model>checks"]] : hops;    // an answer goes to the checks
+    }
+    case "approval_denied": case "args_rejected": case "idempotency_rejected": case "unknown_tool":
+      return mine ? [["loop:model>gate"], ["loop:model>gate", true]] : [];
+    case "tool_call": return mine ? [["loop:model>gate"], ["loop:gate>tool"], ["loop>t:" + e.tool]] : [];
+    case "tool_result": case "tool_failed":
+      if (!mine) return [];
+      st.checked = true;
+      return [["loop>t:" + e.tool, true], ["loop:tool>checks"]];
+    case "run_end":
+      return [...(mine ? [...(e.status === "ok" ? [["loop:checks>answer"]] : []), ["a>loop", true]] : []),
+              [link, true], ...(r.parent ? [] : [[asked, true]])];
   }
+  return [];
 }
+// The history that loads with the page is not played as if it were happening now.
+// shortcut: if that load fails and the stream sends the history, old events are told from new by this machine's clock, so a page watched from a machine with a clock a few seconds off plays only the replay.
+function mapEvent(r, e) {
+  if (motionOff() || (!flow.live && Math.abs(Date.now() / 1000 - (e.ts || 0)) > 3)) return;
+  flow.events.push([r, e, performance.now()]);
+  if (flow.events.length > 40) flow.events.shift();            // far behind: the oldest are not played
+  if (flow.rested) { clearTimeout(flow.timer); flow.timer = 0; flow.rested = false; }   // do not sit out the pause before a replay
+}
+function flowNote() {
+  const hop = flow.hop, r = hop && runs.get(hop.run);
+  const text = motionOff() ? "Motion is off" : !hop || !r ? ""
+    : !hop.replay ? (hop.t0 - hop.tq > 3000 ? "Live, a few seconds behind" : "Live")
+    : "Replaying " + (r.status === "running" ? "the run of " + r.agent + " so far" : "the last run of " + r.agent);
+  const note = document.getElementById("flowNote");
+  if (note.textContent !== text) note.textContent = text;       // written only when it changes
+}
+function flowStep() {
+  flow.timer = 0; flow.hop = null;
+  if (motionOff()) { flow.events = []; flow.hops = []; return flowNote(); }
+  if (away()) return flowNote();             // coming back into view, or to the tab, starts it again
+  if (queued) { flow.timer = setTimeout(flowStep, 30); return; }   // after the diagram has the new run in focus
+  const now = performance.now();
+  // What is happening now is played before a replay. An event of the run in focus ends the
+  // replay of that run; an event of another run is played and the replay then carries on.
+  while (flow.events.length && (!flow.hops.length || flow.hops[0].replay)) {
+    const [r, e, tq] = flow.events.shift(), mine = r.id === map.focus;
+    if (now - tq > 10000) continue;          // it waited out of sight: too old to show as live
+    const live = hopsOf(r, e, r.fl || (r.fl = {}), mine)
+      .map((x) => ({ key: x[0], back: !!x[1], replay: false, run: r.id, tq, e }));
+    if (live.length) { flow.hops = mine ? live : live.concat(flow.hops); flow.rested = false; }
+  }
+  if (!flow.hops.length) {                   // nothing is happening
+    const r = runs.get(map.focus);
+    if (!r) return flowNote();
+    // A run that is working or waiting is replayed as far as it has got; where it is now
+    // stays marked on its node.
+    if (!flow.rested) { flow.rested = true; flow.timer = setTimeout(flowStep, 1600); return flowNote(); }
+    const st = {};
+    for (const e of r.events)
+      for (const x of hopsOf(r, e, st, true)) flow.hops.push({ key: x[0], back: !!x[1], replay: true, run: r.id, tq: now, e });
+    flow.rested = false;
+    if (!flow.hops.length) return flowNote();
+  }
+  const hop = flow.hops.shift();
+  // A replay belongs to the run it was made from, and a step inside the loop to the run
+  // whose loop is drawn: neither is played on another run's diagram.
+  if (hop.run !== map.focus && (hop.replay || !/^(s>h|h>a):/.test(hop.key))) {
+    if (hop.replay) flow.hops = flow.hops.filter((x) => !x.replay);
+    flow.timer = setTimeout(flowStep, 0); return;
+  }
+  if (!map.d.has(hop.key)) { flow.timer = setTimeout(flowStep, 0); return; }   // a link the diagram does not show
+  const waiting = flow.hops.filter((x) => !x.replay).length + flow.events.length * 3;
+  hop.dur = hop.replay ? 640 : waiting > 24 ? 160 : waiting > 8 ? 320 : 520;   // catch up when far behind
+  travel(hop.key, hop.back, hop.dur, hop.replay);
+  hop.t0 = performance.now(); flow.hop = hop;
+  flow.timer = setTimeout(flowStep, hop.dur * 0.85);
+  flowNote(); drawSoon();
+}
+function flowKick() { if (!flow.timer) flow.timer = setTimeout(flowStep, 0); }
+document.addEventListener("visibilitychange", () => { flowKick(); drawSoon(); });
+if (window.IntersectionObserver) {           // scrolled out of sight, the diagram and the 3D scene play nothing
+  const eye = new IntersectionObserver((seen) => {
+    flow.seen = flow.seen || new Set();
+    for (const s of seen) flow.seen[s.isIntersecting ? "add" : "delete"](s.target);
+    flowKick(); drawSoon();
+  });
+  eye.observe(mapBox); eye.observe(document.getElementById("sceneSlot"));
+}
+// "Pause motion" stops everything that moves by itself: the dots, the moving dashes and
+// halos, the status pulse, and the turning of the 3D scene.
+const motionBtn = document.getElementById("motionBtn");
+function motionShow() {
+  motionBtn.hidden = REDUCED || detail === "lite";             // motion is already off: nothing to pause
+  motionBtn.textContent = flow.paused ? "Play motion" : "Pause motion";
+  document.body.classList.toggle("still", flow.paused);
+}
+motionBtn.addEventListener("click", () => {
+  flow.paused = !flow.paused; saved("sarathi.motion", flow.paused ? "off" : "on");
+  motionShow(); flowKick(); drawSoon();
+});
+motionShow();
 function toAsks() {                        // to the question that waits, with the keyboard too
   const box = document.getElementById("asks"), first = box.querySelector("textarea, button.btn");
   box.scrollIntoView({ block: "center", behavior: REDUCED ? "auto" : "smooth" });
@@ -987,7 +1106,7 @@ function toAsks() {                        // to the question that waits, with t
 }
 function clickAgent(name) {                // first click brings its loop into focus, the next opens it
   if (nav.level !== "fleet" || map.agent === name) return openAgent(name);
-  map.pin = name; render();
+  map.pin = name; map.run = ""; render();
 }
 
 function drawMap(all) {
@@ -1008,6 +1127,10 @@ function drawMap(all) {
     f = cur && pool.includes(cur) && cur.status === "running" && quiet < 30 ? cur   // stay with a run while it works
       : pool.find((r) => r.asks.some((a) => a.open)) || pool.slice().reverse().find((r) => r.status === "running")
         || pool[pool.length - 1];
+    // A run the reader chose in the 3D scene stays in focus for as long as it is shown there.
+    const own = runs.get(map.run);
+    if (!own || !sceneOn || detail === "lite" || !order.slice(-8).includes(own.id)) map.run = "";
+    else if (nav.level === "fleet" || own.agent === nav.agent) f = own;
   }
   map.focus = f.id; map.agent = f.agent;
   document.getElementById("mapHint").textContent = "In focus: " + f.agent + ", \u201c" + short(f.task || f.id, 60)
@@ -1029,7 +1152,7 @@ function drawMap(all) {
         s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
         toAsks);
   mnode("harness", H[0], H[1], "core", "Harness", runsText(s.n) + ", " + s.tokens.toLocaleString() + " tokens",
-        () => { map.pin = ""; render(); }, "Harness: click to follow the work as it happens");
+        () => { map.pin = ""; map.run = ""; render(); }, "Harness: click to follow the work as it happens");
   mnode("g:checks", fx(COLS[3]), Y.harness, "guard" + (flagged ? " warn" : ""), "Checks",
         flagged ? runsText(flagged) + " flagged" : "nothing flagged");
   mnode("g:trace", fx(COLS[4]), Y.harness, "guard", "Trace",
@@ -1077,6 +1200,9 @@ function drawMap(all) {
     if (i) mlink("loop:" + LOOP[i - 1] + ">" + key,
                  "M" + (lp[LOOP[i - 1]][0] + 56) + " " + Y.loop + "L" + (lp[key][0] - 57) + " " + Y.loop, "flow");
   });
+  // an answer needs no tool: it goes from the model over the gate and the tool to the checks
+  mlink("loop:model>checks", "M" + lp.model[0] + " " + (Y.loop - 21) + "C" + lp.model[0] + " " + (Y.loop - 46) + ","
+        + lp.checks[0] + " " + (Y.loop - 46) + "," + lp.checks[0] + " " + (Y.loop - 21), "skip");
   mlink("a>loop", down(pos[f.agent], lp.model), f.status === "running" ? "live" : "focus");
   mlink("loop:back", dip(lp.checks, lp.model, 54), "flow");
   mnode("loop:turn", (lp.model[0] + lp.checks[0]) / 2, Y.loop + 45, "turnlabel",
@@ -1113,7 +1239,7 @@ function drawMap(all) {
   }
   if (lost) map.nodes.get("a:" + f.agent).focus();
   for (const [key, p] of map.links) if (!map.seen.has("L" + key)) { p.remove(); map.links.delete(key); map.d.delete(key); }
-  for (const [key, back] of map.todo.splice(0)) travel(key, back);
+  flowKick();
 }
 
 function render() {
@@ -1219,9 +1345,9 @@ addEventListener("resize", () => { if (!queued) { queued = true; requestAnimatio
     render();
   });
   detailBox.addEventListener("change", () => {
-    detail = detailBox.value; saved("sarathi.detail", BASE + ":" + detail); showScene(); render();
+    detail = detailBox.value; saved("sarathi.detail", BASE + ":" + detail); motionShow(); showScene(); render();
   });
-  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); });
+  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); render(); });
   showScene();
 })();
 
@@ -1247,9 +1373,12 @@ addEventListener("resize", () => { if (!queued) { queued = true; requestAnimatio
   });
 })();
 
+// The history comes as one compressed download and is applied in one pass; the stream then
+// carries only what is new. If that download fails, the stream sends everything, as before.
 let lastId = -1;
+const query = (more) => (location.search ? location.search + "&" : "?") + more;
 function connect() {
-  const es = new EventSource("events" + location.search);
+  const es = new EventSource("events" + query("from=" + (lastId + 1)));
   const conn = document.getElementById("conn"), text = document.getElementById("connText");
   es.onopen = () => { conn.classList.add("on"); text.textContent = "Live"; };
   es.onerror = () => { conn.classList.remove("on"); text.textContent = "Reconnecting"; };
@@ -1260,7 +1389,15 @@ function connect() {
     try { onEvent(JSON.parse(m.data)); } catch (err) { /* skip a malformed event */ }
   };
 }
-connect();
+fetch("snapshot.json" + query("ids=1"))
+  .then((res) => res.ok ? res.json() : Promise.reject(res.status))
+  .then((past) => {
+    lastId = past.base + past.events.length - 1;      // set first: the stream must not send these again
+    for (const e of past.events) { try { onEvent(e); } catch (err) { /* skip a malformed event */ } }
+    flow.live = true;                                 // from here on, what the stream sends is happening now
+  })
+  .catch(() => {})
+  .then(connect);
 </script>
 </body>
 </html>
