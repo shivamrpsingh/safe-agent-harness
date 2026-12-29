@@ -40,6 +40,7 @@ document.getElementById("sceneSlot").innerHTML = `<div class="card" id="sceneCar
     <span><svg width="14" height="14"><circle cx="7" cy="7" r="4" fill="none" stroke="#257de0" stroke-width="1.5" stroke-dasharray="2 2"/></svg>about to run</span>
     <span><svg width="14" height="14"><circle cx="7" cy="7" r="4.5" fill="#257de0"/></svg>running</span>
     <span><svg width="14" height="14"><path d="M4 2v10M10 2v10" stroke="#f18a59" stroke-width="2"/></svg>waiting for approval</span>
+    <span><svg width="14" height="14"><circle cx="7" cy="7" r="3.5" fill="none" stroke="#257de0" stroke-width="2"/></svg>replay, not live</span>
   </div>
 </div>`;
 // ---------------------------------------------------------------- scene
@@ -207,11 +208,31 @@ function drawScene() {
       } });
     });
 
+    // the hop the diagram is playing now, live or replayed: the same dot, on this run's links
+    const hop = flow.hop;
+    if (hop && hop.run === r.id) {
+      const t = Math.min(1, (performance.now() - hop.t0) / hop.dur), p = hop.back ? 1 - ease(t) : ease(t);
+      const tool = hop.key.startsWith("loop>t:") && spots[hop.key.slice(7)];
+      const ends = tool ? [tool.from || a, tool] : hop.key.startsWith("h>a:") ? [P(CORE), a] : null;
+      draws.push({ z: -95, f: () => {
+        ctx.lineWidth = 2; ctx.strokeStyle = C.accent; ctx.fillStyle = hop.replay ? C.surface : C.accent;
+        ctx.beginPath();
+        if (ends) {
+          ctx.arc(ends[0].x + (ends[1].x - ends[0].x) * p, ends[0].y + (ends[1].y - ends[0].y) * p, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {                                  // a step inside the loop: the agent pulses, dashed in a replay
+          ctx.arc(a.x, a.y, radius + 4 + t * 10, 0, Math.PI * 2); ctx.globalAlpha = 0.6 * (1 - t);
+          if (hop.replay) ctx.setLineDash([3, 4]);
+        }
+        ctx.stroke(); ctx.globalAlpha = 1; ctx.setLineDash([]);
+      } });
+    }
+
     // the agent itself
     const o = outcome(r);
     draws.push({ z: a.z - 0.01, f: () => {
       if (sel) { ctx.beginPath(); ctx.arc(a.x, a.y, radius + 5, 0, Math.PI * 2); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); }
-      if (running && !REDUCED && !window.SARATHI_FREEZE) {
+      if (running && !REDUCED && !flow.paused && !window.SARATHI_FREEZE) {
         const beat = (now * 0.9) % 1;
         ctx.beginPath(); ctx.arc(a.x, a.y, radius + 4 + beat * 12, 0, Math.PI * 2);
         ctx.strokeStyle = C.accent; ctx.globalAlpha = 0.5 * (1 - beat); ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1;
@@ -248,11 +269,14 @@ function drawScene() {
   draws.sort((m, k) => k.z - m.z).forEach((d) => d.f());
   labels.forEach((l) => write(...l));
 
-  // it turns only while something is happening, then holds still and costs nothing
+  // It turns at full rate while something is happening. While the last run is replayed it
+  // keeps turning at the same speed on far fewer frames, and with motion off it holds still.
   const moving = shown.some((r) => r.status === "running" || now - (r.tEnd || 0) < 2.5);
-  if (!window.SARATHI_FREEZE && !scene.drag && moving) {
-    if (!REDUCED) scene.yaw += 0.0016;
-    drawSoon();
+  const hop = flow.hop && performance.now() - flow.hop.t0 < flow.hop.dur + 80;
+  if (!window.SARATHI_FREEZE && !scene.drag && !flow.paused && (moving || hop)) {
+    if (!REDUCED) scene.yaw += moving ? 0.0016 : 0.004;
+    if (moving) drawSoon();
+    else if (!scene.wait) scene.wait = setTimeout(() => { scene.wait = 0; drawSoon(); }, 42);
   }
 }
 

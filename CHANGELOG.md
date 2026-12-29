@@ -4,6 +4,12 @@
 
 The harness picks the model for each step, and a run can use any vendor's models: Claude, GPT, Gemini and open models, in one ladder. See [docs/routing.md](docs/routing.md).
 
+The live view, in motion and over a network:
+
+- **The work is shown moving in order.** Each event is a few hops along the links of the diagram, played one after another, where before all the dots of a run fired at once and a fast run was over before it could be seen. Every link has an arrowhead, and an answer that needs no tool has its own path from the model to the checks.
+- **Something always moves, and says what it is.** Between events, the run in focus is replayed as far as it has got, with hollow dots and a note that says it is a replay. Only what happened is played: a call stopped at the gate turns back there, and a stopped run never reaches Answer. The 3D scene plays the same hop. "Pause motion" stops everything that moves by itself, as do reduced motion and "Detail: lite"; a hidden tab or a diagram scrolled away plays nothing.
+- **The page loads the history in one compressed download**, then listens for what is new. With 18,200 events: 6.7 s to 0.5 s on a 5 Mbit/s link, 22 s to 1.4 s on a slow one, and less server work than before. `/snapshot.json?ids=1` and `/events?from=<id>` are the two calls it uses; replies over 1 KB are gzipped for clients that accept it.
+
 Choosing the model for each step:
 
 - **`Harness(route=...)`.** A function the harness asks before every model step. Without it nothing changes: the first model takes every step and the rest are backups.

@@ -205,6 +205,35 @@ irreversible action, or Approve, edit, and Reject for a correction.
 `runs.jsonl`, `failures.jsonl`, and `lessons.jsonl` grow without bound. Rotate them or ship
 them to your log platform with a retention period that fits the data in them.
 
+## The live view over a network
+
+The page loads the history in one compressed download and then listens only for what is
+new. Measured in headless Chrome with 18,200 events held (close to the default `keep` of
+20,000):
+
+| Link | Before 0.7.0 | Now |
+|---|---|---|
+| This machine | 0.3 s | 0.1 s |
+| 5 Mbit/s, 80 ms delay | 6.7 s | 0.5 s |
+| 1.5 Mbit/s, 150 ms delay | 22 s | 1.4 s |
+
+The server does less work than before for one page load: one JSON body and one pass of
+gzip (about 30 ms) against 18,200 separate messages (about 60 ms before the writes).
+
+What is not built, in the order it would pay off, each with the sign that it is needed:
+
+1. **Send summaries, not history.** The server keeps the reduced state of each finished run
+   and sends events only for runs that are open or recent; an older run's events are
+   fetched when someone opens it. Needed when `keep` is raised well past 20,000 or the
+   first load passes a second again.
+2. **List only what fits.** "One agent" draws every run of the agent: about 15 ms for an
+   update with 220 runs. Needed when one agent passes a few hundred runs on the page.
+3. **Update, not rebuild.** The cards under the diagram are rebuilt on every update; the
+   diagram already moves its own elements. Needed when updates arrive faster than the page
+   can draw them (it draws at most once a frame, so today events are batched, not lost).
+4. **Cache the page.** The page is sent in full on every load because it carries the
+   token. Splitting the token out would let the browser keep the rest.
+
 ## Gaps that are still yours
 
 The library is honest about these. Each is a real limit for a multi-instance deployment.

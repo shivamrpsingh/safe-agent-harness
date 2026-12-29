@@ -199,11 +199,25 @@ The page opens with a diagram of the work in five layers, top to bottom:
 5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
    tool it is allowed to use but has not called is dashed.
 
-Click an agent to bring its loop into focus; click it again, or a step, to open it. The
-diagram moves only when the work does: a dot travels along a link when a run starts, the
-model is asked, or a tool is called, and a link to a running agent is drawn as moving dashes.
-Each node is one element that is moved, not redrawn, so the motion costs little; "Detail:
-lite" or the system's reduced-motion setting turns it off.
+Click an agent to bring its loop into focus; click it again, or a step, to open it.
+
+The work is shown moving in its real order and direction. Each event is a few hops along
+the links, played one after another: down from who asked, through the harness and the agent,
+round the loop to the tool, and back up with the answer. A run that took ten milliseconds
+still takes a few seconds to watch. Every link carries an arrowhead, so the direction is
+there when nothing moves.
+
+Between events, the run in focus is played again as far as it has got, with hollow dots and
+a note beside the diagram ("Replaying the last run of ...", or "... so far" for a run that is
+still working or waiting for you), so a replay is not taken for live work.
+Only what happened is played: a call stopped at the gate turns back there, and a run that
+was stopped never reaches Answer. The 3D scene plays the same hop at the same moment.
+
+"Pause motion" stops everything that moves by itself; so do "Detail: lite" and the system's
+reduced-motion setting. A hidden tab, or a diagram scrolled out of sight, plays nothing. One
+dot moves at a time, by transform only: a replay measured about 1.5% of one core in the
+browser (about 5% with the 3D scene open, which redraws about 19 times a second), and
+nothing on the machine that runs your agents.
 
 Under the diagram the page has three levels, and a trail at the top to move between them:
 
