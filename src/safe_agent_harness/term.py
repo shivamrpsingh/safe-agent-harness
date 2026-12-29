@@ -389,8 +389,8 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
     view = {"window": max(window, 0.0), "keys": False}
 
     def draw() -> list[str]:
-        size = shutil.get_terminal_size((100, 30))
-        return board.frame(size.columns, size.lines, color=color, utf8=utf8, source=source,
+        size = shutil.get_terminal_size((100, 30))      # before Python 3.11 a terminal that reports no size gives 0
+        return board.frame(size.columns or 100, size.lines or 30, color=color, utf8=utf8, source=source,
                            window=view["window"], keys=bool(view["keys"]))
 
     if not tty:                              # one frame of everything there is, read here and now
