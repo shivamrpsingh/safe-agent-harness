@@ -92,7 +92,7 @@ def test_a_line_that_is_not_json_is_ignored():
 
 def test_the_demo_shows_each_way_a_run_can_end():
     v = LiveView()
-    results = run_demo(v, delay=0)
+    results = run_demo(v, delay=0, demo="endings")
     assert [r.stop_reason for r in results] == ["completed", "completed", "stalled", "completed",
                                                 "completed", "budget"]
     assert results[0].status == "ok" and "[REDACTED:email]" in results[0].answer
@@ -118,7 +118,7 @@ def test_the_page_draws_the_agents_and_lists_what_each_is_about_to_do(view):
 
 def test_the_demo_can_run_its_agents_side_by_side():
     v = LiveView()
-    results = run_demo(v, delay=0, parallel=True)
+    results = run_demo(v, delay=0, parallel=True, demo="endings")
     assert sorted(r.stop_reason for r in results) == ["budget", "completed", "completed",
                                                       "completed", "completed", "stalled"]
     starts = [e for e in v.events if e["event"] == "run_start"]
@@ -187,7 +187,7 @@ NODE = __import__("shutil").which("node")
 STUBS = """
 const REDUCED = false, detail = "standard", saved = () => "", source = (r) => r.source || "code";
 const note = { textContent: "" }, document = { hidden: false, getElementById: () => note };
-const runs = new Map(), played = [], map = { focus: null, d: { has: () => true } };
+const runs = new Map(), played = [], map = { focus: null, d: { has: () => true }, up: {}, alias: {} };
 let queued = false; const drawSoon = () => {}, travel = (key, back, dur, replay) => played.push({ key, back, replay });
 const setTimeout = () => 1, clearTimeout = () => {};
 """
@@ -350,12 +350,12 @@ out.state = document.getElementById("traceState").textContent;
 out.lanes = document.getElementById("lanes").children.map((x) => x.children[0].textContent + "|" + x.children[0].className);
 out.quiet = scene.hits.filter((s) => s.quiet).length;
 out.beads = scene.hits.filter((s) => s.bead !== undefined && s.id !== map.focus).length;   // a closed ring has no step to hit
-// point at the other run: its ring opens and stays open
+// point at the other run: it lifts, and no second dial opens beside the one on stage
 const run = scene.hits.find((s) => s.id === "a" && !s.quiet && s.bead === undefined && !s.tool);
 scene.px = run.x; scene.py = run.y; scene.inside = true; drawSoon();
 let flips = 0, last = "";
 for (let i = 0; i < 240; i++) { frame(); const cur = JSON.stringify(scene.hover && [scene.hover.id, scene.hover.bead]); if (i > 80 && cur !== last) flips++; last = cur; }
-out.hover = { flips, open: scene.glow.get("a"), beads: scene.hits.filter((s) => s.bead !== undefined && s.id === "a").length };
+out.hover = { flips, open: scene.glow.get("alpha"), lift: scene.lift.get("alpha"), beads: scene.hits.filter((s) => s.bead !== undefined && s.id === "a").length };
 scene.inside = false; scene.px = scene.py = -99; scene.hover = null; drawSoon(); frames(60);
 // pause: nothing draws by itself, and a run that starts is drawn at its seat at once
 flow.paused = true; drawSoon(); frames(30); out.pausedFrames = frames(200);
@@ -393,6 +393,137 @@ def test_the_scene_draws_real_events_and_says_only_what_they_support(tmp_path):
     assert got["state"].startswith("Waiting for an approval.")
     assert got["lanes"][:2] == ["alpha|lname", "beta|lname child"]        # the run handed over sits under its caller
     assert got["quiet"] >= 1 and got["beads"] == 0
-    assert got["hover"]["flips"] == 0 and got["hover"]["open"] > 0.99 and got["hover"]["beads"] > 0
+    assert got["hover"]["flips"] == 0 and got["hover"]["lift"] > 0.9 and got["hover"]["open"] == 0 and got["hover"]["beads"] == 0
     assert got["pausedFrames"] == 0
     assert got["held"] == "a" and got["heldInLite"] == ""
+
+
+MAP_RUN = """
+const ev = (id, event, more) => onEvent({ trace_id: id, event, ts: nowS(), ...more });
+const out = {}, cc = { user: "you", source: "Claude Code", tools: [] };
+ev("s", "run_start", { agent: "fix tax rounding", task: "fix it", ...cc });
+ev("s", "model_step", { step: 1, tokens: 10, model: "claude-fable-5-2", tool_calls: ["Agent"] });
+ev("k1", "run_start", { agent: "Map the code", task: "map", parent: "s", ...cc });
+ev("k1", "model_step", { step: 1, tokens: 5, model: "us.anthropic.claude-haiku-5-5-20260101-v1:0", tool_calls: ["Grep"] });
+ev("k1", "tool_call", { tool: "Grep", risk: "read" });
+ev("k2", "run_start", { agent: "Review the fix", task: "review", parent: "s", ...cc });
+ev("k2", "model_step", { step: 1, tokens: 5, model: "claude-opus-5-6", tool_calls: [] });
+ev("k2", "run_end", { status: "ok", stop_reason: "completed", steps: 1, tokens: 5, dollars: 0 });
+frames(120);
+const text = (k) => { const n = map.nodes.get(k); return n ? n.children.map((c) => c.textContent).join("|") : null; };
+out.focus = runs.get(map.focus).agent;
+out.nodes = [...map.nodes.keys()].sort();
+out.links = [...map.links.keys()].sort();
+out.hub = text("harness"); out.kid = text("a:Map the code"); out.done = text("a:Review the fix");
+out.pill = text("m:us.anthropic.claude-haiku-5-5-20260101-v1:0");
+out.up = map.up; out.loop = ["model", "gate", "tool", "checks", "answer"].filter((k) => map.nodes.has("loop:" + k));
+out.tool = text("t:Grep"); out.band = document.getElementById("mapHubName").textContent;
+map.model = "claude-opus-5-6"; render(); frames(4);
+out.dim = out.nodes.filter((k) => k.startsWith("a:") && map.nodes.get(k).className.includes("off"));
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_a_coding_swarm_is_drawn_as_a_tree_with_its_models_and_no_guards_it_does_not_have(tmp_path):
+    import subprocess
+
+    from safe_agent_harness._live_page import PAGE
+    from safe_agent_harness._live_scene import SCENE
+    (tmp_path / "page.js").write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")], encoding="utf-8")
+    (tmp_path / "scene.js").write_text(SCENE, encoding="utf-8")
+    (tmp_path / "run.js").write_text(MAP_RUN, encoding="utf-8")
+    harness = __import__("pathlib").Path(__file__).with_name("scene_harness.js")
+    out = subprocess.run([NODE, str(harness), *(str(tmp_path / n) for n in ("page.js", "scene.js", "run.js"))],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    # layer 2 is the coding tool and one node for each model, not the harness's guards
+    assert got["band"] == "2 Tool" and got["hub"].startswith("Claude Code|")
+    assert not [k for k in got["nodes"] if k.startswith("g:")]
+    assert got["pill"] == "haiku-5-5|1 agent, 1 working|"                   # no vendor path, date or build in the name
+    # each agent says what it is doing and which model it is on; one that is done says so
+    assert got["kid"] == "Map the code|Grep|haiku-5-5" and got["done"] == "Review the fix|\u2713 done|opus-5-6"
+    # sub-agents sit in one frame under the agent that started them, with one link into it; their events travel along it
+    assert {"group:fix tax rounding", "kids:fix tax rounding", "h>a:fix tax rounding"} <= set(got["links"])
+    assert not [k for k in got["links"] if k.startswith(("call:", "h>a:Map", "h>a:Review"))]
+    assert got["up"]["Map the code"] == "kids:fix tax rounding"
+    # a session file says nothing of a gate or of checks: the loop has neither, and a tool is only "used"
+    assert got["loop"] == ["model", "tool", "answer"] and got["tool"] == "Grep|used 1\u00d7|"
+    # picking a model dims the agents that are not on it
+    assert got["dim"] == ["a:Map the code", "a:fix tax rounding"]
+
+
+CAST_RUN = """
+const ev = (id, event, more) => onEvent({ trace_id: id, event, ts: nowS(), ...more });
+sceneOn = true;
+const cc = { user: "you", source: "Claude Code", tools: [] }, out = {};
+ev("lead", "run_start", { agent: "lead", task: "all of it", ...cc });
+for (let i = 0; i < 9; i++) {
+  ev("k" + i, "run_start", { agent: "worker " + i, task: "part " + i, parent: "lead", ...cc });
+  if (i < 4) ev("k" + i, "run_end", { status: "ok", stop_reason: "completed", steps: 1, tokens: 1, dollars: 0 });
+}
+ev("k0b", "run_start", { agent: "worker 0", task: "again", parent: "lead", ...cc });    // the same agent, a second run
+for (let i = 0; i < 20; i++) { ev("k8", "model_step", { step: i + 1, tokens: i, model: "m", tool_calls: ["Read"] });
+  ev("k8", "tool_call", { tool: "Read", risk: "read" }); ev("k8", "tool_result", { tool: "Read", status: "ok" }); }
+frames(200);
+const spheres = () => scene.hits.filter((s) => s.id && !s.quiet && s.bead === undefined && !s.tool);
+// the least room between two spheres, and between a sphere and the open dial's owner, at every turn of the wheel
+const gap = () => { const s = spheres(); let least = 1e9; s.forEach((p, i) => s.slice(i + 1).forEach((q) => { least = Math.min(least, Math.hypot(p.x - q.x, p.y - q.y) - p.r - q.r); })); return least; };
+out.agents = scene.cast.map((c) => c.r.agent); out.ids = scene.cast.map((c) => c.r.id); out.of = scene.agents;
+out.beads = scene.hits.filter((s) => s.bead !== undefined).length;
+scene.pick("lead"); frames(200);
+ev("lead", "run_end", { status: "ok", stop_reason: "completed", steps: 1, tokens: 1, dollars: 0 });
+out.held = map.focus; out.front = spheres().sort((p, q) => q.y - p.y)[0].id;
+out.gaps = [];
+scene.drag = { yaw: 0 };                       // the reader holds the wheel and turns it all the way round
+for (let i = 0; i < 24; i++) { scene.yaw += Math.PI / 12; drawSoon(); frames(2); out.gaps.push(Math.round(gap())); }
+scene.yaw += 0.5; scene.drag = null; scene.settle = true; drawSoon(); frames(300);
+const near = spheres().sort((p, q) => q.y - p.y)[0];
+out.settled = [near.id === map.focus, scene.glow.get(runs.get(map.focus).agent)];
+// picking an agent that has no seat gives it one and brings that one forward; its next run stays there
+const spare = [...runs.values()].find((r) => r.status === "ok" && r.agent !== "lead" && !scene.cast.some((c) => c.r.agent === r.agent));
+scene.pick(spare.id); frames(250);
+const front = () => spheres().sort((p, q) => q.y - p.y)[0];
+out.spare = [front().id === spare.id, scene.glow.get(spare.agent) > 0.95];
+ev("again", "run_start", { agent: spare.agent, task: "more", parent: "lead", ...cc }); map.run = "again"; render();
+out.stays = [];
+for (let i = 0; i < 120; i++) { frame(); out.stays.push(front().id === "again" && front().r > 30); }
+out.stays = out.stays.every(Boolean);
+// one that waits for an approver elsewhere, and one that has just failed, keep a seat while nine newer ones work
+ev("w", "run_start", { agent: "waiter", task: "t", tools: [] }); ev("w", "approval_requested", { tool: "x" });
+ev("f", "run_start", { agent: "failer", task: "t", tools: [] }); ev("f", "run_end", { status: "failed", stop_reason: "error", steps: 1, tokens: 1, dollars: 0 });
+for (let i = 0; i < 9; i++) ev("n" + i, "run_start", { agent: "new " + i, task: "t", tools: [] });
+frames(60); const sat = scene.cast.map((c) => c.r.agent);
+out.lanes = document.getElementById("lanes").children.length;
+out.need = [sat.includes("waiter"), sat.includes("failer"), scene.hits.find((x) => x.id === "w" && !x.quiet).title];
+out.nan = bad.length;
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_scene_seats_agents_not_runs_and_keeps_them_apart_at_every_turn(tmp_path):
+    import subprocess
+
+    from safe_agent_harness._live_page import PAGE
+    from safe_agent_harness._live_scene import SCENE
+    (tmp_path / "page.js").write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")], encoding="utf-8")
+    (tmp_path / "scene.js").write_text(SCENE, encoding="utf-8")
+    (tmp_path / "run.js").write_text(CAST_RUN, encoding="utf-8")
+    harness = __import__("pathlib").Path(__file__).with_name("scene_harness.js")
+    out = subprocess.run([NODE, str(harness), *(str(tmp_path / n) for n in ("page.js", "scene.js", "run.js"))],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    # ten agents, eleven runs: eight seats, no agent twice, everyone at work seated, and the newest run of an agent
+    assert len(got["agents"]) == 8 == len(set(got["agents"])) and got["of"] == 10
+    assert {"lead", *(f"worker {i}" for i in (0, 4, 5, 6, 7, 8))} <= set(got["agents"]) and "k0b" in got["ids"] and "k0" not in got["ids"]
+    assert 0 < got["beads"] <= 13                       # twenty turns, and only the latest steps are on the dial
+    assert got["held"] == "lead" == got["front"]        # the oldest run can be chosen, stays chosen and comes to the front
+    assert min(got["gaps"]) > 0                         # no sphere touches another, however the wheel is turned
+    assert got["settled"][0] and got["settled"][1] > 0.95 and got["nan"] == 0      # let go, the nearest agent takes the stage
+    assert got["spare"] == [True, True]                 # an agent that had no seat can be chosen, and it is the one that comes forward
+    assert got["stays"]                                 # its next run is there at once, at full size, and does not leave the front
+    assert got["lanes"] >= 8                            # and everyone on the wheel has a lane in the timeline
+    assert got["need"] == [True, True, "waiter: Waiting for an approval"]          # who needs a person is never crowded out

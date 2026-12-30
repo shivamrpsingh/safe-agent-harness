@@ -175,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
     w.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
+    w.add_argument("--code", nargs="?", const=".", metavar="FOLDER",
+                   help="show the coding agents at work in a folder (default: this one), read from the "
+                        "session files Claude Code already writes. This is also what happens with no "
+                        "trace file when the folder has a recent session.")
+    w.add_argument("--demo", choices=["story", "endings"],
+                   help="play a scripted demo instead: 'story' is one change to a codebase from plan to "
+                        "release; 'endings' is one run for each way a run can end, limits included")
     w.add_argument("--term", action="store_true", help="show the runs in this terminal instead: no browser, no server")
     w.add_argument("--once", action="store_true", help="with --term: print one frame and stop")
     w.add_argument("--window", type=float, default=60.0,
@@ -260,11 +267,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  not passed [{row['split']}] {row['name']}: {row['why']}")
         return 0 if r["score"] >= a.min else 1
     if a.cmd == "watch":
+        code = a.code
+        if not (a.trace or a.demo or code):          # nothing named: your own sessions if there are any
+            from .sessions import find
+            code = "." if find(".") else None
+        if code and not Path(code).is_dir():
+            print(f"{code} is not a folder", file=sys.stderr)
+            return 1
         if a.term:
             from .term import watch_term
-            return watch_term(a.trace, once=a.once, window=a.window)
+            return watch_term(a.trace, once=a.once, window=a.window, demo=a.demo or "story", code=code)
         from .viz import watch
-        return watch(a.trace, port=a.port, open_browser=not a.no_browser)
+        return watch(a.trace, port=a.port, open_browser=not a.no_browser, demo=a.demo or "story", code=code)
     if a.cmd != "init":
         p.print_help()
         return 1

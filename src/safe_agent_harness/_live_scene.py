@@ -17,28 +17,67 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 #scene.over { cursor: pointer; }
 #scene:active { cursor: grabbing; }
 #scene:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#lanes { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 10px; display: grid; gap: 2px; font-size: 12.5px; }
-.lane { display: grid; grid-template-columns: minmax(90px, 150px) 1fr minmax(120px, 230px); align-items: center; gap: 12px; }
-.lname { font: inherit; text-align: left; background: none; border: 0; padding: 2px 4px; border-radius: 6px; color: var(--ink);
+#timeline { border-top: 1px solid var(--hairline); margin-top: 10px; padding-top: 10px; font-size: 12.5px; }
+.tlhead { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.tlhead h3 { margin: 0 4px 0 0; font-size: 13px; font-weight: 600; }
+.tlhead .btn { padding: 2px 9px; font-size: 12px; min-width: 28px; }
+.tlhead .btn[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); color: var(--ink); }
+.tlhead .btn[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.tlgroup { display: inline-flex; gap: 4px; }
+#tlLive::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px;
+  background: var(--ink-2); vertical-align: 1px; }
+#tlLive.live::before { background: var(--good); }
+#tlSpan { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tlkey { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--ink-2); font-size: 11.5px; }
+.tlkey span { display: inline-flex; align-items: center; gap: 5px; }
+.tlkey .lmark, .tlkey .lbar { position: static; margin: 0; flex: none; }
+.tlkey .lbar { width: 16px; }
+#lanes { display: grid; gap: 1px; }
+.lane { display: grid; grid-template-columns: minmax(90px, 150px) 74px 1fr minmax(120px, 230px); align-items: center; gap: 12px;
+  border-radius: 6px; }
+.lane.on { background: var(--accent-wash); }
+.lname { font: inherit; text-align: left; background: none; border: 0; padding: 3px 6px; border-radius: 6px; color: var(--ink);
   cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lname.child::before { content: "└ "; color: var(--ink-2); }
 .lane.on .lname { font-weight: 600; }
 .lname:hover, .lname:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.ltrack { position: relative; height: 18px; }
-.lbar { position: absolute; top: 8px; height: 2px; min-width: 2px; background: var(--axis); border-radius: 1px; }
-.lane.on .lbar { background: var(--accent); }
-.lbar.held, .lane.on .lbar.held { top: 7px; height: 4px; background: repeating-linear-gradient(90deg, var(--serious) 0 4px, transparent 4px 7px); }
-.lmark { position: absolute; top: 5px; width: 8px; height: 8px; margin-left: -4px; box-sizing: border-box; border-radius: 50%;
+/* a line at every tick of the clock, counted back from the right edge */
+.ltrack { position: relative; height: 22px; cursor: pointer;
+  background: repeating-linear-gradient(to left, var(--grid) 0 1px, transparent 1px var(--tick, 100%)); }
+.lbar { position: absolute; top: 10px; height: 2px; min-width: 2px; background: var(--axis); border-radius: 1px; }
+.lbar.on { background: var(--accent); height: 3px; }
+.lbar.held, .lbar.held.on { top: 9px; height: 4px; background: repeating-linear-gradient(90deg, var(--serious) 0 4px, transparent 4px 7px); }
+.tlkey .lbar, .tlkey .lbar.held { top: auto; }
+.lmark { position: absolute; top: 7px; width: 8px; height: 8px; margin-left: -4px; box-sizing: border-box; border-radius: 50%;
   border: 1.5px solid var(--accent); background: var(--surface); }
 .lmark.good { background: var(--good); border-color: var(--good); }
 .lmark.warn { background: var(--warning); border-color: var(--warning); border-radius: 1px; transform: rotate(45deg); }
-.lmark.wait { background: var(--serious); border-color: var(--serious); border-radius: 1px; width: 4px; margin-left: -2px; height: 12px; top: 3px; }
+.lmark.wait { background: var(--serious); border-color: var(--serious); border-radius: 1px; width: 4px; margin-left: -2px; height: 12px; top: 5px; }
+.tlkey .lmark.wait { margin: 0; }
 .lmark.bad { background: var(--critical); border-color: var(--critical); border-radius: 1px; }
-.lsays, .laxis { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.laxis .ltrack { display: flex; justify-content: space-between; height: auto; font-size: 11.5px; }
-@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays { display: none; } }
+.lsays, .laxis, .lmodel { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lmodel { font-size: 11px; }
+.laxis .ltrack { background: none; cursor: default; height: 18px; border-top: 1px solid var(--axis); font-size: 11px;
+  font-variant-numeric: tabular-nums; }
+.laxis .ltrack span { position: absolute; top: 3px; transform: translateX(50%); white-space: nowrap; }
+.laxis .ltrack span::before { content: ""; position: absolute; left: 50%; top: -4px; height: 4px; border-left: 1px solid var(--axis); }
+.laxis .ltrack span.end { transform: none; font-weight: 600; color: var(--ink); }
+.laxis .ltrack span.end::before { left: auto; right: 0; }
+@media (max-width: 900px) { .lane { grid-template-columns: 90px 1fr; } .lsays, .lmodel { display: none; } .tlkey { margin-left: 0; } }
+/* wide: the picture with the run it tells beside it, and the timeline across the full width under both */
+.scenesplit { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1180px) {
+  .scenesplit { grid-template-columns: minmax(0, 7fr) minmax(300px, 3fr); gap: 0 18px; align-items: start; }
+  .scenesplit:has(#trace[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .scenesplit #trace { border-top: 0; border-left: 1px solid var(--hairline); margin-top: 6px; padding: 4px 0 0 18px; }
+  .scenesplit #traceFlow { flex-direction: column; gap: 6px; }
+  .scenesplit #traceFlow li + li::before { content: none; }
+  .scenesplit .fstage { width: 100%; }
+  .scenesplit .tracewho { order: -1; flex-basis: 100%; }
+}
 #trace { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 10px; }
-#trace[hidden] { display: none; }
+#trace[hidden], #traceRow[hidden] { display: none; }
+#traceRow { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 4px; }
 .tracehead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tracewho { flex: 1 1 260px; min-width: 0; }
 .tracewho b { font-weight: 600; }
@@ -51,6 +90,7 @@ document.head.append(h("style", {}, `#sceneCard { padding-bottom: 12px; }
 .fstage { font: inherit; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
   background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: 8px;
   padding: 4px 10px; text-align: left; }
+.fstage[hidden] { display: none; }
 .fstage b { font-weight: 600; }
 .fstage span { color: var(--ink-2); }
 .fstage svg { flex: none; color: var(--accent); }
@@ -99,14 +139,14 @@ svg.ic16 path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-line
 @media (max-width: 900px) { #scene { height: 360px; } .scenetools { margin-left: 0; } }
 `));
 document.getElementById("sceneSlot").innerHTML = `<div class="card" id="sceneCard">
-  <div class="scenehead"><h2>The latest runs around the harness</h2>
-    <span class="hint">Drag to turn and tilt. Click a run to trace it, and again to open it.</span>
+  <div class="scenehead"><h2>Agents at work</h2>
+    <span class="hint">Click an agent to bring it to the front, and again to open it. Drag to turn.</span>
     <span class="scenetools">
       <button class="btn" id="zoomOut" type="button" aria-label="Zoom out">&minus;</button>
       <button class="btn" id="zoomIn" type="button" aria-label="Zoom in">+</button>
       <button class="btn" id="viewReset" type="button">Reset view</button></span></div>
-  <canvas id="scene" tabindex="0" role="img" aria-label="The latest eight runs around the harness. Each run carries its steps on a ring around it, and the steps of the run in focus are listed under the picture. Arrow keys turn and tilt, plus and minus zoom, Enter opens the run in focus."></canvas>
-  <div id="lanes" role="group" aria-label="The runs shown, each on the same clock, oldest at the top. A run handed over by another sits under it."></div>
+  <div class="scenesplit">
+  <canvas id="scene" tabindex="0" role="img" aria-label="The agents on a wheel around what runs them, up to eight, those at work first. The one at the front shows its latest steps and its tools, and all its steps are listed under the picture. Left and right arrows bring the next agent to the front, up and down tilt, plus and minus zoom, Enter opens the run at the front."></canvas>
   <div id="trace" hidden>
     <div class="tracehead">
       <button class="btn" id="tracePrev" type="button" aria-label="Trace the run before this one">&lsaquo;</button>
@@ -117,8 +157,26 @@ document.getElementById("sceneSlot").innerHTML = `<div class="card" id="sceneCar
     </div>
     <p id="traceStory"></p>
     <ol id="traceFlow" aria-label="The flow of the run in focus, stage by stage. Choose a stage to pick out its steps."></ol>
+  </div>
+  </div>
+  <div id="traceRow" hidden>
     <ol id="traceSteps" aria-label="Steps of the run in focus, in order"></ol>
     <p id="traceDetail" aria-live="polite"></p>
+  </div>
+  <div id="timeline">
+    <div class="tlhead">
+      <h3 id="tlTitle">Timeline</h3>
+      <span class="tlgroup" id="tlRange" role="group" aria-label="How much time the timeline covers"></span>
+      <span class="tlgroup">
+        <button class="btn" id="tlEarlier" type="button" aria-label="Earlier">&lsaquo;</button>
+        <button class="btn" id="tlLater" type="button" aria-label="Later">&rsaquo;</button>
+        <button class="btn live" id="tlLive" type="button" aria-pressed="true">Live</button></span>
+      <span id="tlSpan"></span>
+      <span class="tlkey" aria-hidden="true"><span><i class="lmark"></i>step</span><span><i class="lmark good"></i>went well</span>
+        <span><i class="lmark warn"></i>needs a look</span><span><i class="lmark bad"></i>failed or refused</span>
+        <span><i class="lmark wait"></i>asked a person</span><span><i class="lbar held"></i>waiting</span><span><i class="lbar"></i>at work</span></span>
+    </div>
+    <div id="lanes" role="group" aria-labelledby="tlTitle" aria-label="The runs shown, each on the same clock, oldest at the top. A run handed over by another sits under it."></div>
   </div>
   <details class="legendbox"><summary>What the shapes and icons mean</summary>
     <div class="legend" id="sceneLegend"></div></details>
@@ -228,6 +286,8 @@ function flowOf(r) {                       // one line and one tone for each sta
   };
   const quiet = { gate: "nothing held", tools: "none used", checks: "none run" };
   return FLOW.map(([id]) => {
+    // A coding tool's session file records no gate and no checks: for a watched run those stages are left out.
+    if (r.via && (id === "gate" || id === "checks")) return { id, tone: "info", text: "", hide: true };
     // A wait is told from what is open now. A paused tool is recorded as skipped and then as
     // failed, and it did not fail; an answer sent back and then verified is not left as a problem.
     const here = r.rows.filter((q, i) => stageOf(q.ev) === id && q.kind !== "wait"
@@ -283,19 +343,83 @@ const iconPaths = {};
 const iconPath = (name) => iconPaths[name] || (iconPaths[name] = new Path2D(ICON[name] || ICON.dot));
 
 // ---------------------------------------------------------------- scene
-// A small hand-drawn 3D view in three levels, with no library. Above: who asked. In the
-// middle: the harness as the hub of a wheel, and each run on the rim with its steps on a
-// ring around it, in the order they happened. On the floor: the tools each run may use.
-const SEATS = [0, 4, 2, 6, 1, 5, 3, 7];
-const VIEW = { yaw: 0.55, pitch: 0.5, zoom: 1 };
+// A small hand-drawn 3D view, with no library. In the middle: what runs the agents, as the hub of a
+// wheel, with who asked above it. On the rim: one sphere for each agent. One of them is on stage, at
+// the front: it is large, its latest steps ride a dial around it and its tools stand beside it. The
+// others stay small and quiet, so there is one thing to look at and room around it.
+const CAST = 8, RIM = 2.7, DISC = 3.35, TRAIL = 12;       // agents shown at most; the wheel; its floor; steps on the dial
+const VIEW = { yaw: 0.55, pitch: 0.72, zoom: 1 }, TILT = [0.5, 1.25];   // flatter than this and the back row hides behind the front
 const scene = { ...VIEW, vel: 0, to: null, drag: null, hover: null, inside: false, mark: null, hits: [],
                 raf: 0, wait: 0, css: {}, glow: new Map(), chips: [], stages: [], stage: "", traceId: "", key: "", shownAs: "", px: 0, py: 0, sway: 0, swayAt: 0, faced: undefined, facedAt: -1e9,
-                rowIn: false, rowAt: -1e9, rowPut: 0 };
-const FLOOR = -0.55, ASKS = 2.5;
+                rowIn: false, rowAt: -1e9, rowPut: 0, cast: [], seats: new Map(), lift: new Map(), roll: new Map(), lines: new Map() };
+const FLOOR = -0.55, ASKS = 1.05;
+const HUES = ["#7c5cd6", "#0f8c96", "#c2478f", "#9a6b2f", "#64748b"];   // the page's .m0 to .m4: one for each model
 const ease = (p) => { p = Math.max(0, Math.min(1, p)); return 1 - Math.pow(1 - p, 3); };
 const mix = (a, b, p) => [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p];
 const between = (a, b, p) => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p });
-const seatOf = (id) => SEATS[order.indexOf(id) % 8] * (Math.PI / 4) - Math.PI / 2;
+const turnBy = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));      // the short way round
+const pend = new WeakMap();
+function waits(r) {                         // it waits for a person: this page, or an approver elsewhere that has not answered
+  if (r.status !== "running") return false;
+  if (r.asks.some((x) => x.open)) return true;
+  const n = r.events.length, had = pend.get(r);
+  if (had && had.n === n) return had.open;
+  let open = 0;
+  for (const e of r.events) open += e.event === "approval_requested" ? 1 : e.event === "approval_granted" || e.event === "approval_denied" ? -1 : 0;
+  pend.set(r, { n, open: open > 0 });
+  return open > 0;
+}
+// One seat for each agent, not for each run: an agent's next run takes the seat it has. The one in focus, one that
+// waits for a person, the one that started the one in focus and one that failed in the last ten minutes are always seated;
+// then those at work, then the newest.
+function castNow() {
+  const by = new Map(), at = new Map(order.map((id, i) => [id, i])), came = new Map();      // the place of an agent's first run
+  for (const id of order) {
+    const r = runs.get(id), had = by.get(r.agent) || [];
+    if (!came.has(r.agent)) came.set(r.agent, at.get(id));
+    by.set(r.agent, [...had.filter((x) => x.status === "running"), r]);
+  }
+  const f = runs.get(map.focus);
+  if (f && !by.get(f.agent).includes(f)) by.set(f.agent, [...by.get(f.agent).filter((x) => x.status === "running"), f]);
+  const all = [...by.values()].flat(), late = sceneNow() - 600;
+  const rank = (r) => r === f ? 5 : waits(r) ? 4 : f && r.id === f.parent ? 3
+    : r.status === "running" ? 1 : (r.tEnd || 0) > late && verdict(r).kind === "bad" ? 2 : 0;
+  scene.agents = by.size;
+  const cast = all.sort((p, q) => rank(q) - rank(p) || at.get(q.id) - at.get(p.id)).slice(0, CAST);
+  cast.sort((p, q) => came.get(p.agent) - came.get(q.agent) || at.get(p.id) - at.get(q.id));
+  const names = new Set();
+  scene.cast = cast.map((r) => { const key = names.has(r.agent) ? r.id : r.agent; names.add(r.agent); return { r, key }; });
+  // Seats are spread evenly; when an agent comes or goes the others close up around the one on stage, which stays put.
+  const n = Math.max(cast.length, 3), step = Math.PI * 2 / n, faced = runs.get(scene.faced);
+  let keep = scene.cast.findIndex((c) => c.r.id === scene.faced);
+  if (keep < 0 && faced) keep = scene.cast.findIndex((c) => c.key === faced.agent);      // it is on its next run by now
+  const held = keep >= 0 && scene.seats.get(scene.cast[keep].key), off = held ? held.to - keep * step : -Math.PI / 2;
+  const next = new Map();
+  scene.cast.forEach(({ key }, i) => { const to = off + i * step, had = scene.seats.get(key); next.set(key, { to, at: had ? had.at : to, born: had ? had.born : cast[i].t0 }); });
+  scene.seats = next;
+  scene.shown = names.size;
+  return cast;
+}
+const seatOf = (id) => { const c = scene.cast.find((x) => x.r.id === id); return c ? scene.seats.get(c.key).to : -Math.PI / 2; };
+// The wheel opens at the front: whoever is there has room for its dial, and the others move along
+// the rim to make it, however the wheel is turned.
+const spread = (a) => { const f = turnBy(0, a + scene.yaw + Math.PI / 2); return f + 0.5 * Math.sin(f) + 0.12 * Math.sin(2 * f) - Math.PI / 2 - scene.yaw; };
+function wrapName(ctx, text, max) {         // a long name on two lines, broken where it has a joint
+  const key = text + "|" + max;
+  if (scene.lines.has(key)) return scene.lines.get(key);
+  if (scene.lines.size > 300) scene.lines.clear();
+  const fits = (t) => ctx.measureText(t).width <= max;
+  const clip = (t) => { if (fits(t)) return t; while (t.length > 1 && !fits(t + "\u2026")) t = t.slice(0, -1); return t + "\u2026"; };
+  let out = [text];
+  if (!fits(text)) {
+    const parts = text.match(/[^\s+:_/-]+[\s+:_/-]*|[\s+:_/-]+/g) || [text];
+    let one = "";
+    while (parts.length > 1 && fits((one + parts[0]).trim())) one += parts.shift();
+    out = one ? [one.trim(), clip(parts.join("").trim())] : [clip(text)];
+  }
+  scene.lines.set(key, out);
+  return out;
+}
 const hopAt = (hop, r) => hop.n === undefined ? (hop.n = r.events.indexOf(hop.e) + 1) : hop.n;   // how far into the run a hop is
 
 function sceneNow() {
@@ -314,8 +438,8 @@ drawSoon = () => { if (!scene.raf) scene.raf = requestAnimationFrame(drawScene);
 function drawScene() {
   scene.raf = 0;
   const canvas = document.getElementById("scene");
-  const shown = order.slice(-8).map((id) => runs.get(id));
-  if (!canvas || !shown.length || !canvas.clientWidth) return;
+  if (!canvas || !order.length || !canvas.clientWidth) return;
+  const shown = castNow();
   const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, hgt = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) {
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr);
@@ -333,28 +457,46 @@ function drawScene() {
   if (opening) busy = true;
 
   // The camera turns to the run in focus: at once on the first drawing, and after that no
-  // more than once every four seconds, and never while the reader holds the picture.
-  if (scene.faced !== map.focus && shown.some((r) => r.id === map.focus) && !scene.inside && !scene.drag
-      && clock - scene.facedAt > 4000 && (scene.faced === undefined || !calm)) {
-    scene.to = -Math.PI / 2 - seatOf(map.focus);
-    if (scene.faced === undefined) { scene.yaw = scene.to; scene.to = null; scene.sway = 0; scene.swayAt = clock; }
-    scene.faced = map.focus; scene.facedAt = clock;
+  // more than once every four seconds, ten while the reader points at something, and never while they hold it.
+  // Another run of the agent on stage takes its place at once: it has the same seat.
+  const seatKey = (id) => (scene.cast.find((c) => c.r.id === id) || {}).key, onStage = runs.get(scene.faced);
+  if (scene.faced !== map.focus && seatKey(map.focus)) {
+    const same = onStage && onStage.agent === runs.get(map.focus).agent && seatKey(map.focus) === onStage.agent;
+    if (same) scene.faced = map.focus;
+    else if (scene.faced === undefined || calm || (!scene.drag && clock - scene.facedAt > (scene.inside && scene.hover && !scene.hover.quiet ? 10000 : 4000))) {
+      scene.to = -Math.PI / 2 - seatOf(map.focus);
+      if (scene.faced === undefined || calm) { scene.yaw = scene.to; scene.to = null; scene.sway = 0; scene.swayAt = clock; }
+      scene.faced = map.focus; scene.facedAt = clock;
+    }
+  }
+  const star = seatKey(scene.faced) ? scene.faced : map.focus;           // the one agent drawn in full
+  for (const p of scene.seats.values()) {
+    const d = turnBy(p.at, p.to);
+    if (calm || Math.abs(d) < 0.003) p.at = p.to; else { p.at += d * 0.12; busy = true; }
   }
   // it turns to the run the reader chose, or coasts to a stop after a drag
   if (scene.to !== null) {
     const d = Math.atan2(Math.sin(scene.to - scene.yaw), Math.cos(scene.to - scene.yaw));
-    if (REDUCED || Math.abs(d) < 0.004) { scene.yaw += d; scene.to = null; scene.sway = 0; scene.swayAt = clock; }   // the sway starts again about this run
-    else { scene.yaw += d * 0.14; busy = true; }
-  } else if (!scene.drag && Math.abs(scene.vel) > 0.0004) { scene.yaw += scene.vel; scene.vel *= 0.92; busy = true; }
+    if (calm || Math.abs(d) < 0.004) { scene.yaw += d; scene.to = null; scene.sway = 0; scene.swayAt = clock; }   // the sway starts again about this run
+    else { scene.yaw += d * 0.09; busy = true; }
+  } else if (!scene.drag && Math.abs(scene.vel) > 0.0015) { scene.yaw += scene.vel; scene.vel *= 0.92; busy = true; }
+  else if (!scene.drag && scene.settle) {        // the reader turned the wheel: the agent nearest the front takes the stage
+    const stay = scene.settle === "stay";       // a press that did not turn it only lets it finish its move
+    scene.settle = ""; scene.vel = 0;
+    const near = stay ? star : scene.cast.map((c) => c.r.id).sort((p, q) => Math.abs(turnBy(-Math.PI / 2 - seatOf(p), scene.yaw)) - Math.abs(turnBy(-Math.PI / 2 - seatOf(q), scene.yaw)))[0];
+    if (near !== star && (nav.level === "fleet" || (nav.level === "agent" && nav.agent === runs.get(near).agent))) { setTimeout(() => scene.pick(near), 0); }
+    else scene.to = -Math.PI / 2 - seatOf(star);
+    busy = true;
+  }
 
   const cy = Math.cos(scene.yaw), sy = Math.sin(scene.yaw), cp = Math.cos(scene.pitch), sp = Math.sin(scene.pitch);
-  const unit = Math.min(w / 8.6, hgt / 7.1) * scene.zoom;
-  const wide = Math.max(1, Math.min(1.9, (w / hgt) / 2));     // use a wide card's width
+  const base = Math.min(w / 7, hgt / 6.2), unit = base * scene.zoom;
+  const wide = Math.max(0.55, Math.min(2.2, (w / 2 - 95) / (RIM * base)));     // the wheel is as wide as the card
   const P = (p) => {
     const x = p[0] * cy - p[2] * sy, z = p[0] * sy + p[2] * cy;
     // seen from above: what is farther is higher on the screen, and smaller
     const y = p[1] * cp + z * sp, depth = z * cp - p[1] * sp, k = 12 / (12 + depth);
-    return { x: w / 2 + x * k * unit * wide, y: hgt * 0.44 - y * k * unit, k: k * unit, z: depth };
+    return { x: w / 2 + x * k * unit * wide, y: hgt * 0.35 - y * k * unit, k: k * unit, z: depth };
   };
   const arc3 = (radius, y, cx, cz, from, to, n) => {          // part of a flat circle, seen from the camera
     ctx.beginPath();
@@ -372,7 +514,7 @@ function drawScene() {
   };
   const recent = (r) => now - ((r.events[r.events.length - 1] || {}).ts || 0) < 30;   // it said something lately
   const labels = [], taken = [];
-  const label = (text, x, y, color, bold, alpha, rank) => labels.push([text, x, y, color, bold, alpha === undefined ? 1 : alpha, rank || 0]);
+  const label = (text, x, y, color, bold, alpha, rank, dot, top) => labels.push([[].concat(text), x, y, color, bold, alpha === undefined ? 1 : alpha, rank || 0, dot, top]);
   const write = (text, x, y, color, bold, alpha) => {
     ctx.font = (bold ? "600 " : "") + "12px system-ui, -apple-system, 'Segoe UI', sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.globalAlpha = alpha === undefined ? 1 : alpha;
@@ -394,9 +536,9 @@ function drawScene() {
 
   // the floor the shadows fall on, and the rim of the wheel the runs sit on
   draws.push({ z: 100, f: () => {
-    ctx.fillStyle = C.accent; ctx.globalAlpha = 0.04; ring(4.3, FLOOR); ctx.fill();
-    ctx.globalAlpha = 1; ctx.lineWidth = 1; ctx.strokeStyle = C.grid; ring(4.3, FLOOR); ctx.stroke();
-    ring(2.7, 0); ctx.stroke();
+    ctx.fillStyle = C.accent; ctx.globalAlpha = 0.04; ring(DISC, FLOOR); ctx.fill();
+    ctx.globalAlpha = 1; ctx.lineWidth = 1; ctx.strokeStyle = C.grid; ring(DISC, FLOOR); ctx.stroke();
+    ring(RIM, 0); ctx.stroke();
   } });
 
   // above the harness: who asked for the runs shown
@@ -417,30 +559,34 @@ function drawScene() {
       ctx.fillStyle = C.surface; ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = C.ink2; ctx.fillText(SOURCES[k], p.x, p.y + 0.5);
     } });
-    scene.hits.push({ x: p.x, y: p.y, r: 16, z: -50, title: SOURCES[k], body: "Who asked", more: count + " of the runs shown started here" });
+    scene.hits.push({ x: p.x, y: p.y, r: 16, z: -50, title: SOURCES[k], body: "Who asked", more: count + (count === 1 ? " of the agents shown was asked from here" : " of the agents shown were asked from here") });
   });
 
-  const seat = new Map();
-  for (const r of shown) {
-    // seats are taken in an order that keeps runs apart: opposite first, then between
-    const slot = seatOf(r.id), home = [Math.cos(slot) * 2.7, 0, Math.sin(slot) * 2.7], born = calm ? 1 : Math.min(ease((now - r.t0) / 0.9), opening ? ease((since - 0.1 - shown.indexOf(r) * 0.05) / 0.45) : 1);
-    seat.set(r.id, { slot, home, born, pos: mix(CORE, home, born) });
-  }
+  const seat = new Map(), models = new Set(shown.map((r) => r.model).filter(Boolean));
+  scene.cast.forEach(({ r, key }, i) => {
+    const place = scene.seats.get(key), slot = spread(place.at), home = [Math.cos(slot) * RIM, 0, Math.sin(slot) * RIM];
+    const born = calm ? 1 : Math.min(ease((now - place.born) / 0.9), opening ? ease((since - 0.1 - i * 0.05) / 0.45) : 1);
+    seat.set(r.id, { key, slot, home, born, pos: mix(CORE, home, born) });
+  });
+  const hubName = shown.every((r) => r.via) ? [...new Set(shown.map((r) => r.via))].join(", ") : "Harness";
 
   shown.forEach((r) => {
-    const { slot, home, born, pos } = seat.get(r.id);
-    const a = P(pos), running = r.status === "running", waiting = running && r.asks.some((x) => x.open);
-    const o = verdict(r), inFocus = r.id === map.focus, atWork = running && !waiting && recent(r);
-    const says = waiting ? "Waiting for you" : o.text;
+    const { key, slot, home, born, pos } = seat.get(r.id);
+    const a = P(pos), running = r.status === "running", waiting = waits(r);
+    const o = verdict(r), inFocus = r.id === star, atWork = running && !waiting && recent(r);
+    const says = waiting ? (r.asks.some((x) => x.open) ? "Waiting for you" : "Waiting for an approval") : o.text;
 
-    // a run in focus, or under the pointer, opens up; the others step back from a hovered one
-    const want = inFocus || r.id === hoverRun ? 1 : 0;
-    let g = scene.glow.get(r.id) || 0;
-    g = calm ? want : g + (want - g) * 0.22;
+    // the run on stage is open; one under the pointer only lifts, and the others step back from it
+    // it opens as it reaches the front, and folds as the wheel carries it away: a dial at the side would sit on the others
+    const want = inFocus ? Math.max(0, Math.min(1, (Math.cos(slot + scene.yaw + Math.PI / 2) - 0.6) / 0.25)) : 0, lift = calm ? +(r.id === hoverRun) : (scene.lift.get(key) || 0) + (+(r.id === hoverRun) - (scene.lift.get(key) || 0)) * 0.25;
+    if (Math.abs(+(r.id === hoverRun) - lift) > 0.01) busy = true;
+    scene.lift.set(key, lift);
+    let g = scene.glow.get(key) || 0;
+    g = calm ? want : g + (want - g) * 0.14;
     if (Math.abs(want - g) < 0.01) g = want; else busy = true;
-    scene.glow.set(r.id, g);
+    scene.glow.set(key, g);
     const dim = hoverRun && hoverRun !== r.id ? 0.5 : 1, A = (z) => fog(z) * dim;
-    const radius = Math.max(10, 0.36 * a.k * born) * (1 + 0.12 * g);
+    const size0 = running ? 0.25 : 0.2, radius = Math.max(9, (size0 + (0.4 - size0) * g) * a.k * born) * (1 + 0.14 * lift);
 
     // spin-up: a ring leaves the harness as the run appears
     const age = now - r.t0;
@@ -450,38 +596,43 @@ function drawScene() {
     } });
 
     // its shadow on the floor, and the spoke back to the harness
-    const under = P([pos[0], FLOOR, pos[2]]);
+    // the agent that started it, which may be on a later turn by now
+    const by = runs.get(r.parent), from0 = by && (seat.has(by.id) ? by : shown.find((x) => x.agent === by.agent && x !== r)), giver = from0 && seat.get(from0.id), under = P([pos[0], FLOOR, pos[2]]);
     draws.push({ z: 98, f: () => {
-      ctx.globalAlpha = 0.11 * dim * born; ctx.fillStyle = "#000000";
+      ctx.globalAlpha = 0.07 * dim * born; ctx.fillStyle = "#000000";
       ctx.beginPath(); ctx.ellipse(under.x, under.y, radius * 0.95, radius * 0.95 * sp * 0.85, 0, 0, Math.PI * 2); ctx.fill();
       const far = Math.hypot(a.x - core.x, a.y - core.y) || 1, stop = Math.max(0, 1 - radius / far);
+      ctx.globalAlpha = 1;
+      if (giver) return;
       ctx.globalAlpha = dim; ctx.strokeStyle = g > 0.5 ? C.accent : C.grid; ctx.lineWidth = 1 + g * 0.75;
       ctx.beginPath(); ctx.moveTo(core.x, core.y);
       ctx.lineTo(core.x + (a.x - core.x) * stop, core.y + (a.y - core.y) * stop); ctx.stroke(); ctx.globalAlpha = 1;
     } });
 
-    // work it was handed by another run: an arc over the wheel
-    const giver = seat.get(r.parent);
+    // work it was handed by another agent: a low curve across the wheel, in colour when it touches the one on stage
+    const kin = inFocus || (from0 && from0.id === star) || r.id === hoverRun;
+    const bend = giver && [P(giver.pos), P([(giver.pos[0] + pos[0]) * 0.28, 0.35, (giver.pos[2] + pos[2]) * 0.28]), a];
+    const curve = (u) => ({ x: (1 - u) * (1 - u) * bend[0].x + 2 * u * (1 - u) * bend[1].x + u * u * bend[2].x,
+                            y: (1 - u) * (1 - u) * bend[0].y + 2 * u * (1 - u) * bend[1].y + u * u * bend[2].y });
     if (giver) draws.push({ z: 96, f: () => {
-      const p0 = P(giver.pos), top = P([(giver.pos[0] + pos[0]) / 2, 1.1, (giver.pos[2] + pos[2]) / 2]);
-      ctx.strokeStyle = C.accent; ctx.lineWidth = 1.25; ctx.setLineDash([2, 4]);
-      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.quadraticCurveTo(top.x, top.y, a.x, a.y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = (kin ? 0.75 : 0.8) * dim * born; ctx.strokeStyle = kin ? C.accent : C.grid; ctx.lineWidth = kin ? 1.25 : 1; ctx.setLineDash(kin ? [2, 5] : []);
+      ctx.beginPath(); ctx.moveTo(bend[0].x, bend[0].y); ctx.quadraticCurveTo(bend[1].x, bend[1].y, a.x, a.y); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
     } });
 
-    // tools on the floor around it
-    const n = Math.max(r.tools.length, 1), spots = Object.create(null);
-    r.tools.forEach((tool, k) => {
-      const b = slot + (k - (n - 1) / 2) * Math.min(0.55, 1.9 / n);
-      const q = P(mix(CORE, [home[0] + Math.cos(b) * 1.3, FLOOR, home[2] + Math.sin(b) * 1.3], born));
+    // its tools, to the right and the left of its dial, those it used first; the other agents keep theirs out of the picture
+    const spots = Object.create(null), kit = g > 0 ? r.tools.slice().sort((p, q) => (r.used[q.name] || 0) - (r.used[p.name] || 0)).slice(0, 6) : [];
+    kit.forEach((tool, k) => {
+      const b = slot + (k % 2 ? -1 : 1) * (Math.PI / 2 + [-0.1, 0.36, -0.52][k >> 1]);
+      const q = P(mix(CORE, [home[0] + Math.cos(b) * 1.72, FLOOR * 0.4, home[2] + Math.sin(b) * 1.72], born));
       const mine = r.queue.filter((x) => (x.alias || x.tool) === tool.name && !FINAL.has(x.state));
       const doing = mine.some((x) => x.state === "running");
       const ran = r.used[tool.name] || 0, used = ran || mine.length;     // allowed, asked for and ran are three things
-      const size = Math.max(5.5, 0.125 * q.k * born) * (1 + 0.3 * g);
+      const size = Math.max(5.5, 0.15 * q.k * born);
       const gap = Math.hypot(q.x - a.x, q.y - a.y) || 1, edge = Math.min(0.9, radius / gap);
       const from = q.from = { x: a.x + (q.x - a.x) * edge, y: a.y + (q.y - a.y) * edge };
       const tint = !used ? C.axis : tool.risk === "irreversible" ? C.critical : tool.risk === "write" ? C.serious : C.axis;
-      const show = mine.length ? 1 : g;            // a closed run keeps its tools out of the picture
-      if (show <= 0) return;
+      const show = g;
       spots[tool.name] = q;
       draws.push({ z: q.z, f: () => {
         ctx.globalAlpha = (used ? 1 : 0.42) * A(q.z) * show;
@@ -494,7 +645,7 @@ function drawScene() {
         ctx.strokeStyle = tint; ctx.stroke(); ctx.setLineDash([]);
         if (size >= 8.5) glyph(riskIcon(tool.risk), q.x, q.y, size * 1.15, doing ? "#ffffff" : used ? (tint === C.axis ? C.ink2 : tint) : C.axis);
         ctx.globalAlpha = 1;
-        if (born > 0.9 && (mine.length || g > 0.6))
+        if (born > 0.9 && g > 0.6)
           label(tool.name + (ran > 1 ? " \u00d7" + ran : ""), q.x, q.y + size + 4, doing ? C.ink : C.ink2, doing, A(q.z) * show, inFocus ? 2 : 1);
       } });
       scene.hits.push({ x: q.x, y: q.y, r: size + 6, z: q.z, id: r.id, tool: tool.name, title: tool.name,
@@ -544,64 +695,81 @@ function drawScene() {
       } });
     });
 
-    // Its trace. Closed, a run wears it as a thin band, one segment for each step. Open (in
-    // focus or under the pointer), the band becomes a ring in the scene with a mark for
-    // every step: in order, starting on the side that faces the harness, with a gap and a
-    // number where each turn begins.
-    const rows = r.rows.length > 36 ? r.rows.slice(-36) : r.rows, skip = r.rows.length - rows.length;
-    const R = (0.72 + 0.4 * g) * born, first = slot + Math.PI;     // wide enough that no step hides behind the run
-    const on = (b) => P([pos[0] + Math.cos(b) * R, 0, pos[2] + Math.sin(b) * R]);
+    // Its trace, on the dial: the latest steps in order, the newest at the right front, the older ones
+    // round to the left and fading. Each new step turns the dial by one place. A call that went well is
+    // one filled step, not a call and an answer. The other agents show only what went wrong or needs a look.
+    const mark = scene.mark && scene.mark.id === r.id ? scene.mark.i : Infinity;          // a step pointed at in the row below may be an old one
+    const base0 = Math.max(0, Math.min(r.rows.length - 60, mark - 30)), recentRows = r.rows.slice(base0, base0 + 60), done = new Map(), rows = [], open = [];
+    recentRows.forEach((q, i) => {
+      if (q.ev === "tool_call") open.push(i);
+      else if (q.ev === "tool_result" || q.ev === "tool_failed") {      // it answers the oldest call of that tool that has no answer yet
+        const j = open.find((x) => recentRows[x].tool === q.tool);
+        if (j !== undefined) {
+          open.splice(open.indexOf(j), 1);
+          if (q.kind === "good") { done.set(j + base0, i + base0); return; }
+        }
+      }
+      rows.push([q, i + base0]);
+    });
     const hop = flow.hop && flow.hop.run === r.id ? flow.hop : null;
-    // A replay shows the run as far as it has played, and the rest faintly. With the pointer
+    // A run at work keeps its newest steps in view. A finished one that is replayed is shown as far as it has played,
+    // and the rest faintly. With the pointer
     // on the picture or on a step, or with a stage chosen, every step is shown in full, to be read.
-    const upto = hop && hop.replay && !scene.inside && !scene.mark && !scene.stage ? hopAt(hop, r) : Infinity;
+    const upto = hop && hop.replay && !running && !scene.inside && !scene.mark && !scene.stage ? hopAt(hop, r) : Infinity;
     const faint = (q) => q.n > upto || (inFocus && scene.stage && stageOf(q.ev) !== scene.stage);   // or not the stage the reader chose
     let places = 0;
-    const seats = rows.map((q, i) => { if (i && rows[i - 1].turn !== q.turn) places += 0.6; return places++; });
-    const step = Math.min(0.44, 5.7 / Math.max(places, 1));
-    if (g < 1) draws.push({ z: a.z + 0.001, f: () => {              // the band
-      const span = Math.min(0.34, Math.PI * 2 / Math.max(rows.length, 1));
+    const seats = rows.map(([q], i) => { if (i && rows[i - 1][0].turn !== q.turn) places += 0.5; return places++; });
+    const R = 1.12 * born, step = 0.4, head = slot + 1.15;
+    const upTo = (n) => { let j = -1; rows.forEach(([q], i) => { if (q.n <= n) j = i; }); return j; };
+    const marked = rows.findIndex(([, i]) => i === mark || done.get(i) === mark);
+    // it turns to the step being replayed or pointed at in the row below, else to the newest; under the pointer it holds still
+    const goal = seats[marked >= 0 ? marked : upto < Infinity ? Math.max(upTo(upto), 0) : rows.length - 1] || 0;
+    let roll = scene.roll.has(r.id) ? scene.roll.get(r.id) : goal;
+    if (!(scene.inside && scene.hover && scene.hover.id === r.id) || calm || g < 0.5) { const d = goal - roll; if (calm || Math.abs(d) < 0.02 || Math.abs(d) > 40) roll = goal; else { roll += d * 0.12; busy = true; } }
+    scene.roll.set(r.id, roll);
+    const on = (place) => { const b = head + (place - roll) * step; return P([pos[0] + Math.cos(b) * R, 0, pos[2] + Math.sin(b) * R]); };
+    const seen = (place) => { const d = roll - place; return Math.max(0, Math.min(1, d < 0 ? 1 + d + 1.4 : (TRAIL - d) / 3)); };   // how much of a step is left at the ends of the trail
+    if (g < 1) draws.push({ z: a.z + 0.001, f: () => {              // trouble in a run that is not open: a thick piece of rim for each
       ctx.lineCap = "butt";
-      rows.forEach((q, i) => {
-        const from = -Math.PI / 2 + i * span;
-        ctx.globalAlpha = A(a.z) * (1 - g) * (faint(q) ? 0.3 : 1);
-        ctx.strokeStyle = q.kind === "info" ? C.axis : toneOf(q.kind);
-        ctx.lineWidth = q.kind === "bad" ? 6 : q.kind === "warn" || q.kind === "wait" ? 4.5 : 3;   // trouble is thicker as well as colored
-        ctx.beginPath(); ctx.arc(a.x, a.y, radius + 6, from + 0.035, from + span - 0.035); ctx.stroke();
+      rows.filter(([q]) => q.kind === "bad" || q.kind === "warn").slice(-6).forEach(([q], i) => {
+        const from = -Math.PI / 2 + i * 0.4;
+        ctx.globalAlpha = A(a.z) * (1 - g); ctx.strokeStyle = toneOf(q.kind); ctx.lineWidth = q.kind === "bad" ? 4.5 : 3;
+        ctx.beginPath(); ctx.arc(a.x, a.y, radius + 5, from + 0.05, from + 0.35); ctx.stroke();
       });
       ctx.lineCap = "round"; ctx.globalAlpha = 1;
     } });
     if (g > 0) {
       const track = (from, to, z) => draws.push({ z, f: () => {
-        ctx.globalAlpha = g * A(a.z); ctx.strokeStyle = C.accent; ctx.lineWidth = 1;
-        arc3(R, 0, pos[0], pos[2], from, to, 18); ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.globalAlpha = g * A(a.z) * 0.45; ctx.strokeStyle = C.accent; ctx.lineWidth = 1;
+        arc3(R, 0, pos[0], pos[2], from, to, 24); ctx.stroke(); ctx.globalAlpha = 1;
       } });
       track(-scene.yaw, Math.PI - scene.yaw, a.z + 0.5);                // the half behind the run
       track(Math.PI - scene.yaw, Math.PI * 2 - scene.yaw, a.z - 0.5);   // the half in front of it
-      rows.forEach((q, i) => {
-        const b = first + seats[i] * step, p = on(b), at = i + skip;
-        const lit = (scene.mark && scene.mark.id === r.id && scene.mark.i === at)
+      rows.forEach(([q, at], i) => {
+        const part = seen(seats[i]);
+        if (part <= 0) return;
+        const p = on(seats[i]), lit = i === marked
           || (scene.hover && scene.hover.id === r.id && scene.hover.bead === at);
         const fresh = now - (r.t0 + q.t), pop = !calm && fresh >= 0 && fresh < 0.4 ? ease(fresh / 0.4) : 1;   // a new step grows into place
         if (pop < 1) busy = true;
-        const size = Math.max(2.6, (0.055 + 0.05 * g) * p.k) * pop * (lit ? 1.35 : 1);
-        const solid = q.kind !== "info", name = iconOf(q, r), opens = q.turn && (!i || rows[i - 1].turn !== q.turn);
-        const out = opens && P([pos[0] + Math.cos(b) * (R + 0.2), 0, pos[2] + Math.sin(b) * (R + 0.2)]);
-        draws.push({ z: p.z < a.z ? a.z - 0.6 : a.z + 0.4, f: () => {      // over its half of the ring, and behind or in front of the run
-          const tone = toneOf(q.kind);
-          ctx.globalAlpha = A(p.z) * g * (faint(q) ? 0.3 : 1);
+        const size = Math.max(3, 0.098 * g * p.k) * pop * (lit ? 1.3 : 1) * (0.7 + 0.3 * part);
+        const kind = done.has(at) ? "good" : q.kind, solid = kind !== "info", name = iconOf(q, r), opens = q.turn && (!i || rows[i - 1][0].turn !== q.turn);
+        const b = head + (seats[i] - roll) * step, out = opens && P([pos[0] + Math.cos(b) * (R + 0.2), 0, pos[2] + Math.sin(b) * (R + 0.2)]);
+        draws.push({ z: p.z < a.z ? a.z - 0.6 : a.z + 0.4, f: () => {      // over its half of the dial, and behind or in front of the run
+          const tone = toneOf(kind);
+          ctx.globalAlpha = A(p.z) * g * part * (faint(q) ? 0.3 : 1);
           ctx.beginPath();
-          if (size >= 6 || q.kind === "good" || q.kind === "info") ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
-          else if (q.kind === "bad") ctx.rect(p.x - size, p.y - size, size * 2, size * 2);     // too small for an icon: a square went wrong,
+          if (size >= 6 || kind === "good" || kind === "info") ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+          else if (kind === "bad") ctx.rect(p.x - size, p.y - size, size * 2, size * 2);     // too small for an icon: a square went wrong,
           else { ctx.moveTo(p.x, p.y - size * 1.25); ctx.lineTo(p.x + size * 1.2, p.y + size); ctx.lineTo(p.x - size * 1.2, p.y + size); ctx.closePath(); }   // a triangle needs a look
           ctx.fillStyle = solid ? tone : C.surface; ctx.fill();
           ctx.lineWidth = 1.25; ctx.strokeStyle = tone; ctx.stroke();
-          if (size >= 6) glyph(name, p.x, p.y, size * 1.45, solid ? (q.kind === "warn" || q.kind === "wait" ? "#0b0b0b" : "#ffffff") : tone);
+          if (size >= 6) glyph(name, p.x, p.y, size * 1.4, solid ? (kind === "warn" || kind === "wait" ? "#0b0b0b" : "#ffffff") : tone);
           if (lit) { ctx.beginPath(); ctx.arc(p.x, p.y, size + 3.5, 0, Math.PI * 2); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); }
           ctx.globalAlpha = 1;
         } });
-        if (out && g > 0.9) label(String(q.turn), out.x, out.y - 7, C.ink2, false, 1, inFocus ? 1.5 : 0.5);   // where a turn begins, its number
-        if (g > 0.6) scene.hits.push({ x: p.x, y: p.y, r: size + 3, z: p.z, id: r.id, bead: at, turn: q.turn, title: q.text,
+        if (out && g > 0.9 && part > 0.6) label(String(q.turn), out.x, out.y - 7, C.ink2, false, 0.8, 1.5);   // where a turn begins, its number
+        if (g > 0.6 && part > 0.3) scene.hits.push({ x: p.x, y: p.y, r: size + 3, z: p.z, id: r.id, bead: at, turn: q.turn, title: q.text,
                           body: short(q.detail || "", 120), more: (q.turn ? "Turn " + q.turn : "Start") + ". Click to open it." });
       });
     }
@@ -612,16 +780,13 @@ function drawScene() {
       const tool = key.startsWith("loop>t:") && spots[key.slice(7)];
       let where = null;
       if (tool) where = (u) => between(tool.from || a, tool, u);
-      else if (key.startsWith("h>a:")) where = (u) => between(core, a, u);
+      else if (key.startsWith("h>a:") || key.startsWith("kids:")) where = giver ? curve : (u) => between(core, a, u);
       else if (key.startsWith("s>h:")) { const s = asks[key.slice(4)]; if (s) where = (u) => between(s, core, u); }
       else {                                       // a step inside the loop: along its ring to that step
-        const n = hopAt(hop, r);
-        let j = -1;
-        rows.forEach((q, i) => { if (q.n <= n) j = i; });
-        const from = j > 0 ? seats[j - 1] : seats[j] - 1;
-        if (j >= 0) where = (u) => on(first + (from + (seats[j] - from) * u) * step);
+        const j = upTo(hopAt(hop, r)), from = j > 0 ? seats[j - 1] : seats[j] - 1;
+        if (j >= 0 && seen(seats[j]) > 0.3) where = (u) => on(from + (seats[j] - from) * u);     // a step that has left the dial is not played on it
       }
-      if (where) draws.push({ z: -95, f: () => {
+      if (where && (g > 0.5 || !key.startsWith("loop"))) draws.push({ z: -95, f: () => {
         for (let i = 3; i >= 0; i--) {             // the dot, and a short tail behind it
           const u = Math.max(0, Math.min(1, p - (hop.back ? -1 : 1) * i * 0.07)), q = where(u);
           ctx.globalAlpha = 1 - i * 0.27; ctx.beginPath(); ctx.arc(q.x, q.y, 5 - i * 0.9, 0, Math.PI * 2);
@@ -640,50 +805,62 @@ function drawScene() {
     draws.push({ z: a.z - 0.01, f: () => {
       const al = A(a.z);
       if (g > 0) { ctx.globalAlpha = g * al; ctx.beginPath(); ctx.arc(a.x, a.y, radius + 5.5, 0, Math.PI * 2); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); }
-      if (atWork && !calm) {
-        const beat = (now * 0.9) % 1;
-        ctx.beginPath(); ctx.arc(a.x, a.y, radius + 4 + beat * 12, 0, Math.PI * 2);
-        ctx.strokeStyle = C.accent; ctx.globalAlpha = 0.5 * (1 - beat) * al; ctx.lineWidth = 2; ctx.stroke();
+      if (atWork && !calm) {                        // at work: a slow ring leaves it, wider for the one on stage
+        const beat = (now * 0.55 + slot) % 1, u = beat < 0 ? beat + 1 : beat;
+        ctx.beginPath(); ctx.arc(a.x, a.y, radius + 3 + u * (8 + 8 * g), 0, Math.PI * 2);
+        ctx.strokeStyle = C.accent; ctx.globalAlpha = (0.3 + 0.2 * g) * (1 - u) * al; ctx.lineWidth = 2; ctx.stroke();
       }
-      const grad = ctx.createRadialGradient(a.x - radius * 0.35, a.y - radius * 0.4, radius * 0.15, a.x, a.y, radius);
-      grad.addColorStop(0, C.hi); grad.addColorStop(1, C.accent);
-      ctx.globalAlpha = (running ? 1 : 0.74) * al;
-      ctx.beginPath(); ctx.arc(a.x, a.y, radius, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
-      ctx.globalAlpha = al; ctx.lineWidth = 2; ctx.strokeStyle = rim; ctx.stroke();
-      glyph(face, a.x, a.y, radius * 1.05, C.accent, 3.6);    // a dark edge under the white, so it reads on the highlight
-      glyph(face, a.x, a.y, radius * 1.05, "#ffffff");
+      ctx.beginPath(); ctx.arc(a.x, a.y, radius, 0, Math.PI * 2);
+      if (running || g > 0.5) {
+        const grad = ctx.createRadialGradient(a.x - radius * 0.35, a.y - radius * 0.4, radius * 0.15, a.x, a.y, radius);
+        grad.addColorStop(0, C.hi); grad.addColorStop(1, C.accent);
+        ctx.globalAlpha = al; ctx.fillStyle = grad; ctx.fill();
+      } else {                                      // finished, and not on stage: pale, so the eye goes to the work
+        ctx.globalAlpha = 1; ctx.fillStyle = C.surface; ctx.fill(); ctx.globalAlpha = 0.14; ctx.fillStyle = C.accent; ctx.fill();
+      }
+      ctx.globalAlpha = al * (running || g > 0.5 ? 1 : 0.6); ctx.lineWidth = running || g > 0.5 ? 2 : 1.5; ctx.strokeStyle = rim; ctx.stroke();
+      ctx.globalAlpha = al;
+      if (running || g > 0.5) {
+        glyph(face, a.x, a.y, radius * 1.05, C.accent, 3.6);    // a dark edge under the white, so it reads on the highlight
+        glyph(face, a.x, a.y, radius * 1.05, "#ffffff");
+      } else glyph(face, a.x, a.y, radius * 1.05, C.accent);
       if (!running || waiting) {                    // how it ended, or that it waits: a badge with a mark
-        const bx = a.x + radius * 0.72, by = a.y - radius * 0.72, kind = waiting ? "wait" : o.kind;   // o is the verdict: a stop its test case expected is good
-        ctx.beginPath(); ctx.arc(bx, by, 8, 0, Math.PI * 2); ctx.fillStyle = rim; ctx.fill();
+        const bx = a.x + radius * 0.75, by = a.y - radius * 0.75, br = 6 + 2 * g, kind = waiting ? "wait" : o.kind;   // o is the verdict: a stop its test case expected is good
+        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fillStyle = rim; ctx.fill();
         ctx.lineWidth = 2; ctx.strokeStyle = C.surface; ctx.stroke();
-        ctx.font = "700 10px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.font = "700 " + (br + 2) + "px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillStyle = kind === "warn" || kind === "wait" ? "#0b0b0b" : "#ffffff"; ctx.fillText(GLYPH[kind], bx, by + 0.5);
       }
       ctx.globalAlpha = 1;
       if (born > 0.6) {
-        const y = (g > 0 ? Math.max(a.y + radius, on(-Math.PI / 2 - scene.yaw).y + 4) : a.y + radius + 6) + 7;   // under its band, or under the nearest point of its ring
-        label(r.agent, a.x, y, C.ink, inFocus, al, inFocus ? 6 : 3);
-        if (g > 0.6) label(short(says, 44), a.x, y + 15, C.ink2, false, al * g, inFocus ? 5 : 2);
+        const front = P([pos[0] + Math.cos(-Math.PI / 2 - scene.yaw) * R, 0, pos[2] + Math.sin(-Math.PI / 2 - scene.yaw) * R]).y + 12;   // the nearest point of its dial
+        const y = a.y + radius + 6 + Math.max(0, front - a.y - radius) * g;
+        const last = r.rows[r.rows.length - 1], now2 = running && !waiting && last ? last.text.replace(/^Running /, "") : says;   // what it is doing now
+        ctx.font = (inFocus ? "600 " : "") + "12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        const lines = wrapName(ctx, r.agent, inFocus ? 300 : Math.max(84, Math.min(150, w / 6.5))), hue = models.size > 1 && r.model && hueOf(r.model).match(/m(\d)$/);
+        if (w >= 560 || inFocus || waiting || o.kind === "bad" || r.id === hoverRun) label(lines, a.x, y, running || inFocus ? C.ink : C.ink2, inFocus, Math.max(al, 0.75), inFocus ? 6 : 3 + lift, hue ? HUES[hue[1]] : "", inFocus ? undefined : a.y - radius - 9);
+        if (g > 0.6 || waiting) label(short(now2, 48), a.x, y + 1 + 14 * lines.length, waiting ? C.ink : C.ink2, false, g > 0.6 ? g : 1, inFocus ? 5 : 2.5);
       }
     } });
     const holds = nav.level === "fleet" || (nav.level === "agent" && nav.agent === r.agent);   // a click here can hold it in focus
     scene.hits.push({ x: a.x, y: a.y, r: radius + 4, z: a.z, id: r.id, title: r.agent + ": " + says,
                       body: short(r.task || r.id, 90),
-                      more: "Turn " + r.steps + ", " + Number(r.tokens || 0).toLocaleString() + " tokens, " + money(r.dollars)
-                        + (r.model ? ", " + r.model : "") + ". Click to " + (inFocus || !holds ? "open it." : "trace it.")
-                        + (skip ? " Its ring shows the latest " + rows.length + " of " + r.rows.length + " steps; the row below has all of them." : "") });
+                      more: "Turn " + r.steps + ", " + Number(r.tokens || 0).toLocaleString() + " tokens" + (r.via ? "" : ", " + money(r.dollars))
+                        + (r.model ? ", " + mshort(r.model) : "") + ". Click to " + (inFocus || !holds ? "open it." : "trace it.")
+                        + (inFocus && rows.length > TRAIL ? " Its dial shows the latest steps; the row below has all of them." : "") });
     // While a run is open, the whole of its ring keeps it open: without this, a ring that
     // opens under the pointer carries its steps away from it, closes, and opens again.
     if (g > 0) scene.hits.push({ x: a.x, y: a.y, r: R * a.k * wide + 10, z: 1e6, id: r.id, quiet: true });   // behind everything: any real target wins
   });
-  for (const id of scene.glow.keys()) if (!seat.has(id)) scene.glow.delete(id);
+  for (const m of [scene.glow, scene.lift]) for (const k of m.keys()) if (!scene.seats.has(k)) m.delete(k);
+  for (const id of scene.roll.keys()) if (!seat.has(id)) scene.roll.delete(id);
 
   if (opening) draws.push({ z: 50, f: () => {
     for (const lag of [0, 0.16]) {                 // two rings run out over the floor, and fade
       const u = (since - lag) / 0.8;
       if (u <= 0 || u >= 1) continue;
       ctx.globalAlpha = (1 - u) * 0.7; ctx.strokeStyle = C.accent; ctx.lineWidth = 0.5 + 2.5 * (1 - u);
-      ring(4.3 * ease(u), FLOOR * ease(u)); ctx.stroke();
+      ring(DISC * ease(u), FLOOR * ease(u)); ctx.stroke();
     }
     const flash = 1 - since / 0.35;                // and the hub is bright for a moment
     if (flash > 0) {
@@ -694,42 +871,52 @@ function drawScene() {
   } });
 
   // the harness: the hub of the wheel, with a spoke toward every seat
-  const held = shown.some((r) => r.status === "running" && r.asks.some((x) => x.open));
+  const held = shown.some(waits);
   draws.push({ z: 0, f: () => {
-    ctx.strokeStyle = held ? C.serious : C.accent; ctx.lineWidth = 2; ring(0.5, 0); ctx.stroke();
+    ctx.strokeStyle = held ? C.serious : C.accent; ctx.lineWidth = 2; ring(0.42, 0); ctx.stroke();
     ctx.strokeStyle = C.accent; ctx.lineWidth = 1;
     for (let i = 0; i < 8; i++) {
-      const b = i * Math.PI / 4 - Math.PI / 2, p0 = P([Math.cos(b) * 0.15, 0, Math.sin(b) * 0.15]), p1 = P([Math.cos(b) * 0.5, 0, Math.sin(b) * 0.5]);
+      const b = i * Math.PI / 4 - Math.PI / 2, p0 = P([Math.cos(b) * 0.15, 0, Math.sin(b) * 0.15]), p1 = P([Math.cos(b) * 0.42, 0, Math.sin(b) * 0.42]);
       ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
     }
-    ring(0.15, 0); ctx.fillStyle = C.accent; ctx.fill();
-    label("Harness", core.x, core.y + 0.44 * core.k, C.ink2, false, 1, 4);
+    ring(0.13, 0); ctx.fillStyle = C.accent; ctx.fill();
+    label(hubName, core.x, core.y + 0.38 * core.k, C.ink2, false, 1, 4);
   } });
-  scene.hits.push({ x: core.x, y: core.y, r: 0.42 * core.k, z: 0, hub: true, title: "Harness",
+  scene.hits.push({ x: core.x, y: core.y, r: 0.42 * core.k, z: 0, hub: true, title: hubName,
                     body: map.run ? "Click to follow the latest work again." : "Following the latest work.",
-                    more: shown.length + (shown.length === 1 ? " run shown" : " runs shown") + (held ? ". A run is waiting for a person." : "") });
+                    more: scene.shown + (scene.agents > scene.shown ? " of " + scene.agents : "") + (scene.agents === 1 ? " agent shown" : " agents shown") + (held ? ". A run is waiting for a person." : "") });
 
   draws.sort((m, k) => k.z - m.z).forEach((d) => d.f());
-  // Names never sit on each other: the more important is written first, and one that
-  // would cover it moves down a line or two, or is left out.
-  labels.sort((m, k) => k[6] - m[6]).forEach(([text, x, y, color, bold, alpha]) => {
+  // Names never sit on each other: the more important is written first, and one that would
+  // cover it goes above its sphere or down a line, or is left out. A number stays where it is or goes.
+  labels.sort((m, k) => k[6] - m[6]).forEach(([lines, x, y, color, bold, alpha, rank, dot, top]) => {
     if (alpha < 0.15) return;
     ctx.font = (bold ? "600 " : "") + "12px system-ui, -apple-system, 'Segoe UI', sans-serif";
-    const half = ctx.measureText(text).width / 2 + 4;
-    x = Math.max(half, Math.min(w - half, x)); y = Math.min(y, hgt - 15);
-    for (const down of [0, 14, 28]) {
-      const box = [x - half, y + down, x + half, y + down + 14];
+    const half = Math.max(...lines.map((t) => ctx.measureText(t).width)) / 2 + 4 + (dot ? 5 : 0), tall = lines.length * 14;
+    x = Math.max(half, Math.min(w - half, x)); y = Math.min(y, hgt - tall - 1);
+    for (const down of rank === 1.5 ? [0] : top === undefined ? [0, 14, 28] : [0, top - tall - y, 14]) {
+      const box = [x - half, y + down, x + half, y + down + tall];
       if (box[3] > hgt || taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue;
-      taken.push(box); write(text, x, y + down, color, bold, alpha);
+      taken.push(box);
+      lines.forEach((t, i) => write(t, x + (dot && !i ? 5 : 0), y + down + i * 14, color, bold, alpha));
+      if (dot) {
+        ctx.globalAlpha = alpha; ctx.fillStyle = dot; ctx.beginPath();
+        ctx.arc(x - ctx.measureText(lines[0]).width / 2 - 3, y + down + 6.5, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+      }
       return;
     }
   });
+  if (scene.agents > scene.shown) {
+    ctx.font = "11.5px system-ui, -apple-system, 'Segoe UI', sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "bottom"; ctx.fillStyle = C.ink2;
+    ctx.fillText(scene.shown + " of " + scene.agents + " agents", 6, hgt - 6);
+  }
   scene.hits.sort((m, k) => k.z - m.z);          // the nearest thing under the pointer wins
   if (scene.inside && !scene.drag) {             // the picture moved under a pointer that did not
     const s = sceneHit(scene.px, scene.py);
     if (!sameHit(s, scene.hover)) { scene.hover = s; busy = true; canvas.classList.toggle("over", !!s && !s.quiet); document.getElementById("tip").hidden = true; }
   }
-  lanesSync(shown, now);
+  const latest = new Set([...order.slice(-8), ...shown.map((r) => r.id)]);        // everyone on the wheel has a lane
+  lanesSync(order.filter((id) => latest.has(id)).map((id) => runs.get(id)), now, calm);
   traceSync();
 
   // It turns by itself only while something is happening and the reader is not reaching
@@ -737,12 +924,15 @@ function drawScene() {
   // A run at work is drawn on every frame. A replay, or a run that only waits for a person,
   // is drawn on far fewer.
   // A run that has said nothing for half a minute is drawn when its next event comes.
-  const waits = (r) => r.status === "running" && r.asks.some((x) => x.open);
-  const moving = shown.some((r) => (r.status === "running" && !waits(r) && recent(r)) || now - (r.tEnd || 0) < 2.5);
-  const slow = shown.some(waits) || (flow.hop && clock - flow.hop.t0 < flow.hop.dur + 80);
+  // Every frame only around something that just happened; a run that has been at work for a
+  // while, as a coding session is for hours, is drawn about 19 times a second like a replay.
+  const just = (r) => now - (r.t0 + ((r.rows[r.rows.length - 1] || {}).t || 0)) < 3;
+  const working = (r) => r.status === "running" && !waits(r) && recent(r);
+  const moving = shown.some((r) => (working(r) && just(r)) || now - (r.tEnd || 0) < 2.5);
+  const slow = shown.some((r) => waits(r) || working(r)) || (flow.hop && clock - flow.hop.t0 < flow.hop.dur + 80);
   if (window.SARATHI_FREEZE || scene.drag || away()) return;       // out of sight, nothing is drawn
   if (!calm && !scene.inside && !map.run && scene.to === null && Math.abs(scene.vel) < 0.0004 && (moving || slow)) {
-    const sway = 0.16 * Math.sin((clock - scene.swayAt) / 2600);    // it sways a little about the run in focus, and stays with it
+    const sway = 0.06 * Math.sin((clock - scene.swayAt) / 3200);    // it sways a little about the run in focus, and stays with it
     scene.yaw += sway - scene.sway; scene.sway = sway;
   }
   if (busy || (!calm && moving)) drawSoon();
@@ -762,7 +952,7 @@ function markStep(r, i) {
 }
 function traceSync() {
   const r = runs.get(map.focus), box = document.getElementById("trace"), steps = document.getElementById("traceSteps");
-  box.hidden = !r;
+  box.hidden = !r; document.getElementById("traceRow").hidden = !r;
   if (!r) return;
   const key = [r.id, r.events.length, r.status, r.steps, r.tokens, map.run === r.id, r.asks.some((x) => x.open), r.evals.length].join(":");
   // The row moves by itself only while the reader is not using it: not pointing at it, not
@@ -779,9 +969,11 @@ function traceSync() {
     const atEnd = steps.scrollLeft + steps.clientWidth >= steps.scrollWidth - 24;
     document.getElementById("traceName").textContent = r.agent;
     document.getElementById("traceStory").textContent = storyOf(r);
-    flowOf(r).forEach((f, i) => { scene.stages[i].className = "fstage " + f.tone; scene.stages[i].lastChild.textContent = f.text; });
+    flowOf(r).forEach((f, i) => {
+      scene.stages[i].className = "fstage " + f.tone; scene.stages[i].lastChild.textContent = f.text; scene.stages[i].hidden = !!f.hide;
+    });
     document.getElementById("traceState").textContent = (held ? (tally(r).mine ? "Waiting for you" : "Waiting for an approval") : verdict(r).text) + ". Turn " + r.steps + ", "
-      + Number(r.tokens || 0).toLocaleString() + " tokens, " + money(r.dollars) + (r.model ? ", " + r.model : "") + ".";
+      + Number(r.tokens || 0).toLocaleString() + " tokens" + (r.via ? "" : ", " + money(r.dollars)) + (r.model ? ", " + mshort(r.model) : "") + ".";
     document.getElementById("traceFollow").hidden = map.run !== r.id;
     if (scene.traceId !== r.id || scene.chips.length > r.rows.length) {   // another run: start the row again
       scene.traceId = r.id; scene.chips = []; scene.mark = null; steps.replaceChildren(); scene.rowPut = steps.scrollLeft;
@@ -823,16 +1015,39 @@ function traceSync() {
 // them alike: runs that work at the same time sit under each other, and a run handed over
 // by another sits under its caller and starts where it was called. A mark is a step, placed
 // at the moment it was recorded.
-function lanesSync(shown, now) {
+// How much time the timeline covers (seconds; 0 is everything shown), and where a tick may fall.
+const RANGES = [[15, "15 s"], [60, "1 min"], [300, "5 min"], [1800, "30 min"], [0, "All"]];
+const TICKS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400];
+const dur = (sec) => sec < 60 || (sec < 120 && sec % 60) ? Math.round(sec) + " s" : sec < 7200 ? +(sec / 60).toFixed(1) + " min" : +(sec / 3600).toFixed(1) + " h";
+function lanesSync(shown, now, calm) {
   const live = shown.some((r) => r.status === "running");
   const endOf = (r) => r.tEnd || r.t0 + ((r.rows[r.rows.length - 1] || {}).t || 0);
-  const end = live ? now : Math.max(...shown.map(endOf));     // a finished trace is read at its own last moment
-  const key = [map.focus, live ? Math.floor(now) : 0,
+  const last = live ? now : Math.max(...shown.map(endOf));    // a finished trace is read at its own last moment
+  const first = Math.min(...shown.map((r) => r.t0));
+  if (scene.until && (!scene.range || scene.until >= last)) scene.until = 0;      // caught up: it follows again
+  const end = scene.until || last, span = scene.range || Math.max(end - first, 1), from = end - span;
+  Object.assign(scene, { tlEnd: end, tlSpan: span, tlFirst: first });
+  // While it follows live work the clock moves it: more often when a short time fills the width.
+  const every = span <= 20 ? 250 : span <= 90 ? 500 : 1000, follows = live && !scene.until;
+  if (follows && !calm && !scene.clock && !away()) scene.clock = setTimeout(() => { scene.clock = 0; drawSoon(); }, every);
+  if (scene.pressed) return;                                  // a press on a lane is not rebuilt away before it is a click
+  const key = [map.focus, scene.range, scene.until, follows ? Math.floor(now * 1000 / every) : 0,
                ...shown.map((r) => [r.id, r.events.length, r.status, r.asks.some((x) => x.open)].join("."))].join(":");
   if (key === scene.lanesKey) return;
   scene.lanesKey = key;
-  const from = Math.min(...shown.map((r) => r.t0)), span = Math.max(end - from, 0.001);
-  const at = (t) => Math.max(0, Math.min(100, (t - from) / span * 100));
+  const at = (t) => (t - from) / span * 100;
+  const step = TICKS.find((x) => span / x <= 7) || Math.ceil(span / 6 / 86400) * 86400, ticks = [];
+  for (let k = 1; k * step < span * 0.97; k++)
+    ticks.push(h("span", { style: "right:" + (k * step / span * 100).toFixed(2) + "%" }, "\u2212" + dur(k * step)));
+  scene.rangeBtns.forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.range === scene.range)));
+  const live1 = document.getElementById("tlLive");
+  live1.textContent = scene.until ? (live ? "Back to live" : "Back to latest") : live ? "Live" : "Latest";
+  live1.setAttribute("aria-pressed", String(!scene.until)); live1.className = "btn" + (follows ? " live" : "");
+  document.getElementById("tlEarlier").setAttribute("aria-disabled", String(!scene.range || from <= first));
+  document.getElementById("tlLater").setAttribute("aria-disabled", String(!scene.until));
+  document.getElementById("tlSpan").textContent = (scene.range ? (scene.until ? "" : "Last ") + dur(span) : "All " + dur(span))
+    + ", " + clock(from) + " to " + (follows ? "now" : clock(end));
+  document.getElementById("lanes").setAttribute("style", "--tick:" + (step / span * 100).toFixed(3) + "%");
   const ids = new Set(shown.map((r) => r.id)), under = (r) => ids.has(r.parent) && r.parent !== r.id;
   const sorted = [], depth = new Map();
   const walk = (r, d) => {                                   // a run handed over sits under its caller, at any depth
@@ -842,27 +1057,52 @@ function lanesSync(shown, now) {
   };
   shown.filter((r) => !under(r)).forEach((r) => walk(r, 0));
   shown.forEach((r) => walk(r, 0));                          // two runs that name each other: neither is lost
+  // An agent's runs that follow each other share one lane: a lane is an agent, not a turn. Runs of one
+  // agent that overlap get a lane each. A run handed over stays under the lane of the run that called it.
+  const lanes = [], laneOf = new Map();
+  for (const r of sorted) {
+    const mark = depth.get(r.id) + "|" + r.agent + "|" + (under(r) ? laneOf.get(r.parent) : "");
+    let lane = lanes.find((x) => x.mark === mark && endOf(x.runs[x.runs.length - 1]) <= r.t0 && x.runs[x.runs.length - 1].status !== "running");
+    if (!lane) lanes.push(lane = { mark, runs: [], n: lanes.length });
+    lane.runs.push(r); laneOf.set(r.id, lane.n);
+  }
   const using = ((document.activeElement || {}).dataset || {}).run, names = new Map();   // only a lane's name carries a run
-  const ago = (sec) => sec < 90 ? Math.round(sec) + " s" : Math.round(sec / 60) + " min";
-  document.getElementById("lanes").replaceChildren(...sorted.map((r) => {
-    const t = tally(r), held = t.held, says = held ? (t.mine ? "Waiting for you" : "Waiting for an approval") : verdict(r).text;
-    const stop = r.status === "running" ? end : endOf(r);
-    const bar = h("i", { class: "lbar" + (held ? " held" : "") });
-    bar.style.left = at(r.t0) + "%"; bar.style.width = Math.max(0, at(stop) - at(r.t0)) + "%";
-    const marks = r.rows.slice(-80).map((q) => {
-      const m = h("i", { class: "lmark " + q.kind, title: q.text });
-      m.style.left = at(r.t0 + q.t) + "%";
-      return m;
+  document.getElementById("lanes").replaceChildren(...lanes.map((lane) => {
+    const r = lane.runs.find((x) => x.id === map.focus) || lane.runs[lane.runs.length - 1];      // the run the lane speaks for
+    const t = tally(r), held = t.held, doing = r.rows[r.rows.length - 1];
+    const says = held ? (t.mine ? "Waiting for you" : "Waiting for an approval")
+      : r.status === "running" && doing ? doing.text : verdict(r).text;      // at work: what it is doing now
+    const drawn = lane.runs.flatMap((x) => {
+      const stop = x.status === "running" ? last : endOf(x), wait = x === r && held;
+      const lo = Math.max(0, at(x.t0)), hi = Math.min(100, at(stop));     // what lies outside the time shown is not drawn
+      const bar = hi >= 0 && lo <= 100 && h("i", { class: "lbar" + (wait ? " held" : "") + (x.id === map.focus ? " on" : "") });
+      if (bar) { bar.style.left = lo + "%"; bar.style.width = Math.max(0, hi - lo) + "%"; }
+      return [bar, ...x.rows.filter((q) => x.t0 + q.t >= from && x.t0 + q.t <= end).slice(-120).map((q) => {
+        const m = h("i", { class: "lmark " + q.kind, title: q.text + " (" + clock(x.t0 + q.t) + ", " + q.t.toFixed(1) + " s into the run)" });
+        m.style.left = at(x.t0 + q.t) + "%";
+        return m;
+      })];
     });
-    names.set(r.id, h("button", { class: "lname" + (depth.get(r.id) ? " child" : ""), type: "button", title: short(r.task || r.id, 90),
-                    "data-run": r.id, style: depth.get(r.id) > 1 ? "padding-left:" + (4 + 14 * (depth.get(r.id) - 1)) + "px" : null,
-                    "aria-label": r.agent + ": " + says + (under(r) ? ", handed over by " + runs.get(r.parent).agent : ""),
-                    onclick: () => scene.pick(r.id) }, r.agent));
-    return h("div", { class: "lane" + (r.id === map.focus ? " on" : "") }, names.get(r.id),
-      h("div", { class: "ltrack", "aria-hidden": "true" }, bar, marks),
-      h("span", { class: "lsays" }, says));
-  }), h("div", { class: "lane laxis", "aria-hidden": "true" }, h("span", {}, ""),
-        h("div", { class: "ltrack" }, h("span", {}, ago(span) + " ago"), h("span", {}, live ? "now" : "last event")), h("span", {}, "")));
+    const pickAt = (e) => {                          // the run under the pointer, else the lane's latest
+      const box = e.currentTarget.getBoundingClientRect(), when = from + (e.clientX - box.left) / (box.width || 1) * span;
+      scene.pick((lane.runs.find((x) => x.t0 <= when && when <= (x.status === "running" ? last : endOf(x))) || r).id);
+    };
+    const d = depth.get(r.id), on = lane.runs.some((x) => x.id === map.focus);
+    for (const x of lane.runs) names.set(x.id, null);
+    const name = h("button", { class: "lname" + (d ? " child" : ""), type: "button", title: short(r.task || r.id, 90),
+                    "data-run": r.id, style: d > 1 ? "padding-left:" + (4 + 14 * (d - 1)) + "px" : null,
+                    "aria-label": r.agent + ": " + says + (lane.runs.length > 1 ? ", " + lane.runs.length + " runs" : "")
+                      + (under(r) ? ", handed over by " + runs.get(r.parent).agent : "")
+                      + (modelOf(lane.runs) ? ", on " + modelOf(lane.runs) : ""),
+                    onclick: () => scene.pick(r.id) }, r.agent);
+    for (const x of lane.runs) names.set(x.id, name);
+    const model = modelOf(lane.runs);
+    return h("div", { class: "lane" + (on ? " on" : "") }, name,
+      h("span", { class: "lmodel" + hueOf(model), title: model ? "The model it is on: " + model : "" }, mshort(model)),
+      h("div", { class: "ltrack", "aria-hidden": "true", onclick: pickAt }, drawn),
+      h("span", { class: "lsays", title: says }, says));
+  }), h("div", { class: "lane laxis", "aria-hidden": "true" }, h("span", {}, ""), h("span", { class: "lmodel" }, ""),
+        h("div", { class: "ltrack" }, ticks, h("span", { class: "end", style: "right:0" }, follows ? "now" : clock(end))), h("span", {}, "")));
   if (using && names.has(using)) names.get(using).focus();    // the lane in use keeps the keyboard
 }
 
@@ -876,28 +1116,44 @@ const sameHit = (m, k) => !!m === !!k && (!m || (m.id === k.id && m.bead === k.b
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { palette(); drawSoon(); });
   window.addEventListener("resize", drawSoon);
   byId("sceneLegend").append(...LEGEND.map(([name, text]) => h("span", {}, svgIcon(name), text)),
-    h("p", {}, "A run that is not open wears its steps as a band around it, one segment a step, thicker where something needs a look or went wrong. "
-      + "On an open ring, a filled step went well (green), needs a look (yellow) or went wrong (red); an outlined step is routine; a number marks where a turn begins. "
+    h("p", {}, "There is one sphere for each agent. The one at the front is on stage: its latest steps ride the dial around it, the newest at the right, and its tools stand beside it. "
+      + "Click another agent, or turn the wheel, to bring it forward. A solid sphere is at work; a pale one has finished. A thick piece of rim is a step that needs a look or went wrong. "
+      + "On the dial, a filled step went well (green), needs a look (yellow) or went wrong (red); an outlined step is routine; a number marks where a turn begins. "
       + "A tool is a circle if it only reads, a diamond if it writes and a hexagon if its action cannot be undone; dashed means allowed but not used. "
-      + "A hollow moving dot is a replay, not live work, and the steps a replay has not reached yet are faint. "
-      + "A band or a ring holds a run's latest 36 steps; the row under the picture has all of them."));
+      + "A hollow moving dot is a replay, not live work. The row under the picture has every step."));
 
   // Choosing a run holds it in focus here and in the diagram above, and turns it to face the reader.
   const pickRun = (id) => {
     const r = runs.get(id);
     if (!r) return;
-    scene.to = -Math.PI / 2 - seatOf(id); scene.vel = 0;
-    scene.faced = id; scene.facedAt = performance.now();           // the reader chose: the camera does not turn back by itself
     if (nav.level === "fleet" || (nav.level === "agent" && nav.agent === r.agent)) { map.run = id; map.pin = ""; render(); }
     else openRun(id);
+    if (map.focus !== id) return drawSoon();
+    castNow();
+    scene.to = -Math.PI / 2 - seatOf(id); scene.vel = 0;
+    scene.faced = id; scene.facedAt = performance.now();           // the reader chose: the camera does not turn back by itself
     drawSoon();
   };
   scene.pick = pickRun;
+  // The timeline's controls: how much time it covers, earlier and later, and back to live.
+  const again = () => { scene.lanesKey = ""; drawSoon(); };
+  document.getElementById("lanes").addEventListener("pointerdown", () => { scene.pressed = true; });
+  for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => { if (scene.pressed) { scene.pressed = false; drawSoon(); } });
+  scene.range = 60; scene.until = 0;
+  scene.rangeBtns = RANGES.map(([sec, text]) => h("button", { class: "btn", type: "button", "data-range": sec, "aria-pressed": "false",
+    onclick: () => { scene.range = sec; again(); } }, text));
+  document.getElementById("tlRange").replaceChildren(...scene.rangeBtns);
+  document.getElementById("tlEarlier").addEventListener("click", () => {
+    if (scene.range && scene.tlEnd - scene.tlSpan > scene.tlFirst) scene.until = scene.tlEnd - scene.tlSpan / 2;
+    again();
+  });
+  document.getElementById("tlLater").addEventListener("click", () => { if (scene.until) scene.until += scene.tlSpan / 2; again(); });
+  document.getElementById("tlLive").addEventListener("click", () => { scene.until = 0; again(); });
   const followLive = () => {
     if (document.activeElement === byId("traceFollow")) byId("traceOpen").focus();   // the button is about to hide
     map.run = ""; map.pin = ""; render(); drawSoon();
   };
-  const stepRun = (by) => { const ids = order.slice(-8), i = Math.max(ids.indexOf(map.focus), 0); pickRun(ids[(i + by + ids.length) % ids.length]); };
+  const stepRun = (by) => { const ids = scene.cast.map((c) => c.r.id), i = Math.max(ids.indexOf(map.focus), 0); pickRun(ids[(i + by + ids.length) % ids.length]); };
   const zoom = (by) => { scene.zoom = clamp(scene.zoom * by, 0.6, 2); drawSoon(); };
   const act = (s) => {
     if (!s || s.quiet) return;
@@ -943,8 +1199,8 @@ const sameHit = (m, k) => !!m === !!k && (!m || (m.id === k.id && m.bead === k.b
     if (d) {
       const dx = ev.clientX - d.x, dy = ev.clientY - d.y;
       if (Math.hypot(dx, dy) > 3) d.moved = true;
-      scene.yaw = d.yaw + dx * 0.008; scene.pitch = clamp(d.pitch + dy * 0.005, 0.18, 1.25);
-      d.v = (ev.clientX - d.last) * 0.008; d.last = ev.clientX;
+      scene.yaw = d.yaw + dx * 0.004; scene.pitch = clamp(d.pitch + dy * 0.004, ...TILT);
+      d.v = (ev.clientX - d.last) * 0.004; d.last = ev.clientX;
       tip.hidden = true; drawSoon(); return;
     }
     const s = hit(ev), changed = !sameHit(s, scene.hover);
@@ -960,12 +1216,12 @@ const sameHit = (m, k) => !!m === !!k && (!m || (m.id === k.id && m.bead === k.b
   canvas.addEventListener("pointerup", (ev) => {
     const was = scene.drag; scene.drag = null;
     const s = hit(ev);
-    if (was && !was.moved) act(s);
-    else if (was && !REDUCED) scene.vel = clamp(was.v, -0.05, 0.05);     // let go while turning: it coasts
+    if (was && !was.moved) { scene.settle = "stay"; act(s); }
+    else if (was) { scene.settle = "near"; if (!REDUCED) scene.vel = clamp(was.v, -0.05, 0.05); }     // let go while turning: it coasts, then settles
     scene.inside = ev.pointerType === "mouse"; scene.hover = scene.inside ? s : null;   // a finger does not hover
     drawSoon();
   });
-  canvas.addEventListener("pointercancel", () => { scene.drag = null; drawSoon(); });
+  canvas.addEventListener("pointercancel", () => { scene.settle = scene.drag ? "near" : ""; scene.drag = null; drawSoon(); });
   canvas.addEventListener("pointerleave", () => { tip.hidden = true; scene.hover = null; scene.inside = false; canvas.classList.remove("over"); drawSoon(); });
   canvas.addEventListener("wheel", (ev) => {     // a pinch, or the wheel with Ctrl: a plain wheel still scrolls the page
     if (!ev.ctrlKey && !ev.metaKey) return;
@@ -974,9 +1230,9 @@ const sameHit = (m, k) => !!m === !!k && (!m || (m.id === k.id && m.bead === k.b
   canvas.addEventListener("keydown", (ev) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;             // the browser's own keys stay the browser's
     scene.opened = -1e9;
-    const turn = { ArrowLeft: -0.15, ArrowRight: 0.15 }[ev.key], tilt = { ArrowUp: 0.08, ArrowDown: -0.08 }[ev.key];
-    if (turn) { scene.yaw += turn; scene.to = null; }
-    else if (tilt) scene.pitch = clamp(scene.pitch + tilt, 0.18, 1.25);
+    const turn = { ArrowLeft: -1, ArrowRight: 1 }[ev.key], tilt = { ArrowUp: 0.08, ArrowDown: -0.08 }[ev.key];
+    if (turn) { stepRun(turn); byId("traceDetail").textContent = runs.get(map.focus).agent + " is at the front. " + byId("traceState").textContent; }                    // the next agent round the wheel comes to the front
+    else if (tilt) scene.pitch = clamp(scene.pitch + tilt, ...TILT);
     else if (ev.key === "+" || ev.key === "=") zoom(1.15);
     else if (ev.key === "-") zoom(1 / 1.15);
     else if (ev.key === "Enter" && runs.get(map.focus)) openRun(map.focus);

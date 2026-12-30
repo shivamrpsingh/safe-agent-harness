@@ -1,0 +1,348 @@
+"""Coding agents at work in a folder, read from the session files their tool already writes.
+
+    safe-agent-harness watch --code [folder]
+
+This answers "where are my agents and what is each one doing" for a coding tool, with
+nothing to set up: no hook, no wrapper, no key. Each prompt you typed is a run whose task
+is that prompt. Each file read, edit, search and command is a step. A sub-agent is a run
+of its own under the run that started it.
+
+Only Claude Code is read here, because its session files are the only ones this was
+checked against. The files stay where they are: nothing is copied, saved or sent. What is
+shown is the prompt, and for each step the file, pattern, address or command it names, with
+known shapes of secret masked and then trimmed. File contents, the model's thinking and
+what a tool printed are never kept, not even for a step that failed. Masking is a guess
+from the shape of the text: it lowers the chance a secret is drawn, it does not remove it.
+
+What the files do not say is not shown: a permission prompt that is open looks like a step
+still running, and money is not known for a subscription, so it is shown as 0.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .guards import redact
+
+READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
+         "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
+# A shell command that leaves this machine or deletes: drawn as one that cannot be undone. A guess from its words.
+OUTWARD = re.compile(r"\bgit\s+push\b|\bgh\s+(pr\s+(create|merge)|release)\b|\brm\s+-[a-z]*r|\b(npm|twine|cargo)\s+publish\b"
+                     r"|\bdeploy\b|\bdrop\s+(table|database)\b", re.IGNORECASE)
+KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
+        "query", "skill")           # the arguments that say where an agent is; file contents are left out
+QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
+ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
+# What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
+SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
+                    r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
+                    r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential)[\w-]*[\"']?\s*[=:]\s*\S+"
+                    r"|[\w-]*key[\w-]*=\S+"
+                    r"|--?(?:password|token|secret|key)\s+\S+"
+                    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
+
+
+def _clean(text: Any, limit: int) -> str:
+    """Masked first and cut after, so a secret that straddles the cut is not left half shown."""
+    return redact(SECRET.sub("[REDACTED:secret]", " ".join(str(text).split())))[0][:limit]
+
+
+def _when(stamp: Any, fallback: float) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return fallback or time.time()
+
+
+def _prompt(content: Any) -> str:
+    """The words a person typed, from a message's content."""
+    if isinstance(content, list):
+        content = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    text = str(content or "")
+    command = re.search(r"<command-name>(.*?)</command-name>", text, re.DOTALL)
+    if command:                     # a slash command: its name and what followed it
+        args = re.search(r"<command-args>(.*?)</command-args>", text, re.DOTALL)
+        text = command.group(1) + " " + (args.group(1) if args else "")
+    return text.strip()
+
+
+class Session:
+    """One session file, turned into the harness's events line by line."""
+
+    def __init__(self, path: Path, owners: dict[str, str], agent: str = "", tool_use: str = "",
+                 boss: Session | None = None) -> None:
+        self.path, self.owners = path, owners       # owners: a tool call's id -> the run it was made in
+        self.agent, self.tool_use = agent, tool_use  # set for a sub-agent: its name, and the call that started it
+        self.boss = boss            # a sub-agent's session
+        self.sub = boss is not None
+        self.offset = 0             # how far the file is read
+        self.fresh = True           # nothing of it is given yet: the past is cut to its latest turns
+        self.run = ""               # the run that is open, if any
+        self.runs = 0
+        self.starts: list[tuple[float, str]] = []   # when each run began
+        self._origins = False       # this file says who wrote each message
+        self.cwd = ""
+        self.last = 0.0             # the time of the newest line
+        self.quiet = False
+        self.finished = False       # a sub-agent's own file says when it is done
+        self._names: dict[str, str] = {}
+        self._seen: set[str] = set()
+        self._t0 = self._steps = self._tokens = 0
+        self._branch = self._said = self._task = self._model = ""
+
+    def _event(self, kind: str, ts: float, **fields: Any) -> dict:
+        return {"ts": ts, "trace_id": self.run, "event": kind, **fields}
+
+    def _end(self, ts: float, status: str = "ok", stop: str = "completed") -> list[dict]:
+        if not self.run:
+            return []
+        out = [] if self.quiet else [               # a run that went quiet is already told as ended
+            self._event("run_end", ts, status=status, stop_reason=stop, steps=self._steps, tokens=self._tokens,
+                        dollars=0.0, unresolved=[], fallbacks=[], answer=self._said if status == "ok" else "")]
+        self.run, self.quiet = "", False
+        return out
+
+    def _wake(self, ts: float) -> list[dict]:
+        """Work on a run that had gone quiet: it is at work again."""
+        if not (self.quiet and self.run):
+            return []
+        self.quiet = False
+        return [self._event("run_resumed", ts, agent=self.agent, task=self._task, steps=self._steps)]
+
+    def at(self, ts: float) -> str:
+        """The run that was the latest to begin at that time."""
+        return next((run for began, run in reversed(self.starts) if began <= ts), "")
+
+    def gone_quiet(self, now: float) -> list[dict]:
+        """A turn left open with no new line for a long time: said so, not left as working."""
+        if not self.run or self.quiet or now - self.last < QUIET:
+            return []
+        self.quiet = True
+        return [self._event("degraded", self.last, reason=f"no new line in the session for {QUIET // 60} minutes"),
+                self._event("run_end", self.last, status="degraded", stop_reason="quiet", steps=self._steps,
+                            tokens=self._tokens, dollars=0.0, unresolved=[], fallbacks=[], answer="")]
+
+    def feed(self, line: str) -> list[dict]:
+        if not any(mark in line for mark in ('"type":"user"', '"type":"assistant"', 'Name"', "aiTitle", "turn_duration")):
+            return []               # most lines are the tool's own bookkeeping
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(e, dict):
+            return []
+        kind = e.get("type")
+        if kind in ("agent-name", "ai-title"):
+            if not self.sub:                        # the session's own title is its agent's name
+                self.agent = _clean(e.get("agentName") or e.get("aiTitle") or "", 40) or self.agent
+            return []
+        if kind == "system" and e.get("subtype") == "turn_duration":    # the tool's own mark that a turn is over
+            return self._end(_when(e.get("timestamp"), self.last))
+        message = e.get("message")
+        if kind not in ("user", "assistant") or not isinstance(message, dict) or e.get("isCompactSummary"):
+            return []
+        ts = self.last = _when(e.get("timestamp"), self.last)
+        self.cwd = self.cwd or str(e.get("cwd") or "")
+        self._branch = _clean(e.get("gitBranch") or self._branch, 60)
+        out: list[dict] = []
+        content = message.get("content")
+        if kind == "user":
+            results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"] \
+                if isinstance(content, list) else []
+            for b in results:
+                name = self._names.pop(str(b.get("tool_use_id")), "")
+                if name and self.run:               # that it failed is kept; what it printed is not
+                    out += self._wake(ts)
+                    out.append(self._event("tool_result", ts, tool=name, result="",
+                                           status="failed" if b.get("is_error") else "ok"))
+            text = _prompt(content)
+            # Who wrote it. A file that says so is believed. An older one does not, so the words decide: what
+            # the tool itself writes there (a shell line and its output, a notice, a reminder) starts with a tag.
+            origin = e.get("origin")
+            self._origins = self._origins or isinstance(origin, dict)
+            typed = origin.get("kind") == "human" if isinstance(origin, dict) else not self._origins and (
+                text.startswith("<command-") or not text.startswith(("<", "Caveat:")))
+            if results or e.get("isMeta") or not text:
+                return out
+            if text.startswith("[Request interrupted"):
+                return out + self._end(ts, "degraded", "interrupted")
+            if not (typed or (self.sub and not self.runs)):     # a sub-agent's first message is its task
+                return out
+            out += self._end(ts)                    # the turn before is over: a new one starts
+            return out + self._start(ts, str(e.get("uuid") or ts), _clean(text, 200))
+        if not isinstance(content, list):
+            return out
+        usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+        mid = str(message.get("id") or e.get("uuid"))
+        out += self._wake(ts)
+        if not self.run:
+            if mid in self._seen:                   # the rest of a reply whose turn is already told as over
+                return out
+            # Work with no new prompt: a background task finished and the agent took it up again.
+            out += self._start(ts, mid, self._task or "Work continued with no new prompt")
+        for b in content:
+            if not isinstance(b, dict) or b.get("type") not in ("text", "tool_use"):
+                continue            # thinking is not a step
+            if mid not in self._seen:               # one reply is stored as several lines: it is one turn
+                self._seen.add(mid)
+                self._steps += 1
+                self._tokens += sum(v for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens")
+                                    if isinstance(v := usage.get(k), int))
+                model = _clean(message.get("model") or "", 60)
+                self._model = self._model if model.startswith("<") else model    # "<synthetic>": a notice the tool wrote itself
+                out.append(self._event("model_step", ts, model=self._model, step=self._steps,
+                                       tokens=self._tokens, dollars=0.0, seconds=round(ts - self._t0, 2),
+                                       tool_calls=[_clean(b.get("name"), 60)] if b.get("type") == "tool_use" else []))
+            if b.get("type") == "text":
+                self._said = _clean(b.get("text"), 500)
+                continue
+            name, args = _clean(b.get("name") or "tool", 60), b.get("input") if isinstance(b.get("input"), dict) else {}
+            self._names[str(b.get("id"))] = name
+            self.owners[str(b.get("id"))] = self.run
+            risk = "read" if name in READS else "irreversible" if OUTWARD.search(str(args.get("command") or "")) else "write"
+            shown = {k: _clean(args[k], 160) for k in KEPT if args.get(k)}
+            if "description" in shown:              # a command that says what it is for is told by that, not by its text
+                shown.pop("command", None)
+            out.append(self._event("tool_call", ts, tool=name, risk=risk, step=self._steps, args=shown))
+        if message.get("stop_reason") in ENDS and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
+            out += self._end(ts)
+        return out
+
+    def _start(self, ts: float, key: str, task: str) -> list[dict]:
+        self.runs += 1
+        self.run = hashlib.sha1(f"{self.path}:{key}".encode()).hexdigest()[:12]
+        self._t0, self._steps, self._tokens, self._said, self._task = ts, 0, 0, "", task
+        self._seen.clear()
+        self.starts.append((ts, self.run))
+        where = _clean(Path(self.cwd).name, 40) if self.cwd else ""
+        return [self._event("run_start", ts, agent=self.agent or ("Claude Code in " + where if where else "Claude Code"),
+                            user="you", source="Claude Code", task=task,
+                            env=self._branch or (self.boss._branch if self.boss else "") or "local",   # a sub-agent works on its session's branch
+                             parent=None, tools=[],  # the watcher
+                            max_steps=None, max_tokens=None, max_seconds=None, max_dollars=None)]   # finds the parent
+
+
+def home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def find(folder: str | Path = ".", hours: float = 8.0, root: Path | None = None) -> list[Path]:
+    """Session files of the folder, and of anything under it such as a worktree, used in the last `hours`."""
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(Path(folder).resolve()))
+    since = time.time() - hours * 3600
+    try:
+        dirs = [d for d in (root or home()).iterdir() if d.name == slug or d.name.startswith(slug + "-")]
+        files = [f for d in dirs for f in d.glob("*.jsonl") if f.stat().st_mtime >= since]
+    except OSError:
+        return []
+    return sorted(files, key=lambda f: f.stat().st_mtime)
+
+
+class Watcher:
+    """Follows the sessions of one folder and gives their events to `sink`, one JSON line each.
+
+    Of a session met for the first time only the latest `keep` turns are given, with the
+    sub-agents those turns started. After that, what is new.
+    """
+
+    def __init__(self, folder: str | Path, sink: Callable[[str], None], hours: float = 8.0, keep: int = 3,
+                 root: Path | None = None) -> None:
+        self.folder, self.sink, self.hours, self.keep, self.root = Path(folder).resolve(), sink, hours, keep, root
+        self.owners: dict[str, str] = {}
+        self.open: dict[Path, Session] = {}     # a session is always in here before its sub-agents
+        self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
+        self.told: set[str] = set()             # the runs the sink was given the start of
+        self.named: dict[str, Session] = {}     # two sessions never share a name: the views keep one agent for each name
+
+    @staticmethod
+    def _read(session: Session) -> list[dict]:
+        events: list[dict] = []
+        try:
+            with open(session.path, "rb") as f:     # line by line: a session file can be hundreds of megabytes
+                f.seek(session.offset)
+                for raw in f:
+                    if not raw.endswith(b"\n"):
+                        break                       # a line still being written: read it next time
+                    session.offset += len(raw)
+                    try:
+                        events += session.feed(raw.decode("utf-8", "replace"))
+                    except Exception:               # noqa: BLE001, S112 - another tool's file: one odd record must not end the watch
+                        continue
+        except OSError:
+            pass
+        return events
+
+    @staticmethod
+    def _subagents(path: Path) -> list[tuple[Path, str, str, bool]]:
+        found = []
+        for meta in sorted((path.parent / path.stem / "subagents").rglob("*.meta.json")):   # workflows keep theirs deeper
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            name = _clean(data.get("description") or data.get("agentType") or "sub-agent", 40)
+            target = meta.with_name(meta.name[:-len(".meta.json")] + ".jsonl")
+            found.append((target, name, str(data.get("toolUseId") or ""), bool(data.get("finished"))))
+        return found
+
+    def step(self) -> int:
+        """Read what is new and give it to the sink. Returns how many sessions the folder has."""
+        files = find(self.folder, self.hours, self.root)
+        for path in files:
+            if path not in self.open and path not in self.skip:
+                self.open[path] = Session(path, self.owners)
+            boss = self.open.get(path)
+            for target, name, tool_use, finished in self._subagents(path) if boss else ():
+                if target not in self.open:
+                    self.open[target] = Session(target, self.owners, name, tool_use, boss)
+                self.open[target].finished = finished
+        events: list[tuple[dict, Session]] = []
+        for path, session in list(self.open.items()):
+            if path not in self.open:               # the sub-agent of a session that was just left out
+                continue
+            new = self._read(session)
+            if not session.sub and session.cwd and self.folder not in [Path(session.cwd), *Path(session.cwd).parents]:
+                self.skip.add(path)
+                self.open = {p: s for p, s in self.open.items() if s is not session and s.boss is not session}
+                continue
+            if session.sub and session.finished:    # it handed its work back
+                new += session._end(session.last)
+            new += session.gone_quiet(time.time())
+            if session.fresh and not session.sub:   # the past is long: keep the latest turns of each session
+                starts = [e["trace_id"] for e in new if e["event"] == "run_start"][-self.keep:]
+                new = [e for e in new if e["trace_id"] in starts]
+                for e in new:                       # under the title the session has now
+                    if e["event"] == "run_start" and session.agent:
+                        e["agent"] = session.agent
+            session.fresh = session.fresh and not session.offset
+            events += [(e, session) for e in new]
+        for event, session in sorted(events, key=lambda pair: pair[0]["ts"]):
+            if event["event"] in ("run_start", "run_resumed") and event["agent"]:   # a session not yet named keeps the name it has
+                name, n = event["agent"], 1
+                while self.named.setdefault(event["agent"], session) is not session:
+                    n += 1
+                    event["agent"] = f"{name} {n}"
+            if event["event"] == "run_start":
+                if session.sub:     # under the run that called it, or the turn its session was in; without one, not shown
+                    event["parent"] = self.owners.get(session.tool_use) or session.boss.at(event["ts"])
+                    if event["parent"] not in self.told:
+                        continue
+                self.told.add(event["trace_id"])
+            if event["trace_id"] in self.told:      # a run whose start was left in the past stays there
+                self.sink(json.dumps(event))
+        return len(files)
+
+    def follow(self, stop: threading.Event, every: float = 0.7) -> None:
+        while not stop.is_set():
+            self.step()
+            stop.wait(every)
