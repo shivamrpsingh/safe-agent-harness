@@ -175,6 +175,12 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--min", type=float, default=0.0, metavar="SCORE",
                     help="exit with 1 below this score, for example 0.95")
     se.add_argument("--json", action="store_true", help="print the result as JSON")
+    pf = sub.add_parser("proof", help="the proof card of a task: what was asked, what changed, which checks passed")
+    pf.add_argument("--code", default=".", metavar="FOLDER", help="the folder your coding agents work in (default: this one)")
+    pf.add_argument("--trace", metavar="FILE", help="read a JSONL trace file instead")
+    pf.add_argument("--back", type=int, default=0, metavar="N", help="the Nth task before the latest one")
+    pf.add_argument("--hours", type=float, default=24.0, help="how far back to look for sessions (default: 24)")
+    pf.add_argument("--json", action="store_true", help="print the card as JSON")
     w = sub.add_parser("watch", help="show runs live in the browser")
     w.add_argument("trace", nargs="?", help="a JSONL trace file to follow (default: demo run)")
     w.add_argument("--port", type=int, default=8765)
@@ -288,6 +294,32 @@ def main(argv: list[str] | None = None) -> int:
             for row in r["failed"]:
                 print(f"  not passed [{row['split']}] {row['name']}: {row['why']}")
         return 0 if r["score"] >= a.min else 1
+    if a.cmd == "proof":
+        import json
+
+        from .proof import card, tasks
+        events: list[dict] = []
+        if a.trace:
+            try:
+                lines = Path(a.trace).read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as e:
+                print(f"{a.trace} cannot be read: {e.strerror}", file=sys.stderr)
+                return 1
+            for line in lines:
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    continue
+        else:
+            from .sessions import Watcher
+            Watcher(a.code, lambda line: events.append(json.loads(line)), hours=a.hours, keep=a.back + 1).step()
+        given = tasks(events)
+        if len(given) <= a.back:
+            print(f"No such task: {len(given)} found in {a.trace or Path(a.code).resolve()}. Use --hours to look further back.", file=sys.stderr)
+            return 1
+        found = card(events, given[-1 - a.back])
+        print(json.dumps(found, indent=2) if a.json else found["markdown"], end="\n" if a.json else "")
+        return 0
     if a.cmd == "watch":
         code = a.code
         if not (a.trace or a.demo or code):          # nothing named: your own sessions if there are any

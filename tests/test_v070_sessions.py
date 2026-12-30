@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from safe_agent_harness import sessions
+from safe_agent_harness import checks, sessions
 from safe_agent_harness.cli import main
 from safe_agent_harness.sessions import Watcher, find
 
@@ -51,7 +51,7 @@ def project(tmp_path):
         rec("user", 1, message={"role": "user", "content": "An older prompt"}, **typed),
         said(2, "m0", {"type": "text", "text": "Done."}, stop="end_turn"),
         rec("user", 10, message={"role": "user", "content": "Fix the login bug, mail jane@example.com when done"}, **typed),
-        said(11, "m1", {"type": "thinking", "thinking": "private"}),
+        said(11, "m1", {"type": "thinking", "thinking": "a thought of its own"}),
         said(11, "m1", use("t1", "Read", file_path="auth/login.py")),
         result(12, "t1"),
         said(13, "m2", use("t2", "Write", file_path="auth/login.py", content="SECRET FILE BODY")),
@@ -99,8 +99,8 @@ def test_a_coding_session_is_read_as_runs_steps_and_sub_agents(tmp_path):
     assert calls == [("Read", "read", {"file_path": "auth/login.py"}), ("Write", "write", {"file_path": "auth/login.py"}),
                      ("Bash", "irreversible", {"description": "Push the branch"}),   # told by what it is for
                      ("Agent", "read", {"description": "Review the fix", "subagent_type": "general-purpose"})]
-    text = "\n".join(got)
-    assert "SECRET FILE BODY" not in text and "private" not in text and "Not this folder" not in text and "older" not in text
+    text = "\n".join(got).replace(str(tmp_path), "")      # the folder is told, and its path has words of its own
+    assert "SECRET FILE BODY" not in text and "a thought of its own" not in text and "Not this folder" not in text and "older" not in text
     results = [(e["tool"], e["status"]) for e in events if e["event"] == "tool_result" and e["trace_id"] == main_run]
     assert results == [("Read", "ok"), ("Write", "ok"), ("Bash", "failed"), ("Agent", "ok")]
     steps = [e for e in events if e["event"] == "model_step" and e["trace_id"] == main_run]
@@ -207,7 +207,7 @@ def test_watch_shows_the_sessions_of_a_folder_in_the_terminal(tmp_path, monkeypa
 
 
 def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
-    said_so = lambda command, text, error=False: sessions._verdict(sessions._plain(command), {"content": text, "is_error": error})      # noqa: E731
+    said_so = lambda command, text, error=False: checks.told(checks.judged(checks.checks(command), {"content": text, "is_error": error}))      # noqa: E731
     assert said_so("pytest -q", "12 passed in 1s") == "passed" == said_so("npm run lint", "")
     assert said_so("pytest -q 2>&1 | tail -3", "2 failed, 10 passed") == "failed" == said_so("pytest -q", "boom", True)
     assert said_so("pytest -q | tail -3", "10 passed, 0 failed") == "passed"
@@ -216,7 +216,7 @@ def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
     assert said_so("pytest -q", "Command running in background with ID: b1") == "" == said_so("pytest -q", "no tests ran in 0.01s")
     assert said_so("bun test", "12 pass\n0 fail\n 24 expect() calls") == "passed" == said_so("cd x && npm test && echo ok", "")
     assert said_so("go test ./... | tail -1", "ok  pkg/b 0.1s") == "" == said_so("pytest -q > /tmp/log; vitest run | tail", "3 passed")
-    is_check = lambda command: bool(sessions.CHECKER.search(sessions._plain(command)))      # noqa: E731
+    is_check = lambda command: bool(checks.checks(command))      # noqa: E731
     for command in ("pytest -q", "cd a && PYTHONHASHSEED=1 .venv/bin/python -m pytest", "npx vitest run", "uv run ruff check .", "npm run test:unit",
                     "python3 - <<'EOF'\nprint('x')\nEOF\npytest -q", "for d in a b; do go test ./$d; done"):
         assert is_check(command), command
@@ -225,7 +225,7 @@ def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
         assert not is_check(command), command
     began = time.monotonic()
     sessions.MOVES.search(sessions._plain("git commit -m x " * 8000))
-    sessions.CHECKER.search(sessions._plain("A=1 " * 30000))
+    checks.checks("A=1 " * 30000)
     assert time.monotonic() - began < 1
 
 

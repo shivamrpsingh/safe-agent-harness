@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -37,27 +38,14 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import ASKS, asked
+from .checks import REFUSED, checks, doubtful, judged, last_words, outward, told
 from .guards import redact
+from .proof import TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
          "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
-# A shell command that leaves this machine or deletes: drawn as one that cannot be undone. A guess from its words.
-OUTWARD = re.compile(r"\bgit\s+push\b|\bgh\s+(pr\s+(create|merge)|release)\b|\brm\s+-[a-z]*r|\b(npm|twine|cargo)\s+publish\b"
-                     r"|\bdeploy\b|\bdrop\s+(table|database)\b", re.IGNORECASE)
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
-# A command that checks the work: a known test, lint or build program where a command begins, not where one is only named.
-CHECKER = re.compile(r"(?:^|[|;&(\n]|\b(?:do|then)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-                     r"(?:(?:npx|bunx|uvx|time|(?:uv|poetry|pipenv|hatch)\s+run|pnpm\s+exec|timeout\s+\S+|(?:[\w.~/$-]*/)?python[\d.]*\s+-m)\s+)*(?:[\w.~/$-]*/)?"
-                     r"(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|tox|nox|playwright\s+test|ruff\s+check|eslint|flake8|mypy|pyright|tsc"
-                     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)[\w:-]*|node\s+--(?:test|check)"
-                     r"|(?:go|cargo|dotnet|mvn|gradle|swift|make)\s+(?:test|check|vet|clippy))(?![\w.-])(?![^|;&\n]*\s--(?:version|help|collect-only)\b)")
-# What such a program prints. Read only when the command's own exit does not say, so only totals that would also show a failure count.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
-                    r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\btest result: ok|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
-NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files found)\b|\b(?:collected|ran|Ran) 0 (?:items|tests)\b", re.IGNORECASE)
-REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)     # how the coding tool words a refusal
 # Git itself writes files for these: they are not the agent's changes.
 MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
@@ -96,28 +84,6 @@ def _plain(command: str) -> str:
     return re.sub(r"\"[^\"]*\"|'[^']*'", "''", "\n".join(lines))[:4000]
 
 
-def _verdict(command: str, block: dict) -> str:
-    """Whether the check in a plain command passed: "passed", "failed", or "" when neither its exit nor its words say."""
-    content = block.get("content")
-    if isinstance(content, list):
-        content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
-    text = str(content or "")[-20_000:]
-    if re.match(r"\s*Command\b.{0,120}\bbackground\b", text):
-        return ""                   # it has only begun
-    if block.get("is_error"):
-        return "failed"
-    if NONE_RAN.search(text):
-        return ""
-    # "pytest | tail" ends well whatever the tests did, and so does "pytest; echo done"
-    rest = command[CHECKER.search(command).end():].replace("2>&1", "").strip()
-    own = re.split(r"\||;|\n|(?<!&)&(?![&\d>])", rest, maxsplit=1)[0]
-    if own == rest and "||" not in command:
-        return "passed"
-    if FAILED.search(text):
-        return "failed"
-    return "passed" if PASSED.search(text) and ">" not in own else ""      # sent to a file: the words are another command's
-
-
 def _written(folder: str, tops: dict[str, str]) -> list[tuple[str, float]]:
     """The files of the repository a folder is in, with the time each was last written.
 
@@ -133,7 +99,9 @@ def _written(folder: str, tops: dict[str, str]) -> list[tuple[str, float]]:
         # shortcut: a repository of more than 50,000 files is not looked through. Ask the system for changes when one needs it.
         for name in names if len(names) <= 50_000 else ():
             try:
-                found.append((os.path.join(tops[folder], name), os.stat(os.path.join(tops[folder], name)).st_mtime))
+                about = os.stat(os.path.join(tops[folder], name))
+                if not stat.S_ISDIR(about.st_mode):     # another repository inside this one is told as one name
+                    found.append((os.path.join(tops[folder], name), about.st_mtime))
             except OSError:
                 pass                # listed and deleted since
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -150,7 +118,7 @@ def _prompt(content: Any) -> str:
     if command:                     # a slash command: its name and what followed it
         args = re.search(r"<command-args>(.*?)</command-args>", text, re.DOTALL)
         text = command.group(1) + " " + (args.group(1) if args else "")
-    return text.strip()
+    return re.sub(r"</?pasted_content\b[^<>]*>", " ", text).strip()      # the tool's own mark around pasted words
 
 
 class Session:
@@ -178,7 +146,8 @@ class Session:
         self.asked = 0.0            # and when
         self.refused = False        # its answer says that a person or a rule said no
         self.answered: dict[str, float] = {}        # when each tool last gave an answer
-        self._shell: dict[str, tuple[str, str, float]] = {}     # an open command: its plain text, where it ran, when it began
+        self._shell: dict[str, tuple[str, str, str, float]] = {}    # an open command: its text, where it was given, where it ran, when it began
+        self._edits: dict[str, dict] = {}       # an open edit of a test file: what it was asked to do
         self._seen: set[str] = set()
         self._t0 = self._steps = self._tokens = 0
         self._branch = self._said = self._task = self._model = ""
@@ -271,11 +240,34 @@ class Session:
                     out += self._wake(ts)
                     done = self._event("tool_result", ts, tool=name, call_id=str(b.get("tool_use_id")), result="",
                                        status="failed" if b.get("is_error") else "ok")
-                    command, where, began = self._shell.pop(str(b.get("tool_use_id")), ("", "", 0.0))
-                    if CHECKER.search(command):
-                        done["check"] = _verdict(command, b)
-                    if command and not MOVES.search(command):
+                    command, given, where, began = self._shell.pop(str(b.get("tool_use_id")), ("", "", "", 0.0))
+                    record = e.get("toolUseResult") if len(results) == 1 and isinstance(e.get("toolUseResult"), dict) else {}   # it is for the one call
+                    found = checks(command, given)
+                    if found:
+                        rows = judged(found, b, bool(record.get("backgroundTaskId")))
+                        done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
+                    elif command and doubtful(b):
+                        done["doubt"] = True
+                    moves = bool(MOVES.search(_plain(command)))
+                    if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is
+                        done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]]} for c in test_changes(None, "", None, command)] \
+                            if not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content")) else []
+                    else:
+                        done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]], "new": [_clean(n, 60) for n in c["new"]]}
+                                         for c in test_changes(record, name, self._edits.get(str(b.get("tool_use_id"))), command)]
+                    self._edits.pop(str(b.get("tool_use_id")), None)
+                    diff = record.get("bashEditDiff")
+                    names = diff.get("changedFiles") if isinstance(diff, dict) else None
+                    if isinstance(names, list) and names:       # the tool's own record of what the command changed
+                        if moves:
+                            done["moved"] = True                # git's doing: not the agent's work, but not what was checked either
+                        else:
+                            done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:50]
+                                             if not os.path.isdir(os.path.join(where, str(n)))]      # a repository inside this one is told as one name
+                    elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
+                    if found and last_words(command):
+                        done["early"] = True                    # what it changed, it changed before it checked
                     out.append(done)
             text = _prompt(content)
             # Who wrote it. A file that says so is believed. An older one does not, so the words decide: what
@@ -323,19 +315,20 @@ class Session:
             name, args = _clean(b.get("name") or "tool", 60), b.get("input") if isinstance(b.get("input"), dict) else {}
             self._names[str(b.get("id"))] = name
             self.owners[str(b.get("id"))] = self.run
-            risk = "read" if name in READS else "irreversible" if OUTWARD.search(str(args.get("command") or "")) else "write"
+            risk = "read" if name in READS else "irreversible" if outward(str(args.get("command") or "")) else "write"
             shown = {k: _clean(args[k], 160) for k in KEPT if args.get(k)}
             if "description" in shown:              # a command that says what it is for is told by that, not by its text
                 shown.pop("command", None)
             self.calls[str(b.get("id"))] = (name, ts, shown)
-            call = self._event("tool_call", ts, tool=name, call_id=str(b.get("id")), risk=risk, step=self._steps, args=shown)
+            call = self._event("tool_call", ts, tool=name, call_id=str(b.get("id")), risk=risk, step=self._steps, args=shown, check=False)
+            if name in ("Edit", "MultiEdit", "Write") and re.search(f"{TEST_FILE.pattern}|{TEST_SETTINGS.pattern}", str(args.get("file_path"))):
+                self._edits[str(b.get("id"))] = args
             command = args.get("command")
             if name == "Bash" and isinstance(command, str):
-                plain = _plain(command)
-                call["check"] = bool(CHECKER.search(plain))
                 into = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", command)
                 here = str(e.get("cwd") or self.cwd)
-                self._shell[str(b.get("id"))] = (plain, os.path.join(here, os.path.expanduser(into.group(1).strip("\"'"))) if into else here, ts)
+                call["check"] = bool(checks(command))
+                self._shell[str(b.get("id"))] = (command, here, os.path.join(here, os.path.expanduser(into.group(1).strip("\"'"))) if into else here, ts)
             out.append(call)
         if message.get("stop_reason") in ENDS and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             out += self._end(ts)
@@ -349,7 +342,7 @@ class Session:
         self.starts.append((ts, self.run))
         where = _clean(Path(self.cwd).name, 40) if self.cwd else ""
         return [self._event("run_start", ts, agent=self.agent or ("Claude Code in " + where if where else "Claude Code"),
-                            user="you", source="Claude Code", task=task,
+                            user="you", source="Claude Code", task=task, cwd=_clean(self.cwd, 200),
                             env=self._branch or (self.boss._branch if self.boss else "") or "local",   # a sub-agent works on its session's branch
                              parent=None, tools=[],  # the watcher
                             max_steps=None, max_tokens=None, max_seconds=None, max_dollars=None)]   # finds the parent
@@ -386,6 +379,7 @@ class Watcher:
         self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
         self.told: set[str] = set()             # the runs the sink was given the start of
         self.tops: dict[str, str] = {}          # the repository each folder is in
+        self.tests: dict[str, TestsSoFar] = {}  # what each task has done to the tests; its helpers share the lead's
         self.named: dict[str, Session] = {}     # two sessions never share a name: the views keep one agent for each name
 
     @staticmethod
@@ -482,6 +476,15 @@ class Watcher:
                     if event["parent"] not in self.told:
                         continue
                 self.told.add(event["trace_id"])
+                self.tests[event["trace_id"]] = self.tests.get(event["parent"]) or TestsSoFar()
+            if event["trace_id"] in self.told:
+                so_far = self.tests[event["trace_id"]]
+                so_far.add(event)
+                if event.get("check") == "passed" and any(c["tests"] for c in event["checks"]):     # a pass that says less than it seems
+                    note = "only part of the tests ran" if all(c["part"] for c in event["checks"] if c["tests"]) else \
+                        "the tests themselves were changed" if so_far.weaker() else ""
+                    if note:
+                        event["note"] = note
             if event["trace_id"] in self.told:      # a run whose start was left in the past stays there
                 self.sink(json.dumps(event))
         return len(files)
