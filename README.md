@@ -233,9 +233,22 @@ known shapes of secret masked (keys, tokens, passwords, an `Authorization` heade
 password in an address, emails) and then trimmed. The masking is a guess from the shape of
 the text, so a secret typed into a prompt in a shape it does not know would be shown.
 
-What it cannot show: a permission prompt that is open looks like a step still running (a call
-open for more than 20 seconds says for how long), and
-money is shown as $0 because a subscription does not bill by the token. Only Claude Code is
+**Permission prompts, if you want them.** An open prompt is not in the session files, so it looks
+like a step still running (a call open for more than 20 seconds says for how long). To be told:
+
+```bash
+safe-agent-harness alerts on               # this folder; --everywhere for all of them
+safe-agent-harness alerts off
+```
+
+This adds two hooks to Claude Code's settings: `.claude/settings.local.json` in the folder, or your
+own `~/.claude/settings.json` with `--everywhere`. They run in the background, so they cannot answer
+a prompt, change it or hold it up. They write down which session asked, for which tool and when, in
+`~/.safe-agent-harness/waiting`, never the command. You still answer where the agent runs. Claude
+Code does not say when a prompt was answered, so a long command you allowed counts as waiting until
+it ends.
+
+What it cannot show: money is shown as $0 because a subscription does not bill by the token. Only Claude Code is
 read. Codex, Gemini CLI and Cursor keep sessions in other formats, and none of them was on
 the machine this was built on, so they are not read rather than read wrongly. An agent you
 build with `Harness` shows the same way through `tracer=Tracer(view)`, with any model.
@@ -301,22 +314,20 @@ latest run with every turn open and the raw events, and a product manager sees o
 cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. A
 question that waits for a person is shown at every level.
 
-#### Four pictures of the same work
+#### Two pictures of the same work
 
 The "3D scene" button opens and closes a card with a picture of one task and everyone at work on
 it, drawn by hand on a canvas with no library. Pick the picture you like; the page remembers it.
 
-![The beehive: files as cells of a comb, agents as bees on the files they work on, commands as jars](docs/live-hive.png)
+![The base: one room for each kind of work, agents standing in the room of what they are doing](docs/live-base.png)
 
-- **Beehive** (the first one shown): the comb is your codebase, a cell is a file. Pale was read,
-  honey was changed, a tick means a check that began after the change passed. A bee is an agent, on the file
-  it is working on. Jars are commands: passed, failed, or a grey "?" for a check that ended
-  without saying. Flowers are places on the web.
-- **Base**: a room for each kind of work. Where an agent stands is what it is doing.
-- **Universe**: the task is the star, agents are planets, the files they touched are moons.
+- **Base** (the first one shown): a room for each kind of work, and where an agent stands is what it
+  is doing. A file is a block that grows when it was changed and gets a tick when a check that
+  began after the change passed. A command shows passed, failed, or a grey "?" when it ended
+  without saying.
 - **Wheel**: one agent on stage with its latest steps around it. See below.
 
-The first three share what is around the picture:
+Around the base:
 
 - **What was asked, and how far it has got**: Asked, Finding out, Changing, Checking, Finished.
 - **Each agent by name**, with its model and how many tokens are in its context. The size of the

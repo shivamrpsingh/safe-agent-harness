@@ -568,17 +568,21 @@ send("n", "run_start", { agent: "second", task: "Part", parent: "m" }); send("m"
 send("m", "tool_call", { tool: "Edit", risk: "write", step: 1, args: { file_path: "src/a.py" } }); send("m", "tool_result", { tool: "Edit", status: "ok" });
 send("n", "tool_call", { tool: "WebFetch", risk: "read", step: 1, args: { url: "https://docs.example.com/x" } });
 send("n", "tool_call", { tool: "npm_test", risk: "write", step: 1, args: {} }); send("n", "tool_failed", { tool: "npm_test" });
-const drew = {}; for (const f of ["hive", "base", "universe"]) { F.show(f); const was = calls.fill || 0; frames(30, 40); drew[f] = (calls.fill || 0) - was > 20 && F.world.agents.size === 2; }
+const drew = {}; for (const f of ["base"]) { F.show(f); const was = calls.fill || 0; frames(30, 40); drew[f] = (calls.fill || 0) - was > 20 && F.world.agents.size === 2; }
 document.hidden = true; T.advance(1000); send("n", "tool_call", { tool: "ExitPlanMode", risk: "read", step: 2, args: {} });
 const title = document.title, banner = document.getElementById("figWants").textContent; document.hidden = false;
 frames(4, 40); const parts = document.getElementById("figParts").textContent, task = document.getElementById("figTask").textContent;
 const asked = () => document.title.startsWith("(1)"); T.advance(1000); send("n", "tool_failed", { tool: "ExitPlanMode" }); const freed = !asked();
 for (let i = 0; i < 45; i++) { send("h" + i, "run_start", { agent: "h" + i, task: "x", parent: "m" }); send("h" + i, "run_end", { status: "ok" }); }
 T.advance(1000); send("m", "tool_call", { tool: "AskUserQuestion", args: {} }); const old = asked(); send("m", "tool_result", { tool: "AskUserQuestion", status: "ok" });
+T.advance(1000); send("m", "approval_requested", { tool: "Bash", args: { command: "rm -rf build" }, permission: true }); const prompt = [asked(), document.getElementById("figWants").textContent]; T.advance(1000); 
+{ const v = F.newWorld(), at = (event, more) => F.fold(v, { trace_id: "p", ts: 1, event, ...more }), now = () => v.wants; at("run_start", { agent: "p", task: "t" }); at("approval_requested", { tool: "Bash", args: {}, permission: true });
+  at("tool_call", { tool: "Bash", call_id: "1", args: {} }); at("tool_call", { tool: "Bash", call_id: "2", args: {} }); at("tool_result", { tool: "Bash", call_id: "2", status: "ok" }); prompt.push(now()); at("approval_granted", { tool: "Bash", permission: true }); prompt.push(now()); }
+send("m", "approval_granted", { tool: "Bash", permission: true }); prompt.push(asked());
 F.play(); const during = [!!F.playing, F.world.agents.size]; frames(20, 60); document.getElementById("figPick").value = ""; document.getElementById("figPick").fire("change"); F.play(); frames(400, 60); const after = [F.playing, F.world.agents.size, [...F.world.files.values()].filter((f) => f.changed).length];
 flow.paused = true; render(); const still2 = document.body.className.includes("still"); flow.paused = false; render();
 F.show("wheel"); const wheel = [scene.figure, document.getElementById("sceneCard").classList.contains("figs")];
-console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, proven, waiting, wants, over, drew, title, banner, parts, task, during, after, wheel, ticks, freed, old, still2 }));
+console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, proven, waiting, wants, over, drew, title, banner, parts, task, during, after, wheel, ticks, freed, old, still2, prompt }));
 }
 """
 
@@ -603,8 +607,9 @@ def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path
     assert got["bad"] == [] and got["unchanged"] == 0 and got["states"] == ["bad", "ok", "left"]
     assert got["byShell"] == 1 and [got["early"], got["unsure"], got["proven"]] == [False, False, True]
     assert got["waiting"] == [False, "waiting for 1 helper"] and got["wants"] == 1 and got["over"] == [True, 0, "Fixed"]
-    assert got["drew"] == {"hive": True, "base": True, "universe": True}
-    assert got["title"].startswith("(1) Needs you") and got["banner"] == "second is waiting for your answer, where it runs."
+    assert got["drew"] == {"base": True}
+    assert got["title"].startswith("(1) Needs you") and got["banner"] == "second is waiting for your answer. Answer where it runs."
+    assert got["prompt"] == [True, "main asked for your permission: rm -rf build. Answer where it runs.", 1, 0, False]
     assert got["ticks"] == ["run,ok", False, False, False, "left", False] and got["freed"] and got["old"] and got["still2"]
     assert "52k in context" in got["parts"] and got["task"] == "Do it <b>now</b>"
     assert got["during"] == [True, 0] and got["after"] == [None, 47, 1] and got["wheel"] == [None, False]

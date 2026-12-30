@@ -529,7 +529,8 @@ function reduce(r, e) {
       move(r, e, t, "blocked", e.reason === "missing" ? "No idempotency key" : "This key was already used");
       at(r, "gate", "Blocked"); break;
     case "approval_requested":
-      row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
+      if (e.permission) row(r, e, "wait", "Asked for your permission: " + t, "Answer it where the agent runs.");
+      else row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
       move(r, e, t, "approval");
       at(r, "gate", "Waiting for approval"); break;
     case "approval_granted":

@@ -20,10 +20,11 @@ Limits that stay out of the way:
 
 The live view, as a picture you can enjoy and read:
 
-- **A beehive, a base and a universe, beside the wheel.** Each shows one task and everyone at work on it: what was asked, which files were read and changed, which commands passed or failed, and who is doing what on which model.
+- **A base, beside the wheel.** A room for each kind of work, with each agent in the room of what it is doing. It shows one task and everyone at work on it: what was asked, which files were read and changed, which commands passed or failed, and who is doing what on which model.
 - **Whether it passed, not only that it ran.** A test command whose output says it failed is a failure even when the shell line ended well (`pytest | tail`), and one that does not say is shown as not known.
 - **Files changed by shell commands count as changed**, by the time they were written. Git is asked only for file names, so nothing in a watched repository's settings is run.
 - **Needs you:** a bar, the tab's title and an optional sound when an agent asks you something, also from a background tab. **Replay** plays a task again in about a minute. A lead that waits for its helpers is no longer shown as finished.
+- **Permission prompts too, if you turn it on:** `safe-agent-harness alerts on` adds two hooks to Claude Code's settings for the folder (`--everywhere` for all), and the view then says which agent asked for permission, and for what. The hooks run in the background, so they cannot answer a prompt or hold it up, and they write down the session, the tool and the time, never the command. `alerts off` takes them out. Off by default.
 - "Pause motion" holds when the page redraws or is opened again; before, the diagram's own animations started again.
 
 The live view, in motion and over a network:

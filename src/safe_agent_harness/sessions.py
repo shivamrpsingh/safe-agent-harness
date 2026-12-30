@@ -19,7 +19,8 @@ A file changed by a shell command is not named in the session. Git is asked for 
 names of the repository's files, and those written while the command ran are told as changed.
 
 What the files do not say is not shown: a permission prompt that is open looks like a step
-still running, and money is not known for a subscription, so it is shown as 0.
+still running unless `safe-agent-harness alerts on` was run (see alerts.py), and money is not
+known for a subscription, so it is shown as 0.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .alerts import ASKS, asked
 from .guards import redact
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
@@ -55,6 +57,7 @@ FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|\b[1-9]\d* 
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
 PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\btest result: ok|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
 NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files found)\b|\b(?:collected|ran|Ran) 0 (?:items|tests)\b", re.IGNORECASE)
+REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)     # how the coding tool words a refusal
 # Git itself writes files for these: they are not the agent's changes.
 MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
@@ -170,6 +173,11 @@ class Session:
         self.quiet = False
         self.finished = False       # a sub-agent's own file says when it is done
         self._names: dict[str, str] = {}
+        self.calls: dict[str, tuple[str, float, dict]] = {}     # a call with no answer yet: its tool, when, what it names
+        self.asking = ""            # the tool it has asked permission for
+        self.asked = 0.0            # and when
+        self.refused = False        # its answer says that a person or a rule said no
+        self.answered: dict[str, float] = {}        # when each tool last gave an answer
         self._shell: dict[str, tuple[str, str, float]] = {}     # an open command: its plain text, where it ran, when it began
         self._seen: set[str] = set()
         self._t0 = self._steps = self._tokens = 0
@@ -184,7 +192,7 @@ class Session:
         out = [] if self.quiet else [               # a run that went quiet is already told as ended
             self._event("run_end", ts, status=status, stop_reason=stop, steps=self._steps, tokens=self._tokens,
                         dollars=0.0, unresolved=[], fallbacks=[], answer=self._said if status == "ok" else "")]
-        self.run, self.quiet = "", False
+        self.run, self.quiet, self.asking, self.calls = "", False, "", {}
         return out
 
     def _wake(self, ts: float) -> list[dict]:
@@ -198,9 +206,28 @@ class Session:
         """The run that was the latest to begin at that time."""
         return next((run for began, run in reversed(self.starts) if began <= ts), "")
 
+    def permission(self, when: float, tool: str) -> list[dict]:
+        """What it last asked permission for, told once, and told as over when that call has its answer. The files do
+        not say when a prompt is answered: a call that was allowed and runs for long counts as open until it is done."""
+        if not self.run:
+            return []
+        calls = [c for c in self.calls.values() if c[1] <= when + 2 and (c[0] == tool if tool else c[0] not in {*ASKS, "Agent", "Task"})]
+        coming = bool(tool) and self.last <= when and when - self.answered.get(tool, 0.0) > 2    # the call is not in the file yet
+        out: list[dict] = []
+        if self.asking and (when != self.asked or not (calls or coming)):
+            out = [self._event("approval_denied" if self.refused else "approval_granted", self.last, tool=self.asking, permission=True)]
+            self.asking = ""
+        if when != self.asked:
+            self.asked, self.refused = when, False
+            if calls or coming:
+                self.asking = tool or calls[0][0]
+                # Which one of several is not known, so none of them is named.
+                out.append(self._event("approval_requested", when, tool=self.asking, args=calls[0][2] if len(calls) == 1 else {}, permission=True))
+        return out
+
     def gone_quiet(self, now: float) -> list[dict]:
         """A turn left open with no new line for a long time: said so, not left as working."""
-        if not self.run or self.quiet or now - self.last < QUIET:
+        if not self.run or self.quiet or now - self.last < (8 * 3600 if self.asking else QUIET):      # a prompt waits for as long as you are away
             return []
         self.quiet = True
         return [self._event("degraded", self.last, reason=f"no new line in the session for {QUIET // 60} minutes"),
@@ -236,6 +263,10 @@ class Session:
                 if isinstance(content, list) else []
             for b in results:
                 name = self._names.pop(str(b.get("tool_use_id")), "")
+                self.calls.pop(str(b.get("tool_use_id")), None)
+                self.answered[name] = ts
+                if name == self.asking:
+                    self.refused = bool(b.get("is_error")) and bool(REFUSED.match(_prompt(b.get("content"))))
                 if name and self.run:               # that it failed is kept; what it printed is not
                     out += self._wake(ts)
                     done = self._event("tool_result", ts, tool=name, call_id=str(b.get("tool_use_id")), result="",
@@ -296,6 +327,7 @@ class Session:
             shown = {k: _clean(args[k], 160) for k in KEPT if args.get(k)}
             if "description" in shown:              # a command that says what it is for is told by that, not by its text
                 shown.pop("command", None)
+            self.calls[str(b.get("id"))] = (name, ts, shown)
             call = self._event("tool_call", ts, tool=name, call_id=str(b.get("id")), risk=risk, step=self._steps, args=shown)
             command = args.get("command")
             if name == "Bash" and isinstance(command, str):
@@ -401,6 +433,7 @@ class Watcher:
                     self.open[target] = Session(target, self.owners, name, tool_use, boss)
                 self.open[target].finished = finished
         events: list[tuple[dict, Session]] = []
+        prompts = asked()
         for path, session in list(self.open.items()):
             if path not in self.open:               # the sub-agent of a session that was just left out
                 continue
@@ -411,6 +444,9 @@ class Watcher:
                 continue
             if session.sub and session.finished:    # it handed its work back
                 new += session._end(session.last)
+            who = (str(session.boss.path), session.path.stem.removeprefix("agent-")) if session.boss else (str(path), "")
+            if who in prompts:
+                new += session.permission(*prompts[who])
             new += session.gone_quiet(time.time())
             if session.fresh and not session.sub:   # the past is long: keep the latest turns of each session
                 starts = [e["trace_id"] for e in new if e["event"] == "run_start"][-self.keep:]

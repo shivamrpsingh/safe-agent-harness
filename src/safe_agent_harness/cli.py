@@ -167,6 +167,10 @@ def main(argv: list[str] | None = None) -> int:
         lv.add_argument(f"--{name}", choices=["lite", "standard", "full"], help=text)
     lv.add_argument("--checks", nargs="+", choices=["task", "model", "system"],
                     help="which checks run (default: all three)")
+    al = sub.add_parser("alerts", help="show in the live view when Claude Code asks for permission")
+    al.add_argument("state", nargs="?", choices=["on", "off"], help="omit to see the setting")
+    al.add_argument("--path", default=".", help="the folder it is for (default: current dir)")
+    al.add_argument("--everywhere", action="store_true", help="for every folder: writes your own Claude Code settings")
     se = sub.add_parser("selfeval", help="check that the live view notices what goes wrong")
     se.add_argument("--min", type=float, default=0.0, metavar="SCORE",
                     help="exit with 1 below this score, for example 0.95")
@@ -249,6 +253,24 @@ def main(argv: list[str] | None = None) -> int:
               f"Checks: {', '.join(cfg['checks'])}.")
         if os.getenv(SWITCH_ENV) or os.getenv("SARATHI_DETAIL"):
             print(f"{SWITCH_ENV} or SARATHI_DETAIL is set, and it wins over the file.")
+        return 0
+    if a.cmd == "alerts":
+        from . import alerts
+        if not Path(a.path).is_dir():
+            print(f"nothing was changed: {a.path} is not a folder")
+            return 1
+        where, everywhere = alerts.settings_file(a.path), alerts.settings_file(None)
+        if a.state:
+            file = everywhere if a.everywhere else where
+            try:
+                alerts.switch(file, a.state == "on")
+            except (OSError, ValueError) as e:
+                print(f"nothing was changed: {e}")
+                return 1
+            print(f"{'added to' if a.state == 'on' else 'taken out of'} {file}")
+        print("Permission alerts are " + ("on in every folder" if alerts.is_on(everywhere) else "off" if a.everywhere else
+              f"{'on' if alerts.is_on(where) else 'off'} in this folder")
+              + ". They only tell the live view that a prompt is open; they cannot answer it.")
         return 0
     if a.cmd == "selfeval":
         import json
