@@ -587,8 +587,42 @@ console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, pro
 """
 
 
-@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
-def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path):
+BASE_RUN = r"""
+{
+const F = FIGURES, seen = {}, send = (id, event, more) => onEvent({ trace_id: id, ts: nowS(), event, ...more });
+let level = "bad", asks = 0; globalThis.fetch = async () => (asks++, { ok: true, json: async () => ({ level }) });
+const settle = async () => { for (let k = 0; k < 3; k++) { frames(80, 40); for (let i = 0; i < 9; i++) await null; } frames(4, 40); };       // the clock here is not a real one
+const edit = (id, name) => { send(id, "tool_call", { tool: "Edit", args: { file_path: "src/" + name } }); send(id, "tool_result", { tool: "Edit", status: "ok" }); };
+const test = (tool, how, more) => { send("m", "tool_call", { tool, args: {} }); send("m", how, { tool, ...more }); };
+const where = (name) => { const x = [...F.world.files.values()].find((f) => f.name === name).at.x, r = F.rooms; return x < r.change.x + r.change.w ? "bench" : x < r.run.x + 1 ? "scanner" : "shelf"; };
+showScene(true); document.getElementById("fig").clientWidth = 900; F.show("base");
+(async () => {
+  send("m", "run_start", { agent: "main", task: "Do it" }); await settle(); seen.nothing = F.lampNow();
+  edit("m", "a.py"); await settle(); seen.changed = [F.lampNow(), where("a.py")];
+  send("m", "tool_call", { tool: "run_tests", args: {} }); await settle(); seen.running = [F.lampNow(), where("a.py")];
+  send("m", "tool_result", { tool: "run_tests", status: "failed" }); await settle(); seen.failed = [F.lampNow(), where("a.py"), asks];
+  level = "warn"; test("run_tests", "tool_result", { status: "ok" }); await settle(); seen.doubted = [F.lampNow(), where("a.py"), asks];      // the page counts a pass, the card does not
+  level = "good"; edit("m", "a.py"); await settle(); seen.again = [F.lampNow(), where("a.py")];
+  test("run_tests", "tool_result", { status: "ok" }); await settle(); seen.passed = [F.lampNow(), where("a.py")];
+  send("m", "tool_call", { tool: "Bash", call_id: "rm", args: { command: "cd /p && rm tests/test_x.py" } }); await settle(); const open = F.lampNow(); level = "warn"; send("m", "tool_result", { tool: "Bash", call_id: "rm", status: "ok" }); await settle();
+  seen.deleted = [open, F.lampNow(), document.getElementById("figProof").textContent, F.world.runs.at(-1).what]; level = "good";      // the card is asked again when the command has ended
+  const n = asks; for (let i = 0; i < 40; i++) { test("Bash", "tool_result", { status: "ok" }); frames(2, 40); for (let k = 0; k < 9; k++) await null; } seen.asks = asks - n; await settle();
+  test("run_tests_fast", "tool_failed"); await settle(); seen.broke = F.lampNow();      // it broke, and another one worked
+  const alone = F.newWorld(); for (const e of [["run_start", { agent: "x", task: "t" }], ["tool_call", { tool: "run_tests", args: {} }], ["tool_failed", { tool: "run_tests" }]]) F.fold(alone, { trace_id: "x", event: e[0], ...e[1] }, 0); seen.alone = F.lampOf(alone);
+  const small = F.rooms.change.w; for (const n of "bcde") { send(n, "run_start", { agent: "h" + n, task: "part", parent: "m" }); send(n, "tool_call", { tool: "Edit", args: { file_path: "src/" + n + ".py" } }); } await settle();
+  const r = F.rooms; seen.grew = r.change.w > small * 1.2 && r.look.x > r.desk.x + r.desk.w && r.run.x > r.change.x + r.change.w && Math.abs(r.web.x + r.web.w - 10.3) < 1e-6;
+  for (let i = 0; i < 12; i++) { send("k" + i, "run_start", { agent: "k" + i, task: "part", parent: "m" }); send("k" + i, "tool_call", { tool: "Edit", args: { file_path: "src/k.py" } }); frames(2, 40); }
+  for (let i = 0; i < 5; i++) { send("k" + i, "tool_call", { tool: "WebFetch", args: { url: "https://a.example/x" } }); send("k" + i, "run_end", { status: "ok" }); frames(2, 40); } await settle();      // ended with a call open
+  const shown = [...F.world.agents.values()].filter((a) => a.pos); seen.places = [shown.length, new Set(shown.map((a) => a.pos.x + "," + a.pos.y)).size, shown.some((a) => a.pos.path)];
+  seen.lines = [F.lines("changing one", 168), F.lines("reading SignInFormWithRememberMeAndMore.tsx now and then some", 168)];
+  seen.fx = F.world.fx.filter((e) => e.kind === "give").length; for (let i = 0; i < 90; i++) edit("m", "z.py"), send("m", "tool_call", { tool: "Read", args: { file_path: "src/a.py" } }); seen.kept = F.world.fx.length;
+  console.log(JSON.stringify({ bad, ...seen }));
+})();
+}
+"""
+
+
+def run_figures(tmp_path, script):
     import subprocess
 
     from safe_agent_harness._live_figures import FIGURES
@@ -598,12 +632,31 @@ def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path
     ids = 'const made = h; h = (tag, attrs, ...kids) => { const e = made(tag, attrs, ...kids); if (attrs && attrs.id) { e.id = attrs.id; els.set(attrs.id, e); } return e; };'
     (tmp_path / "page.js").write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")], encoding="utf-8")
     (tmp_path / "scene.js").write_text(SCENE, encoding="utf-8")
-    (tmp_path / "run.js").write_text(ids + FIGURES.replace('"use strict";', "") + FIGURE_RUN, encoding="utf-8")
+    (tmp_path / "run.js").write_text(ids + FIGURES.replace('"use strict";', "") + script, encoding="utf-8")
     harness = __import__("pathlib").Path(__file__).with_name("scene_harness.js")
     out = subprocess.run([NODE, str(harness), *(str(tmp_path / n) for n in ("page.js", "scene.js", "run.js"))],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr[-2000:]
-    got = json.loads(out.stdout.strip().splitlines()[-1])
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_a_changed_file_reaches_the_shelf_only_through_a_passed_check(tmp_path):
+    got = run_figures(tmp_path, BASE_RUN)
+    assert got["bad"] == [] and got["nothing"] == "off" and got["changed"] == ["off", "bench"]
+    assert got["running"] == ["run", "scanner"] and got["failed"] == ["bad", "bench", 1]
+    assert got["doubted"] == ["part", "shelf", 2]       # the lamp asks the proof card, and is never greener than it
+    assert got["again"] == ["off", "bench"] and got["passed"] == ["ok", "shelf"]
+    assert got["deleted"] == ["ok", "part", "Proof card: look closer", "rm tests/test_x.py"] and got["asks"] <= 3
+    assert got["places"] == [9, 9, False]
+    assert got["broke"] == "ok" and got["alone"] == "left" and got["grew"]
+    assert got["lines"][0] == ["changing one"] and len(got["lines"][1]) == 2 and got["lines"][1][1].endswith("\u2026")
+    assert got["fx"] == 16 and got["kept"] <= 40
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path):
+    got = run_figures(tmp_path, FIGURE_RUN)
     assert got["bad"] == [] and got["unchanged"] == 0 and got["states"] == ["bad", "ok", "left"]
     assert got["byShell"] == 1 and [got["early"], got["unsure"], got["proven"]] == [False, False, True]
     assert got["waiting"] == [False, "waiting for 1 helper"] and got["wants"] == 1 and got["over"] == [True, 0, "Fixed"]
