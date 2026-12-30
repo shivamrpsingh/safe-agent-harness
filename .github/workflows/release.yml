@@ -21,6 +21,8 @@ jobs:
           python-version: "3.13"
       - run: pip install -e ".[dev]" build twine
       - run: pytest -q
+      - name: PyPI shows the README outside the repository, so its links and pictures need whole addresses
+        run: sed -i -E 's#\]\(([^):]+\.(png|gif|jpg))\)#](https://raw.githubusercontent.com/${{ github.repository }}/main/\1)#g; s#\]\(([^):\#][^):]*)\)#](https://github.com/${{ github.repository }}/blob/main/\1)#g' README.md
       - run: python -m build && twine check --strict dist/*
       - name: Install it as a user would
         run: |
