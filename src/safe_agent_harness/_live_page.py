@@ -529,7 +529,8 @@ function reduce(r, e) {
       move(r, e, t, "blocked", e.reason === "missing" ? "No idempotency key" : "This key was already used");
       at(r, "gate", "Blocked"); break;
     case "approval_requested":
-      row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
+      if (e.permission) row(r, e, "wait", "Asked for your permission: " + t, "Answer it where the agent runs.");
+      else row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
       move(r, e, t, "approval");
       at(r, "gate", "Waiting for approval"); break;
     case "approval_granted":
@@ -1440,7 +1441,7 @@ function render() {
     stat(s.tokens.toLocaleString(), "tokens used"), stat(money(s.dollars), "spent"),
     stat(String(s.waiting), "waiting for you"),
   ]));
-  document.body.className = detail + " view-" + who;
+  document.body.className = detail + " view-" + who + (flow.paused ? " still" : "");      // a page redrawn stays paused
   document.getElementById("sceneBtn").hidden = detail === "lite";
   document.getElementById("asks").replaceChildren(askCard(all) || "");
 
@@ -1514,7 +1515,8 @@ function showScene() {
   slot.hidden = !on;
   if (on && !sceneLoaded) {
     sceneLoaded = true;
-    document.head.append(h("script", { src: "scene.js" + location.search }));
+    // the wheel, the timeline and the steps first, then the other pictures, which stand on it
+    document.head.append(h("script", { src: "scene.js" + location.search, onload: () => document.head.append(h("script", { src: "figures.js" + location.search })) }));
   }
   drawSoon();
 }

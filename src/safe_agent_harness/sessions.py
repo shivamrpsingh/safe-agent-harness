@@ -11,11 +11,16 @@ Only Claude Code is read here, because its session files are the only ones this 
 checked against. The files stay where they are: nothing is copied, saved or sent. What is
 shown is the prompt, and for each step the file, pattern, address or command it names, with
 known shapes of secret masked and then trimmed. File contents, the model's thinking and
-what a tool printed are never kept, not even for a step that failed. Masking is a guess
-from the shape of the text: it lowers the chance a secret is drawn, it does not remove it.
+what a tool printed are never kept, not even for a step that failed. What a test command
+printed is looked at once, for whether it says it passed. Masking is a guess from the shape
+of the text: it lowers the chance a secret is drawn, it does not remove it.
+
+A file changed by a shell command is not named in the session. Git is asked for the
+names of the repository's files, and those written while the command ran are told as changed.
 
 What the files do not say is not shown: a permission prompt that is open looks like a step
-still running, and money is not known for a subscription, so it is shown as 0.
+still running unless `safe-agent-harness alerts on` was run (see alerts.py), and money is not
+known for a subscription, so it is shown as 0.
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -30,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .alerts import ASKS, asked
 from .guards import redact
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
@@ -39,6 +46,20 @@ OUTWARD = re.compile(r"\bgit\s+push\b|\bgh\s+(pr\s+(create|merge)|release)\b|\br
                      r"|\bdeploy\b|\bdrop\s+(table|database)\b", re.IGNORECASE)
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
+# A command that checks the work: a known test, lint or build program where a command begins, not where one is only named.
+CHECKER = re.compile(r"(?:^|[|;&(\n]|\b(?:do|then)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+                     r"(?:(?:npx|bunx|uvx|time|(?:uv|poetry|pipenv|hatch)\s+run|pnpm\s+exec|timeout\s+\S+|(?:[\w.~/$-]*/)?python[\d.]*\s+-m)\s+)*(?:[\w.~/$-]*/)?"
+                     r"(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|tox|nox|playwright\s+test|ruff\s+check|eslint|flake8|mypy|pyright|tsc"
+                     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|check|typecheck)[\w:-]*|node\s+--(?:test|check)"
+                     r"|(?:go|cargo|dotnet|mvn|gradle|swift|make)\s+(?:test|check|vet|clippy))(?![\w.-])(?![^|;&\n]*\s--(?:version|help|collect-only)\b)")
+# What such a program prints. Read only when the command's own exit does not say, so only totals that would also show a failure count.
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
+                    r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
+PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\btest result: ok|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
+NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files found)\b|\b(?:collected|ran|Ran) 0 (?:items|tests)\b", re.IGNORECASE)
+REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)     # how the coding tool words a refusal
+# Git itself writes files for these: they are not the agent's changes.
+MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
@@ -60,6 +81,64 @@ def _when(stamp: Any, fallback: float) -> float:
         return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
     except ValueError:
         return fallback or time.time()
+
+
+def _plain(command: str) -> str:
+    """A command line without what it only carries: the body of a here-document and anything in quotes."""
+    lines, end = [], ""
+    for line in command.split("\n"):
+        if end:
+            end = "" if line.strip() == end else end
+            continue
+        lines.append(line)
+        here = re.search(r"<<-?\s*[\"']?(\w+)", line)
+        end = here.group(1) if here else ""
+    return re.sub(r"\"[^\"]*\"|'[^']*'", "''", "\n".join(lines))[:4000]
+
+
+def _verdict(command: str, block: dict) -> str:
+    """Whether the check in a plain command passed: "passed", "failed", or "" when neither its exit nor its words say."""
+    content = block.get("content")
+    if isinstance(content, list):
+        content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    text = str(content or "")[-20_000:]
+    if re.match(r"\s*Command\b.{0,120}\bbackground\b", text):
+        return ""                   # it has only begun
+    if block.get("is_error"):
+        return "failed"
+    if NONE_RAN.search(text):
+        return ""
+    # "pytest | tail" ends well whatever the tests did, and so does "pytest; echo done"
+    rest = command[CHECKER.search(command).end():].replace("2>&1", "").strip()
+    own = re.split(r"\||;|\n|(?<!&)&(?![&\d>])", rest, maxsplit=1)[0]
+    if own == rest and "||" not in command:
+        return "passed"
+    if FAILED.search(text):
+        return "failed"
+    return "passed" if PASSED.search(text) and ">" not in own else ""      # sent to a file: the words are another command's
+
+
+def _written(folder: str, tops: dict[str, str]) -> list[tuple[str, float]]:
+    """The files of the repository a folder is in, with the time each was last written.
+
+    Only the list of names is asked of git. `status` and `log` would run programs named in the repository's own settings."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", *args], capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=2, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+    found = []
+    try:
+        if folder not in tops:
+            tops[folder] = git("-C", folder, "rev-parse", "--show-toplevel").strip()
+        names = git("-C", tops[folder], "ls-files", "-z", "-co", "--exclude-standard").split("\0") if tops[folder] else []
+        # shortcut: a repository of more than 50,000 files is not looked through. Ask the system for changes when one needs it.
+        for name in names if len(names) <= 50_000 else ():
+            try:
+                found.append((os.path.join(tops[folder], name), os.stat(os.path.join(tops[folder], name)).st_mtime))
+            except OSError:
+                pass                # listed and deleted since
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass                        # no git, no folder, or too slow: the command is shown without its files
+    return found
 
 
 def _prompt(content: Any) -> str:
@@ -94,6 +173,12 @@ class Session:
         self.quiet = False
         self.finished = False       # a sub-agent's own file says when it is done
         self._names: dict[str, str] = {}
+        self.calls: dict[str, tuple[str, float, dict]] = {}     # a call with no answer yet: its tool, when, what it names
+        self.asking = ""            # the tool it has asked permission for
+        self.asked = 0.0            # and when
+        self.refused = False        # its answer says that a person or a rule said no
+        self.answered: dict[str, float] = {}        # when each tool last gave an answer
+        self._shell: dict[str, tuple[str, str, float]] = {}     # an open command: its plain text, where it ran, when it began
         self._seen: set[str] = set()
         self._t0 = self._steps = self._tokens = 0
         self._branch = self._said = self._task = self._model = ""
@@ -107,7 +192,7 @@ class Session:
         out = [] if self.quiet else [               # a run that went quiet is already told as ended
             self._event("run_end", ts, status=status, stop_reason=stop, steps=self._steps, tokens=self._tokens,
                         dollars=0.0, unresolved=[], fallbacks=[], answer=self._said if status == "ok" else "")]
-        self.run, self.quiet = "", False
+        self.run, self.quiet, self.asking, self.calls = "", False, "", {}
         return out
 
     def _wake(self, ts: float) -> list[dict]:
@@ -121,9 +206,28 @@ class Session:
         """The run that was the latest to begin at that time."""
         return next((run for began, run in reversed(self.starts) if began <= ts), "")
 
+    def permission(self, when: float, tool: str) -> list[dict]:
+        """What it last asked permission for, told once, and told as over when that call has its answer. The files do
+        not say when a prompt is answered: a call that was allowed and runs for long counts as open until it is done."""
+        if not self.run:
+            return []
+        calls = [c for c in self.calls.values() if c[1] <= when + 2 and (c[0] == tool if tool else c[0] not in {*ASKS, "Agent", "Task"})]
+        coming = bool(tool) and self.last <= when and when - self.answered.get(tool, 0.0) > 2    # the call is not in the file yet
+        out: list[dict] = []
+        if self.asking and (when != self.asked or not (calls or coming)):
+            out = [self._event("approval_denied" if self.refused else "approval_granted", self.last, tool=self.asking, permission=True)]
+            self.asking = ""
+        if when != self.asked:
+            self.asked, self.refused = when, False
+            if calls or coming:
+                self.asking = tool or calls[0][0]
+                # Which one of several is not known, so none of them is named.
+                out.append(self._event("approval_requested", when, tool=self.asking, args=calls[0][2] if len(calls) == 1 else {}, permission=True))
+        return out
+
     def gone_quiet(self, now: float) -> list[dict]:
         """A turn left open with no new line for a long time: said so, not left as working."""
-        if not self.run or self.quiet or now - self.last < QUIET:
+        if not self.run or self.quiet or now - self.last < (8 * 3600 if self.asking else QUIET):      # a prompt waits for as long as you are away
             return []
         self.quiet = True
         return [self._event("degraded", self.last, reason=f"no new line in the session for {QUIET // 60} minutes"),
@@ -159,10 +263,20 @@ class Session:
                 if isinstance(content, list) else []
             for b in results:
                 name = self._names.pop(str(b.get("tool_use_id")), "")
+                self.calls.pop(str(b.get("tool_use_id")), None)
+                self.answered[name] = ts
+                if name == self.asking:
+                    self.refused = bool(b.get("is_error")) and bool(REFUSED.match(_prompt(b.get("content"))))
                 if name and self.run:               # that it failed is kept; what it printed is not
                     out += self._wake(ts)
-                    out.append(self._event("tool_result", ts, tool=name, result="",
-                                           status="failed" if b.get("is_error") else "ok"))
+                    done = self._event("tool_result", ts, tool=name, call_id=str(b.get("tool_use_id")), result="",
+                                       status="failed" if b.get("is_error") else "ok")
+                    command, where, began = self._shell.pop(str(b.get("tool_use_id")), ("", "", 0.0))
+                    if CHECKER.search(command):
+                        done["check"] = _verdict(command, b)
+                    if command and not MOVES.search(command):
+                        done["_wrote"] = (where, began)         # for the watcher, which may ask git
+                    out.append(done)
             text = _prompt(content)
             # Who wrote it. A file that says so is believed. An older one does not, so the words decide: what
             # the tool itself writes there (a shell line and its output, a notice, a reminder) starts with a tag.
@@ -200,6 +314,8 @@ class Session:
                 self._model = self._model if model.startswith("<") else model    # "<synthetic>": a notice the tool wrote itself
                 out.append(self._event("model_step", ts, model=self._model, step=self._steps,
                                        tokens=self._tokens, dollars=0.0, seconds=round(ts - self._t0, 2),
+                                       context=sum(v for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                                                   if isinstance(v := usage.get(k), int)),      # how full its window is
                                        tool_calls=[_clean(b.get("name"), 60)] if b.get("type") == "tool_use" else []))
             if b.get("type") == "text":
                 self._said = _clean(b.get("text"), 500)
@@ -211,7 +327,16 @@ class Session:
             shown = {k: _clean(args[k], 160) for k in KEPT if args.get(k)}
             if "description" in shown:              # a command that says what it is for is told by that, not by its text
                 shown.pop("command", None)
-            out.append(self._event("tool_call", ts, tool=name, risk=risk, step=self._steps, args=shown))
+            self.calls[str(b.get("id"))] = (name, ts, shown)
+            call = self._event("tool_call", ts, tool=name, call_id=str(b.get("id")), risk=risk, step=self._steps, args=shown)
+            command = args.get("command")
+            if name == "Bash" and isinstance(command, str):
+                plain = _plain(command)
+                call["check"] = bool(CHECKER.search(plain))
+                into = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", command)
+                here = str(e.get("cwd") or self.cwd)
+                self._shell[str(b.get("id"))] = (plain, os.path.join(here, os.path.expanduser(into.group(1).strip("\"'"))) if into else here, ts)
+            out.append(call)
         if message.get("stop_reason") in ENDS and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             out += self._end(ts)
         return out
@@ -260,6 +385,7 @@ class Watcher:
         self.open: dict[Path, Session] = {}     # a session is always in here before its sub-agents
         self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
         self.told: set[str] = set()             # the runs the sink was given the start of
+        self.tops: dict[str, str] = {}          # the repository each folder is in
         self.named: dict[str, Session] = {}     # two sessions never share a name: the views keep one agent for each name
 
     @staticmethod
@@ -307,6 +433,7 @@ class Watcher:
                     self.open[target] = Session(target, self.owners, name, tool_use, boss)
                 self.open[target].finished = finished
         events: list[tuple[dict, Session]] = []
+        prompts = asked()
         for path, session in list(self.open.items()):
             if path not in self.open:               # the sub-agent of a session that was just left out
                 continue
@@ -317,6 +444,9 @@ class Watcher:
                 continue
             if session.sub and session.finished:    # it handed its work back
                 new += session._end(session.last)
+            who = (str(session.boss.path), session.path.stem.removeprefix("agent-")) if session.boss else (str(path), "")
+            if who in prompts:
+                new += session.permission(*prompts[who])
             new += session.gone_quiet(time.time())
             if session.fresh and not session.sub:   # the past is long: keep the latest turns of each session
                 starts = [e["trace_id"] for e in new if e["event"] == "run_start"][-self.keep:]
@@ -326,7 +456,21 @@ class Watcher:
                         e["agent"] = session.agent
             session.fresh = session.fresh and not session.offset
             events += [(e, session) for e in new]
+        disk: dict[str, list[tuple[str, float]]] = {}       # git is asked once for each repository, not for each command
+        until = time.monotonic() + 2                        # and no longer than this: the view goes on without
         for event, session in sorted(events, key=lambda pair: pair[0]["ts"]):
+            where, began = event.pop("_wrote", ("", 0.0))
+            if where and event["trace_id"] in self.told:
+                top = self.tops.get(where, where)
+                if top not in disk and time.monotonic() < until:
+                    listed = _written(where, self.tops)     # which also learns the repository
+                    top = self.tops.get(where, where)
+                    disk[top] = listed
+                # shortcut: two commands at work at once in one folder both name its files. Tell them apart when who changed
+                # a file is shown as a fact; the pictures show it for the file.
+                wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:20]
+                if wrote:
+                    event["files"] = [_clean(name, 160) for name in wrote]
             if event["event"] in ("run_start", "run_resumed") and event["agent"]:   # a session not yet named keeps the name it has
                 name, n = event["agent"], 1
                 while self.named.setdefault(event["agent"], session) is not session:

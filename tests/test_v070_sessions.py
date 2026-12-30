@@ -2,9 +2,16 @@
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
+import pytest
+
+from safe_agent_harness import sessions
 from safe_agent_harness.cli import main
 from safe_agent_harness.sessions import Watcher, find
 
@@ -197,3 +204,203 @@ def test_watch_shows_the_sessions_of_a_folder_in_the_terminal(tmp_path, monkeypa
     assert "coding sessions in shop" in out and "login fix" in out and "└ Review the fix" in out
     assert "Asked you" in out and "at work" in out
     assert main(["watch", "--term", "--once", "--code", str(tmp_path / "missing")]) == 1
+
+
+def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
+    said_so = lambda command, text, error=False: sessions._verdict(sessions._plain(command), {"content": text, "is_error": error})      # noqa: E731
+    assert said_so("pytest -q", "12 passed in 1s") == "passed" == said_so("npm run lint", "")
+    assert said_so("pytest -q 2>&1 | tail -3", "2 failed, 10 passed") == "failed" == said_so("pytest -q", "boom", True)
+    assert said_so("pytest -q | tail -3", "10 passed, 0 failed") == "passed"
+    assert said_so("pytest -q | grep Error | head -2", "E       TypeError: x is undefined") == "failed"
+    assert said_so("pytest -q | tail -0", "") == "" == said_so("npm test; echo done", "done")        # its own exit is hidden
+    assert said_so("pytest -q", "Command running in background with ID: b1") == "" == said_so("pytest -q", "no tests ran in 0.01s")
+    assert said_so("bun test", "12 pass\n0 fail\n 24 expect() calls") == "passed" == said_so("cd x && npm test && echo ok", "")
+    assert said_so("go test ./... | tail -1", "ok  pkg/b 0.1s") == "" == said_so("pytest -q > /tmp/log; vitest run | tail", "3 passed")
+    is_check = lambda command: bool(sessions.CHECKER.search(sessions._plain(command)))      # noqa: E731
+    for command in ("pytest -q", "cd a && PYTHONHASHSEED=1 .venv/bin/python -m pytest", "npx vitest run", "uv run ruff check .", "npm run test:unit",
+                    "python3 - <<'EOF'\nprint('x')\nEOF\npytest -q", "for d in a b; do go test ./$d; done"):
+        assert is_check(command), command
+    for command in ("pip install pytest", "cat pytest.ini", "git commit -m 'add pytest; pytest runs'", "which eslint", "grep -rn unittest src", "pytest --version",
+                    "tail -5 pytest.log", "ls node_modules/mocha", "cat <<EOF > run.sh\npytest\nEOF", "echo check whether the page is up"):
+        assert not is_check(command), command
+    began = time.monotonic()
+    sessions.MOVES.search(sessions._plain("git commit -m x " * 8000))
+    sessions.CHECKER.search(sessions._plain("A=1 " * 30000))
+    assert time.monotonic() - began < 1
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_files_a_command_wrote_are_told_from_the_folders_own_git(tmp_path):
+    folder, root, home = project(tmp_path)
+    git = lambda *a: subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],      # noqa: E731
+                                    check=True, capture_output=True)
+    git("init", "-q")
+    git("config", "filter.x.clean", f"touch {tmp_path / 'ran'}; cat")      # a program named in the repository's settings
+    (folder / ".gitattributes").write_text("*.py filter=x\n")
+    for name in ("old.py", "tax.py", "kept.py"):
+        (folder / name).write_text("1")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    (tmp_path / "ran").unlink()
+    now = time.time()
+    (folder / "old.py").write_text("2")
+    os.utime(folder / "old.py", (now - 900, now - 900))     # changed before the command began
+    (folder / "tax.py").write_text("2")
+    os.utime(folder / "tax.py", (now - 50, now - 50))
+    (folder / "new file.py").write_text("1")
+    os.utime(folder / "new file.py", (now - 49, now - 49))
+    t = now - START
+    more = [rec("user", t - 60, message={"role": "user", "content": "Fix the tax"}, origin={"kind": "human"}, cwd=str(folder)),
+            said(t - 55, "c1", use("b1", "Bash", command=f"cd {folder} && python fix.py && pytest -q", description="Fix it"), cwd="/"),
+            result(t - 45, "b1"), said(t - 40, "c2", use("b2", "Bash", command="git checkout main"), cwd=str(folder)), result(t - 39, "b2")]
+    with (home / "s1.jsonl").open("a") as f:
+        f.write("\n".join(more) + "\n")
+    got: list[str] = []
+    Watcher(folder, got.append, root=root).step()
+    done = [e for e in map(json.loads, got) if e["event"] == "tool_result" and e["ts"] > now - 60]
+    assert [sorted(Path(f).name for f in e.get("files", [])) for e in done] == [["new file.py", "tax.py"], []]
+    assert not (tmp_path / "ran").exists()                 # looking at a repository runs nothing of its own
+    assert '"_wrote"' not in "".join(got) and "file text" not in "".join(got)
+    calls = [e for e in map(json.loads, got) if e["event"] == "tool_call" and e["ts"] > now - 60]
+    assert [e["check"] for e in calls] == [True, False]
+    assert [e["context"] for e in map(json.loads, got) if e["event"] == "model_step"][-1] == 910
+
+
+def test_an_open_permission_prompt_is_told_until_it_is_answered(tmp_path, monkeypatch):
+    from safe_agent_harness import alerts
+    monkeypatch.setenv("SARATHI_HOME", str(tmp_path / "ours"))
+    folder, root, home = project(tmp_path)
+    path = home / "s1.jsonl"
+    got = []
+    watcher = Watcher(folder, got.append, root=root)
+    watcher.step()
+
+    def told():
+        new = [json.loads(line) for line in got]
+        got.clear()
+        return [(e["event"], e.get("tool"), e.get("args", {}).get("description")) for e in new if e["event"].startswith("approval_")]
+
+    def asks(t, tool, **more):          # what the coding tool hands the hook, given to the file as it is run
+        when = START + t
+        hook = {"transcript_path": str(path), "tool_name": tool, "tool_input": {"command": "rm -rf SECRET"}, **more}
+        subprocess.run([sys.executable, "-I", alerts.__file__], input=json.dumps(hook), text=True, check=True)
+        for f in alerts.folder().glob("*.json"):        # as if it was asked then
+            if (e := json.loads(f.read_text()))["tool"] == tool:
+                f.write_text(json.dumps({**e, "at": when}))
+
+    def add(*lines, to=path):
+        with open(to, "a", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in lines))
+        watcher.step()
+
+    assert told() == []
+    add(said(40, "m7", use("t6", "Bash", command="rm -rf build", description="Clear the build")))
+    assert told() == []                                 # a step at work: no prompt that we know of
+    asks(41, "Bash")
+    watcher.step()
+    watcher.step()
+    assert told() == [("approval_requested", "Bash", "Clear the build")]        # once
+    assert "SECRET" not in "".join(f.read_text() for f in alerts.folder().iterdir())
+    add(result(50, "t6"))
+    assert told() == [("approval_granted", "Bash", None)]
+    add(said(51, "m8", use("t7", "Bash", command="ls", description="List")))
+    assert told() == []                                 # the old prompt says nothing about a new step
+    asks(52, "Bash")
+    watcher.step()
+    add(rec("user", 55, message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t7", "is_error": True,
+        "content": "The user doesn't want to proceed with this tool use."}]}))
+    assert told() == [("approval_requested", "Bash", "List"), ("approval_denied", "Bash", None)]
+    asks(56, "AskUserQuestion")                         # a question is in the session file already
+    watcher.step()
+    assert told() == []
+    # the step may not be in the file yet, and a helper's prompt is the helper's
+    helper = path.parent / "s1" / "subagents"
+    (helper / "agent-b2.meta.json").write_text(json.dumps({"description": "Look around", "toolUseId": "t9"}))
+    add(rec("user", 60, message={"role": "user", "content": "Look"}, cwd=str(folder)), to=helper / "agent-b2.jsonl")
+    asks(61, "WebFetch", agent_id="agent-b2")
+    watcher.step()
+    runs = {json.loads(line)["trace_id"]: json.loads(line)["agent"] for line in got if '"run_start"' in line}
+    asked = [json.loads(line) for line in got if '"approval_requested"' in line]
+    assert [(runs[e["trace_id"]], e["tool"]) for e in asked] == [("Look around", "WebFetch")]
+
+
+def test_the_alert_hooks_leave_the_rest_of_the_settings_alone(tmp_path, capsys, monkeypatch):
+    file = tmp_path / ".claude" / "settings.local.json"
+    assert main(["alerts", "on", "--path", str(tmp_path)]) == 0
+    hook = json.loads(file.read_text())["hooks"]["PermissionRequest"][0]["hooks"][0]
+    assert hook["async"] is True and hook["args"][0] == "-I" and Path(hook["args"][1]).name == "alerts.py"  # in the background: it cannot answer
+    assert main(["alerts", "off", "--path", str(tmp_path)]) == 0
+    assert not file.exists()                            # it held nothing else
+    assert main(["alerts", "on", "--path", str(tmp_path / "typo")]) == 1 and not (tmp_path / "typo").exists()
+    own = {"model": "x", "hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "beep"}]}], "Stop": []}}
+    file.write_text(json.dumps(own))
+    for _ in range(2):
+        main(["alerts", "on", "--path", str(tmp_path)])
+    assert len(json.loads(file.read_text())["hooks"]["PermissionRequest"]) == 2     # ours once, beside theirs
+    main(["alerts", "off", "--path", str(tmp_path)])
+    assert json.loads(file.read_text()) == own
+    # a hook of theirs in our own entry stays, and a file that holds keys is never open to others
+    file.chmod(0o600)
+    main(["alerts", "on", "--path", str(tmp_path)])
+    data = json.loads(file.read_text())
+    data["hooks"]["Notification"][0]["hooks"].append({"type": "command", "command": "mine"})
+    file.write_text(json.dumps(data))
+    main(["alerts", "off", "--path", str(tmp_path)])
+    assert json.loads(file.read_text())["hooks"]["Notification"] == [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "mine"}]}]
+    assert file.stat().st_mode & 0o777 == 0o600 or os.name == "nt"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "everywhere"))
+    main(["alerts", "on", "--everywhere"])
+    capsys.readouterr()
+    main(["alerts", "off", "--path", str(tmp_path)])
+    assert "on in every folder" in capsys.readouterr().out
+    for broken in ("{ not json", "[]", '{"hooks": {"Notification": {}}}'):
+        file.write_text(broken)
+        assert main(["alerts", "on", "--path", str(tmp_path)]) == 1 and file.read_text() == broken
+    assert "nothing was changed" in capsys.readouterr().out
+
+
+def test_which_prompt_is_open_is_not_guessed():
+    from safe_agent_harness.sessions import QUIET, Session
+
+    def session(*lines):
+        s = Session(Path("s.jsonl"), {})
+        for line in (rec("user", 1, message={"role": "user", "content": "Go"}), *lines):
+            s.feed(line)
+        return s
+
+    def told(s, t, tool):
+        return [(e["event"].removeprefix("approval_"), e["tool"], e.get("args", {}).get("description")) for e in s.permission(START + t, tool)]
+
+    def answer(t, tool_id, text, error=True):
+        return rec("user", t, message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": text, "is_error": error}]})
+    ls, rm = use("a", "Bash", command="ls", description="List"), use("b", "Bash", command="rm x", description="Delete")
+    # two commands at once: which of them asked is not known, so neither is named
+    assert told(session(said(2, "m", ls, rm)), 3, "Bash") == [("requested", "Bash", None)]
+    # a second prompt is told although the first was not yet seen to be over
+    s = session(said(2, "m", use("e", "Edit", file_path="a.py"), rm))
+    assert told(s, 3, "Edit") == [("requested", "Edit", None)]
+    s.feed(answer(4, "e", "ok", False))
+    assert told(s, 5, "Bash") == [("granted", "Edit", None), ("requested", "Bash", "Delete")]
+    # an allowed command that fails on a file's permissions was not refused; one a person or a rule stopped was
+    for text, how in (("Exit code 1\ncat: /x: Permission denied", "granted"), ("The user doesn't want to proceed with this", "denied"),
+                      ("Permission for this action was denied by", "denied")):
+        s = session(said(2, "m", rm))
+        told(s, 3, "Bash")
+        s.feed(answer(4, "b", text))
+        assert told(s, 3, "Bash") == [(how, "Bash", None)]
+    # a reminder that names no tool is not about a question, nor about a lead whose helper asks
+    assert told(session(said(2, "m", use("q", "AskUserQuestion", questions=[]), use("h", "Agent", description="Help"))), 9, "") == []
+    # refused before it could ask: nothing is open
+    assert told(session(said(2, "m", rm), answer(3, "b", "Claude requested permissions to")), 3.05, "Bash") == []
+    # a prompt is still open after an hour away
+    s = session(said(2, "m", rm))
+    told(s, 3, "Bash")
+    assert s.gone_quiet(START + 2 * QUIET) == [] and session(said(2, "m", rm)).gone_quiet(START + 2 * QUIET) != []
+
+
+def test_a_reminder_after_a_helpers_prompt_is_not_a_second_prompt(tmp_path, monkeypatch):
+    from safe_agent_harness import alerts
+    monkeypatch.setenv("SARATHI_HOME", str(tmp_path))
+    alerts.note(json.dumps({"transcript_path": "/s.jsonl", "agent_id": "a1", "tool_name": "Bash"}))
+    alerts.note(json.dumps({"transcript_path": "/s.jsonl", "notification_type": "permission_prompt"}))
+    assert [(key, tool) for key, (_, tool) in alerts.asked().items()] == [(("/s.jsonl", "a1"), "Bash")]
