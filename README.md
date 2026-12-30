@@ -301,20 +301,27 @@ question that waits for a person is shown at every level.
 The "3D scene" button fetches a second view of the same work, drawn by hand on a canvas with
 no library.
 
-![The 3D scene: the run in focus faces the reader, with its steps on a ring around it](docs/live-scene.png)
+![The 3D scene: a lead agent at the front with its latest steps around it, and the agents it started on the rim behind](docs/live-scene.png)
 
-It has three levels. Above the harness are the places runs come from. The harness is the hub
-of a wheel, and the latest eight runs sit on its rim. Under the run you are reading, on the
-floor, are the tools it may use.
+What runs the agents (your coding tool, or the harness) is the hub of a wheel, with who asked
+above it. On the rim there is one sphere for each agent.
 
-- **One run is told at a time.** A run that is not open wears its trace as a thin band, one
-  segment for each step, thicker where a step needs a look or went wrong. The run in focus,
-  or the one you point at, opens: its band becomes a ring with a mark for every step, in
-  order, starting on the side that faces the harness, with a gap and a number where each
-  turn begins. Each mark shows an icon for its kind: a model step, a tool by what it can do,
-  the gate, a wait for a person, a check, a correction, a move to another model, a stop, the
-  answer. "What the shapes and icons mean" lists them. A band or ring holds the latest 36
-  steps; the row under the picture has all of them.
+- **One agent is on stage.** It stands at the front, large, with what it is doing now written
+  under it. Its latest steps ride a dial around it, the newest at the right front and the older
+  ones round to the left and fading; each new step turns the dial by one place. Its tools stand
+  on both sides, those it used first. A filled step went well, needs a look or went wrong; an
+  outlined one is routine; a number marks where a turn begins. A call that went well is one
+  step, not a call and an answer. The row under the picture has every step.
+- **The others stay small and quiet**, with room between them. A solid sphere is at work, a pale
+  one has finished, and a thick piece of rim is a step that needs a look or went wrong. A dot
+  beside the name is the colour of the agent's model, when more than one is in use. A line joins
+  an agent to whoever started it.
+- **Turn the wheel, and whoever comes to the front gets the room.** The others move along the
+  rim to make it, so spheres do not cover each other. Let go, and the agent nearest the front
+  takes the stage. The left and right arrow keys bring the next agent forward.
+- **Up to eight agents are shown**: the one on stage, any that waits for a person, the one that
+  started it, any that failed in the last ten minutes, those at work, then the newest. An agent keeps its seat when it starts another run. When there are more, the
+  picture says so.
 - **Under the picture, a timeline: every agent on one clock.** Each agent is a lane, and
   time runs from left to right for all of them alike, so agents that work at the same time
   sit under each other. An agent's runs follow each other on its lane; an agent handed work
@@ -327,7 +334,7 @@ floor, are the tools it may use.
 - **Then the run in focus, as a developer reads it.** A few plain sentences say who
   asked, what it ran, what was flagged or refused, and how it ended. Then its flow, stage by
   stage: Asked, Model, Gate, Tools, Checks, Outcome, each with what happened there and a
-  color for how it went. Choose a stage to pick out its steps in the ring and in the row.
+  color for how it went. Choose a stage to pick out its steps on the dial and in the row.
   Both are counted from the run's own recorded steps: a tool that was asked for and has not
   run is not counted as a call, a paused tool that was skipped is not a failed call, and a
   run that waits is never told as finished. When a stage is colored for trouble the counts do
@@ -335,13 +342,13 @@ floor, are the tools it may use.
 - **A run's face says where it is**, and its rim how it stands: at the model, at the gate, in
   a tool, waiting for you, stopped, or answered.
 - **Point at anything** for what it is: a run's task, turn, tokens and cost; a tool's risk and
-  how often it ran; a step's text. The other runs step back while you do.
-- **Click a run to trace it.** It turns to face you and stays in focus, here and in the layer
-  diagram, until you click the harness or "Follow the latest work". Click it again, or any
-  step, to open it. Drag to turn and tilt, pinch or use the buttons to zoom.
+  how often it ran; a step's text. The other agents step back while you do.
+- **Click an agent to bring it forward.** It stays in focus, here and in the layer diagram,
+  until you click the hub or "Follow the latest work". Click it again, or any step, to open its
+  run. Drag to turn and tilt, pinch or use the buttons to zoom.
 - **The steps are also a row of buttons** under the picture, grouped by turn, for a keyboard or
   a screen reader. A step and its mark light each other up, and during a replay the row and
-  the ring show how far it has played. With the pointer on the picture every step is shown in
+  the dial show how far it has played. With the pointer on the picture every step is shown in
   full.
 
 The page opens once with the harness bursting and every part of the diagram flying out from

@@ -1094,7 +1094,7 @@ function flowNote() {
   const hop = flow.hop, r = hop && runs.get(hop.run);
   const text = motionOff() ? "Motion is off" : !hop || !r ? ""
     : !hop.replay ? (hop.t0 - hop.tq > 3000 ? "Live, a few seconds behind" : "Live")
-    : "Replaying " + (r.status === "running" ? "the run of " + r.agent + " so far" : "the last run of " + r.agent);
+    : "Replaying " + (r.status === "running" ? "the " + (r.events.length > 24 ? "latest steps" : "run") + " of " + r.agent + " so far" : "the last run of " + r.agent);
   const note = document.getElementById("flowNote");
   if (note.textContent !== text) note.textContent = text;       // written only when it changes
 }
@@ -1120,7 +1120,8 @@ function flowStep() {
     // stays marked on its node.
     if (!flow.rested) { flow.rested = true; flow.timer = setTimeout(flowStep, 1600); return flowNote(); }
     const st = {};
-    for (const e of r.events)
+    const past = r.status === "running" ? r.events.slice(-24) : r.events;     // work that goes on for hours is replayed from its latest steps
+    for (const e of past)
       for (const x of hopsOf(r, e, st, true)) flow.hops.push({ key: x[0], back: !!x[1], replay: true, run: r.id, tq: now, e });
     flow.rested = false;
     if (!flow.hops.length) return flowNote();
@@ -1192,9 +1193,9 @@ function drawMap(all) {
     f = cur && pool.includes(cur) && cur.status === "running" && quiet < 30 ? cur   // stay with a run while it works
       : pool.find((r) => r.asks.some((a) => a.open)) || pool.slice().reverse().find((r) => r.status === "running")
         || pool[pool.length - 1];
-    // A run the reader chose in the 3D scene stays in focus for as long as it is shown there.
+    // A run the reader chose in the 3D scene stays in focus: the scene always gives it a seat.
     const own = runs.get(map.run);
-    if (!own || !sceneOn || detail === "lite" || !order.slice(-8).includes(own.id)) map.run = "";
+    if (!own || !sceneOn || detail === "lite") map.run = "";
     else if (nav.level === "fleet" || own.agent === nav.agent) f = own;
   }
   map.focus = f.id; map.agent = f.agent;
