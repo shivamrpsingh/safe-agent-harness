@@ -49,24 +49,27 @@ const fileOf = (p) => { const x = String(p).split("/").filter(Boolean); return {
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return "web"; } };
 
 function newWorld(files) {
-  const w = { agents: new Map(), files: new Map(), runs: [], sites: new Map(), task: "", said: "", answer: "", over: false, wants: 0, seen: { asked: 0, look: 0, change: 0, check: 0, answer: 0 }, now: "asked", n: 0, step: 0 };
+  const w = { agents: new Map(), files: new Map(), runs: [], sites: new Map(), task: "", said: "", answer: "", over: false, wants: 0, seen: { asked: 0, look: 0, change: 0, check: 0, answer: 0 }, now: "asked", n: 0, step: 0, fx: [] };
   for (const f of files || []) addFile(w, f);
   return w;
 }
 function addFile(w, path) {
   const { folder, name } = fileOf(path), key = folder + "/" + name;
-  if (!w.files.has(key)) w.files.set(key, { key, folder, name, read: 0, changed: 0, checked: false, since: 0, level: 0 });
+  if (!w.files.has(key)) w.files.set(key, { key, folder, name, read: 0, changed: 0, checked: false, since: 0 });
   return w.files.get(key);
 }
 // Folds one event. `at` is the picture's own clock, in seconds.
 function fold(w, e, at) {
-  const a = w.agents.get(e.trace_id);
+  const a = w.agents.get(e.trace_id), was = w.over;
+  // Something the picture plays once, from the moment it happened.
+  const fx = (kind, who, to) => { w.fx.push({ kind, who, to, at }); if (w.fx.length > 40) w.fx.shift(); };
   if (e.event === "run_start") {
     if (a) return;
     const lead = !w.agents.size;
     if (lead) { w.task = e.task; w.seen.asked = 1; w.now = "asked"; w.said = "The task has arrived."; }
     w.agents.set(e.trace_id, { id: e.trace_id, name: cut(e.agent || "agent", 28), lead, parent: e.parent, task: e.task, model: "", context: 0, tokens: 0, kind: "think", target: "", doing: lead ? "reading the task" : "reading its part",
       at, start: at, steps: 0, open: [], touched: new Map(), over: false, ok: true, i: w.n++ });
+    if (!lead) fx("give", e.parent, e.trace_id);
     if (!lead) w.said = nameOf(w.agents.get(e.parent)) + " handed \u201c" + e.agent + "\u201d to a new agent.";
     return;
   }
@@ -83,7 +86,7 @@ function fold(w, e, at) {
   else if (e.event === "approval_requested" || e.event === "decision_requested") { a.held = e.tool || "a decision"; a.asked = !!e.permission; { const x = e.args || {}, on = x.description || x.command || x.file_path || x.url || ""; go("wait", "", (e.permission ? "waiting for permission: " : "waiting for you: ") + cut(on || a.held, 30)); } tell(); }
   else if (/^(approval_(granted|denied)|decision_made)$/.test(e.event)) { a.held = ""; a.asked = false; if (a.kind === "wait") go("think", "", e.event === "approval_denied" ? "told no" : "thinking"); }
   else if (e.event === "verification_passed" || e.event === "verification_failed") {
-    const ok = e.event === "verification_passed"; w.runs.push({ id: ++w.n, what: "Check of the answer", check: true, state: ok ? "ok" : "bad", at, by: a.id }); w.now = "check"; w.seen.check++;
+    const ok = e.event === "verification_passed"; w.runs.push({ id: ++w.n, what: "Check of the answer", check: true, state: ok ? "ok" : "bad", at, end: at, by: a.id }); w.now = "check"; w.seen.check++; fx(ok ? "pass" : "fail", a.id);
     checked(ok, w.step);
     w.said = "The check of the answer " + (ok ? "passed." : "failed.");
   }
@@ -94,11 +97,11 @@ function fold(w, e, at) {
     else if (WEB.test(t)) { const host = x.url ? hostOf(x.url) : /search/i.test(t) ? "web search" : "browser", s = w.sites.get(host) || { host, n: 0 }; s.n++; w.sites.delete(host); w.sites.set(host, s); wait(null); go("web", host, x.query ? "searching the web for " + cut(x.query, 24) : "reading " + host); w.now = "look"; w.seen.look++; }
     else if (CHANGE.test(t) && path) { const f = addFile(w, path); wait(f); go("change", f.key, "changing " + f.name); w.now = "change"; w.seen.change++; }
     else if (LOOK.test(t) || (e.risk === "read" && !CHECK.test(t))) {
-      if (path && /\.\w+$/.test(path)) { const f = addFile(w, path); f.read++; wait(f); if (!a.touched.has(f.key)) a.touched.set(f.key, "read"); go("look", f.key, "reading " + f.name); }
+      if (path && /\.\w+$/.test(path)) { const f = addFile(w, path); f.read++; wait(f); if (!a.touched.has(f.key)) a.touched.set(f.key, "read"); go("look", f.key, "reading " + f.name); fx("book", a.id, f.key); }
       else { wait(null); go("look", "", x.pattern || x.query ? "searching for " + cut(x.pattern || x.query, 26) : "looking with " + cut(t, 26)); }
       w.now = "look"; w.seen.look++;
     } else {
-      const what = x.description || x.command || t.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"), told = "check" in e, check = told ? e.check : CHECK.test(t), r = { id: ++w.n, what: cut(what, 60), check, told, from: w.step, state: "run", at, by: a.id };
+      const what = x.description || String(x.command || "").replace(/^\s*cd\s+\S+\s*(&&|;)\s*/, "") || t.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"), told = "check" in e, check = told ? e.check : CHECK.test(t), r = { id: ++w.n, what: cut(what, 60), check, told, from: w.step, state: "run", at, by: a.id };
       w.runs.push(r); wait(r); go("run", "run" + r.id, "running: " + cut(what, 40)); if (check) { w.now = "check"; w.seen.check++; }
     }
     tell();
@@ -106,23 +109,32 @@ function fold(w, e, at) {
     // Several calls can be open: the one with the answer's id, or where there are no ids the oldest of that tool.
     // A check that says it failed has failed, however its command ended. A call its surroundings broke has neither passed nor failed.
     const i = a.open.findIndex((x) => e.call_id && x.id ? x.id === e.call_id : !e.tool || x.tool === e.tool), broke = e.status === "environment_failure", o = i < 0 ? null : a.open.splice(i, 1)[0].on, ok = e.event === "tool_result" && (!e.status || e.status === "ok") && e.check !== "failed", part = ok && e.note;      // passed, and says less than it seems
-    a.ok = ok;
+    a.ok = ok; if (!ok && !broke) fx("oops", a.id);
     for (const name of e.files || []) { wrote(addFile(w, name)); w.seen.change++; }
     if (o && o.state) {
       const unsure = broke || (o.check && e.event === "tool_failed") || (ok && o.check && o.told && e.check !== "passed");      // a check that ended and did not say how it went is not one that passed
-      o.state = unsure ? "left" : part ? "part" : ok ? "ok" : "bad"; w.said = nameOf(a) + (unsure ? " ran, with no result shown: " : ok ? " finished: " : " got a failure from: ") + o.what + (part ? ", but " + e.note : "") + ".";
+      o.state = unsure ? "left" : part ? "part" : ok ? "ok" : "bad"; o.end = at; o.broke = broke || e.event === "tool_failed"; if (o.check) fx({ ok: "pass", bad: "fail" }[o.state] || o.state, a.id); w.said = nameOf(a) + (unsure ? " ran, with no result shown: " : ok ? " finished: " : " got a failure from: ") + o.what + (part ? ", but " + e.note : "") + ".";
       if (o.check && !unsure && !part) checked(ok, o.from);
     } else if (o && ok && CHANGE.test(e.tool)) { wrote(o); w.said = nameOf(a) + " changed " + o.name + "."; }
     if (a.held === e.tool && !a.asked) a.held = "";
     if (a.kind === "wait" && !a.held && !a.open.some((x) => ASKS.test(x.tool))) go("think", "", "thinking");
   } else if (e.event === "run_end") {
-    a.over = true; for (const x of a.open) if (x.on.state === "run") x.on.state = "left"; a.open = []; a.ok = e.status === "ok"; go("done", "", a.ok ? "finished" : "stopped");
+    a.over = true; for (const x of a.open) if (x.on && x.on.state === "run") x.on.state = "left"; a.open = []; a.ok = e.status === "ok"; go("done", "", a.ok ? "finished" : "stopped");
     w.said = a.lead ? (a.ok ? "The task is finished." : "The task stopped before it was done.") : nameOf(a) + (a.ok ? " finished its part." : " stopped before it was done.");
-    if (a.lead) w.answer = e.answer || "";
+    if (a.lead) w.answer = e.answer || ""; else fx("back", a.id, a.parent);
   }
   const lead = w.agents.values().next().value, helpers = [...w.agents.values()].filter((x) => !x.lead && !x.over).length;
   w.over = lead.over && !helpers; w.helpers = helpers; w.wants = [...w.agents.values()].filter((x) => x.kind === "wait" && !x.over).length;
   if (w.over) { w.now = "answer"; w.seen.answer = 1; } else if (lead.over) lead.doing = "waiting for " + helpers + (helpers === 1 ? " helper" : " helpers");
+  if (w.over && !was && lead.ok && lampOf(w) !== "bad") fx("party", lead.id);
+}
+// The lamp over the scanner, as far as the page can tell: green when every check passed the last time it ran and every changed file has
+// been through one since. The proof card is asked before it is shown green.
+function lampOf(w) {
+  const checks = w.runs.filter((r) => r.check), passed = checks.some((r) => r.state === "ok"), last = new Map();
+  for (const r of checks) if (!(r.broke && passed)) last.set(r.what, r.state);      // one that broke was replaced by one that worked
+  const s = [...last.values()], waiting = [...w.files.values()].some((f) => f.changed && !f.checked);
+  return s.includes("run") ? "run" : s.includes("bad") ? "bad" : s.includes("part") ? "part" : s.includes("left") ? "left" : s.length && !waiting ? "ok" : "off";
 }
 const nameOf = (a) => a ? a.name : "Someone";
 // Who is in the picture: the lead, those at work, then those who finished last. Eight, plus the lead.
@@ -143,6 +155,12 @@ const cross = (x, y, r, color) => { g.beginPath(); g.moveTo(x - r * .4, y - r * 
 // A call that has been open for long says for how long: it may be slow, or its own window may be asking you something.
 const since = (a) => { const o = a.open[a.open.length - 1], s = o && playing === null ? T - o.at : 0; return s < 20 ? "" : ", " + (s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"); };
 const bang = (x, y, t) => { const r = still ? 12 : 12 + Math.sin(t * 5) * 1.5; ball(x, y, r, col.wait, "#fff", 2); text("!", x, y + .5, 15, "#241a02", true); };
+// Words on as many lines as they need, two at most.
+function lines(s, wide) {
+  const out = [""]; for (const word of s.split(/\s+/)) { const next = (out[out.length - 1] + " " + word).trim(); if (g.measureText(next).width <= wide || !out[out.length - 1]) out[out.length - 1] = next; else out.push(word); }
+  if (out.length > 2) out.splice(1, out.length, out.slice(1).join(" "));
+  return out.map((l) => { while (l.length > 4 && g.measureText(l).width > wide) l = l.replace(/.\u2026?$/, "").trimEnd() + "\u2026"; return l; });
+}
 // Two lists in the empty corners, for the figures that do not name files and commands themselves.
 function boards(w, paper, ink, soft) {
   const list = (title, rows, x) => {
@@ -161,14 +179,15 @@ function writeNames(ink, soft, paper) {
   const used = taken; taken = [];
   const hits = (list, x, y, w, h) => list.some((u) => x < u[0] + u[2] && x + w > u[0] && y < u[1] + u[3] && y + h > u[1]);
   for (const { a, places } of names.sort((p, q) => p.a.over - q.a.over || q.a.lead - p.a.lead || p.a.i - q.a.i)) {
-    const two = a.over && !(a.lead && world.helpers) ? "" : cut(a.doing + since(a), 40); g.font = "600 14px system-ui, sans-serif"; const w1 = g.measureText(a.name).width; g.font = "12.5px system-ui, sans-serif";
-    const w = Math.max(w1, two ? g.measureText(two).width : 0) + 14, h = two ? 36 : 21, ax = a.pos.x, ay = a.pos.y;
+    const two = a.over && !(a.lead && world.helpers) ? "" : a.doing; g.font = "600 14px system-ui, sans-serif"; const w1 = g.measureText(a.name).width; g.font = "12.5px system-ui, sans-serif";
+    const long = since(a), ls = two ? lines(two, 168) : []; if (two && long) ls[ls.length - 1] += long;
+    const w = Math.max(w1, ...ls.map((l) => g.measureText(l).width)) + 14, h = 21 + ls.length * 15, ax = a.pos.x, ay = a.pos.y;
     const spots = [...places.map((p) => [p[0], p[1], 0]), ...(a.over && !a.lead ? [] : FAR).map(([dx, dy]) => [ax + dx, ay + dy, 1])].map(([px, py, far]) => [clamp(px - w / 2, 4, W - w - 4), clamp(py, 4, H - h - 4), far]).filter(([x, y]) => !hits(used, x, y, w, h));
     const spot = spots[0]; if (!spot) continue;
     const [x, y, far] = spot; used.push([x, y, w, h]);
     if (far) { g.beginPath(); g.moveTo(ax, ay); g.lineTo(clamp(ax, x + 8, x + w - 8), clamp(ay, y, y + h)); g.strokeStyle = soft; g.lineWidth = 1.2; g.globalAlpha = .7; g.stroke(); }
     g.globalAlpha = a.over ? .72 : .94; box(x, y, w, h, 7, paper, a.kind === "wait" && !a.over ? col.wait : null, 2); g.globalAlpha = a.over && !a.lead ? .75 : 1;
-    text(a.name, x + w / 2, y + 11, 14, ink, true); if (two) text(two, x + w / 2, y + 27, 12.5, soft); g.globalAlpha = 1;
+    text(a.name, x + w / 2, y + 11, 14, ink, true); ls.forEach((l, i) => text(l, x + w / 2, y + 27 + i * 15, 12.5, soft)); g.globalAlpha = 1;
   }
   names = [];
 }
@@ -177,7 +196,8 @@ function mover(store, a, key, to, via, speed) {
   let m = store.get(a.id);
   if (!m) store.set(a.id, m = { x: to.x, y: to.y, key, path: null, dir: 1 });
   if (m.key !== key) { m.key = key; const pts = [{ x: m.x, y: m.y }, ...(via || []), to]; let len = 0; for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    m.path = still || len < 2 ? null : { pts, len, t0: T, dur: clamp(len / (speed || 330), .35, 1.9) }; if (!m.path) { m.x = to.x; m.y = to.y; } }
+    m.path = still || len < 2 ? null : { pts, len, t0: T, dur: clamp(len / (speed || 330), .35, 2.6) }; if (!m.path) { m.x = to.x; m.y = to.y; } }
+  if (still) m.path = null;
   if (m.path) {
     const u = clamp((T - m.path.t0) / m.path.dur, 0, 1); let d = ease(u) * m.path.len; const pts = m.path.pts; pts[pts.length - 1] = to;
     for (let i = 1; i < pts.length; i++) { const l = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); if (d <= l || i === pts.length - 1) { const k = l ? Math.min(1, d / l) : 1; const nx = mix(pts[i - 1].x, pts[i].x, k); if (Math.abs(nx - m.x) > .15) m.dir = nx > m.x ? 1 : -1; m.x = nx; m.y = mix(pts[i - 1].y, pts[i].y, k); break; } d -= l; }
@@ -186,44 +206,159 @@ function mover(store, a, key, to, via, speed) {
   return m;
 }
 
-// A base with a room for each kind of work. Where an agent stands is what it is doing.
+// A base with a room for each kind of work. Where an agent stands is what it is doing, and nothing moves that did not happen: a
+// paper flies when work is handed over, a changed file rides through the scanner when a check runs.
 const BASE = (() => {
-  const at = new Map(), U = 53, iso = (x, y, z) => ({ x: 545 + (x - y) * U, y: 84 + (x + y) * U * .47 - (z || 0) * U });
-  const ROOMS = { desk: [0, 2.7, "Planning", "#7c5cff"], look: [3.5, 0, "Library: reading files", "#3b82f6"], web: [7, 0, "Radio: the web", "#0f9d8a"], change: [3.5, 3.6, "Workshop: changing files", "#e08a13"], run: [7, 3.6, "Lab: running commands", "#d6457f"], done: [0, 6.2, "Lounge: finished", "#6b7a8c"] };
-  const quad = (x, y, w, d, z, fill, line) => { g.beginPath(); for (const [a, b] of [[0, 0], [w, 0], [w, d], [0, d]]) { const p = iso(x + a, y + b, z); g.lineTo(p.x, p.y); } g.closePath(); g.fillStyle = fill; g.fill(); if (line) { g.strokeStyle = line; g.lineWidth = 1.5; g.stroke(); } };
-  const shade = (c, k) => { const n = parseInt(c.slice(1), 16), f = (v) => Math.round(clamp(k < 0 ? v * (1 + k) : v + (255 - v) * k, 0, 255)); return `rgb(${f(n >> 16)},${f(n >> 8 & 255)},${f(n & 255)})`; };
+  const U = 54, LONG = 10.3, DEEP = 7.3, GAP = .45, BELT = .42, BOX = .36, OX = 516, OY = 86;
+  const iso = (x, y, z) => ({ x: OX + (x - y) * U, y: OY + (x + y) * U * .47 - (z || 0) * U });
+  // column, row, name, colour
+  const ROOMS = { desk: [0, 0, "Planning", "#7c5cff"], look: [1, 0, "Library: reading files", "#3b82f6"], web: [2, 0, "Radio: the web", "#0f9d8a"], done: [0, 1, "Lounge: finished", "#6b7a8c"], change: [1, 1, "Workshop: changing files", "#e08a13"], run: [2, 1, "Lab: running commands", "#d6457f"] };
+  const SPOTS = [[.4, .6], [.9, .66], [.12, .84], [.82, .98], [.46, .97], [.66, .62], [.1, .6], [.3, .74], [.62, .8]], SEATS = [.18, .39, .6, .81, .24, .46, .68, .88, .1];      // four on the sofa, the others in front of it
+  const at = new Map(), glow = {}, share = { c: [1, 1, 1], r: [1, 1] }, R = {};
+  let last = 0, count = {};
+  const path = (pts) => { g.beginPath(); for (const p of pts) { const s = iso(...p); g.lineTo(s.x, s.y); } g.closePath(); };
+  const quad = (x, y, w, d, z, fill, line) => { path([[x, y, z], [x + w, y, z], [x + w, y + d, z], [x, y + d, z]]); if (fill) { g.fillStyle = fill; g.fill(); } if (line) { g.strokeStyle = line; g.lineWidth = 1.5; g.stroke(); } };
+  const shades = new Map(), shade = (c, k) => { const key = c + k; if (!shades.has(key)) { const n = parseInt(c.slice(1), 16), f = (v) => Math.round(clamp(k < 0 ? v * (1 + k) : v + (255 - v) * k, 0, 255)); shades.set(key, `rgb(${f(n >> 16)},${f(n >> 8 & 255)},${f(n & 255)})`); } return shades.get(key); };
   function block(x, y, w, d, h, c, z = 0) {
-    const f = (pts, fill) => { g.beginPath(); for (const p of pts) { const s = iso(...p); g.lineTo(s.x, s.y); } g.closePath(); g.fillStyle = fill; g.fill(); };
-    f([[x, y + d, z], [x + w, y + d, z], [x + w, y + d, z + h], [x, y + d, z + h]], shade(c, -.14)); f([[x + w, y, z], [x + w, y + d, z], [x + w, y + d, z + h], [x + w, y, z + h]], shade(c, -.3)); f([[x, y, z + h], [x + w, y, z + h], [x + w, y + d, z + h], [x, y + d, z + h]], shade(c, .22));
+    const f = (pts, k) => { path(pts); g.fillStyle = shade(c, k); g.fill(); };
+    f([[x, y + d, z], [x + w, y + d, z], [x + w, y + d, z + h], [x, y + d, z + h]], -.14); f([[x + w, y, z], [x + w, y + d, z], [x + w, y + d, z + h], [x + w, y, z + h]], -.3); f([[x, y, z + h], [x + w, y, z + h], [x + w, y + d, z + h], [x, y + d, z + h]], .22);
   }
-  function person(a, m, t) {
-    const s = a.lead ? 1.22 : 1, walk = m.u < 1 && !still, busy = !walk && !a.over && a.kind !== "think" && !still, h = a.model ? modelHue(a.model) : "#8895a5", step = walk ? Math.sin(t * 14) * 4 : 0;
-    g.save(); g.translate(m.x, m.y); g.scale(s * m.dir, s); g.globalAlpha = .2; g.beginPath(); g.ellipse(0, 0, 13, 5, 0, 0, 7); g.fillStyle = "#000"; g.fill(); g.globalAlpha = a.over && !a.lead ? .75 : 1;
-    box(-7 + step * .5, -9, 5, 9, 2.5, "#3a4657"); box(2 - step * .5, -9, 5, 9, 2.5, "#3a4657"); const y = walk ? -Math.abs(step) * .5 : busy ? Math.sin(t * 9) * .8 : 0;
-    box(-10, -28 + y, 20, 21, 8, h); g.strokeStyle = h; g.lineWidth = 4.5; g.lineCap = "round"; g.beginPath(); g.moveTo(8, -21 + y); g.lineTo(15, -18 + y + (busy ? Math.sin(t * 16) * 4 : 2)); g.stroke();
-    box(-11, -47 + y, 22, 18, 7, "#eef3f9", "#3a4657", 1.4); box(-5, -42 + y, 14, 8, 4, "#1d2a3a"); ball(-.5, -38 + y, 1.7, "#7fe3ff"); ball(5, -38 + y, 1.7, "#7fe3ff"); g.strokeStyle = "#3a4657"; g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, -47 + y); g.lineTo(0, -53 + y); g.stroke(); ball(0, -55 + y, 2.8, a.over ? col.good : h);
-    if (a.lead) { box(-13, -50 + y, 26, 5, 2.5, col.honey); box(-8, -56 + y, 16, 7, 3, col.honey); } if (walk && a.touched.size) { box(9, -27 + y, 11, 10, 2, col.honey2, "#a3701a", 1); } g.restore();
+  // Rooms with several agents in them grow, and the others make way.
+  function layout(dt) {
+    const need = (k) => 1 + .24 * Math.min(4, Math.max(0, (count[k] || 0) - 1)), k = still ? 1 : 1 - Math.exp(-dt * 1.6); let moving = false;
+    const grow = (now, want) => now.forEach((v, i) => { if (Math.abs(want[i] - v) > .004) { now[i] = v + (want[i] - v) * k; moving = true; } else now[i] = want[i]; });
+    const names = Object.keys(ROOMS), most = (axis, i) => Math.max(...names.filter((n) => ROOMS[n][axis] === i).map(need));
+    grow(share.c, [0, 1, 2].map((i) => most(0, i))); grow(share.r, [0, 1].map((i) => most(1, i)));
+    const cut2 = (list, all) => { const sum = list.reduce((p, q) => p + q), free = all - GAP * (list.length - 1); let from = 0; return list.map((v) => { const size = v / sum * free, x = from; from += size + GAP; return [x, size]; }); };
+    const cs = cut2(share.c, LONG), rs = cut2(share.r, DEEP);
+    for (const n of names) { const [x, w] = cs[ROOMS[n][0]], [y, d] = rs[ROOMS[n][1]]; R[n] = { x, y, w, d }; }
+    return moving;
   }
+  // The way out of a room to the corridor between the two rows.
+  const door = (room, x, y) => { const r = R[room], hall = R.done.y - GAP / 2, side = (room === "run" ? R.run.x : R.look.x) - GAP / 2; return ROOMS[room][1] ? [iso(side, y), iso(side, hall)] : [iso(clamp(x, r.x, r.x + r.w), hall)]; };
+  const arc = (a, b, u, high) => ({ x: mix(a.x, b.x, u), y: mix(a.y, b.y, u) - Math.sin(u * Math.PI) * high });
+  const sheet = (x, y, turn, c) => { g.save(); g.translate(x, y); g.rotate(turn); box(-8, -10, 16, 20, 2, "#fff", c, 1.6); g.fillStyle = c; for (const ly of [-5, -1, 3]) g.fillRect(-5, ly, ly > 2 ? 6 : 10, 1.8); g.restore(); };
+  const book = (x, y, c, flip) => { g.save(); g.translate(x, y); g.fillStyle = c; g.fillRect(-11, -7, 22, 14); g.fillStyle = "#fff"; g.fillRect(-9.5, -6, 9, 11.5); g.fillRect(.5, -6, 9, 11.5); g.fillStyle = "#c9d4e2"; for (const ly of [-3, 0, 3]) { g.fillRect(-8, ly, 6, 1.2); g.fillRect(2, ly, 6, 1.2); } if (flip !== null) { const k = Math.cos(flip * Math.PI); g.fillStyle = "#eef3f9"; g.beginPath(); g.moveTo(0, -6); g.lineTo(9 * k, -8); g.lineTo(9 * k, 3.5); g.lineTo(0, 5.5); g.fill(); } g.restore(); };
+  const COVERS = ["#3b82f6", "#e0559a", "#f2a516", "#0f9d8a"], cover = (key) => COVERS[String(key).length % 4];
+  const arm = (x, y, hx, hy) => { g.beginPath(); g.moveTo(x, y); g.lineTo(hx, hy); g.stroke(); };
+
+  // One agent. The hands work while a call is open, and for a moment after a short one so that it can be seen.
+  function person(a, m, t, party) {
+    const s = a.lead ? 1.5 : 1.3, walk = m.u < 1 && !still, over = a.over && !a.lead, seat = over && !walk, live = !still && !a.over, busy = live && !walk && (a.open.length > 0 || T - a.at < 1.4), h = a.model ? modelHue(a.model) : "#8895a5", go = walk ? Math.sin(t * 13 + a.i) : 0;
+    const rise = still || a.lead ? 1 : clamp((T - a.start) / .8, 0, 1), jump = party ? Math.abs(Math.sin(t * 7 + a.i)) * 11 : 0, sad = T - (a.oops || -9) < .7 && !still ? Math.sin(t * 40) * 2.2 : 0;
+    if (rise < 1) { g.globalAlpha = .55 * (1 - rise); g.fillStyle = h; g.beginPath(); g.moveTo(m.x - 17, m.y); g.lineTo(m.x - 26, m.y - 150); g.lineTo(m.x + 26, m.y - 150); g.lineTo(m.x + 17, m.y); g.fill(); g.globalAlpha = 1; }
+    g.save(); g.translate(m.x + sad, m.y); g.globalAlpha = .2 * rise; g.beginPath(); g.ellipse(0, 0, 14 * s, 5.5 * s, 0, 0, 7); g.fillStyle = "#000"; g.fill();
+    g.scale(s * m.dir, s * (.4 + .6 * ease(rise))); g.globalAlpha = (over ? .85 : 1) * rise;
+    if (seat) { box(-9, -5, 7, 5, 2.5, "#3a4657"); box(3, -5, 7, 5, 2.5, "#3a4657"); } else { box(-7 + go * 4, -9 - Math.max(0, go) * 3, 5.5, 9, 2.5, "#3a4657"); box(2 - go * 4, -9 - Math.max(0, -go) * 3, 5.5, 9, 2.5, "#3a4657"); }
+    const y = (seat ? 5 : 0) - jump + (walk ? -Math.abs(go) * 2.4 : live ? Math.sin(t * 2.4 + a.i) * .7 : 0), beat = busy ? Math.sin(t * 9 + a.i) : 0, kind = walk ? "walk" : a.over ? "" : a.kind;
+    g.lineCap = "round"; g.lineWidth = 4.6; g.strokeStyle = shade(h.length === 7 ? h : "#8895a5", -.22);
+    if (kind === "look" || kind === "web") arm(-8, -21 + y, 0, -15 + y); else if (jump) arm(-8, -22 + y, -15, -33 + y); else arm(-8, -21 + y, -13 + go * 3, -12 + y);
+    box(-10.5, -28 + y, 21, 21, 8, h); box(-4, -20 + y, 8, 6, 2, "rgba(255,255,255,.35)");
+    g.strokeStyle = shade(h.length === 7 ? h : "#8895a5", -.08); let top = null;
+    if (kind === "change") { const k = -1.5 + Math.abs(beat) * 1.25, hx = 9 + Math.cos(k) * 12, hy = -20 + y + Math.sin(k) * 12; arm(8, -21 + y, hx, hy); g.save(); g.translate(hx, hy); g.rotate(k + 1.3); g.lineWidth = 2.6; g.strokeStyle = "#8a6237"; arm(0, 0, 0, -13); box(-6, -18, 12, 7, 2, "#5b6b80"); g.restore(); if (busy && Math.abs(beat) > .86) for (let i = 0; i < 4; i++) ball(27 + i * 4 - (i % 2) * 5, -13 + y - i * 3 + (i % 2) * 7, 1.9, "#ffc13d"); }
+    else if (kind === "look") { arm(8, -21 + y, 12, -15 + y); top = () => book(6, -17 + y, cover(a.target), busy ? (t * 1.5 + a.i * .3) % 1 : null); }
+    else if (kind === "run") { arm(8, -21 + y, 16, -16 + y + beat * 2); top = () => { box(8, -20 + y, 18, 13, 2.5, "#1d2a3a", "#8fa0b5", 1.3); g.fillStyle = "#6ee7a8"; for (let i = 0; i < 3; i++) g.fillRect(11, -17 + y + i * 3.4, 4 + ((busy ? Math.floor(t * 6) : 0) + i * 3 + a.i) % 4 * 2.5, 1.6); }; }
+    else if (kind === "web") { arm(8, -21 + y, 9, -34 + y); top = () => { g.strokeStyle = "#1d2a3a"; g.lineWidth = 2.6; g.beginPath(); g.arc(0, -40 + y, 12.5, Math.PI * 1.02, -.06); g.stroke(); box(-15, -42 + y, 5, 10, 2.5, "#1d2a3a"); box(10, -42 + y, 5, 10, 2.5, "#1d2a3a"); }; }
+    else if (kind === "wait") arm(8, -22 + y, 15 + Math.sin(t * 7) * (still ? 0 : 3.5), -40 + y);
+    else if (kind === "team") { arm(8, -21 + y, 15, -20 + y); top = () => sheet(19, -24 + y + beat, .12, h); }
+    else if (jump) arm(8, -22 + y, 15, -33 + y);
+    else arm(8, -21 + y, 14 - go * 3, -13 + y);
+    const look = walk || !live ? 0 : Math.sin(t * .7 + a.i * 2) * 1.8, blink = live && (t * .3 + a.i * .37) % 1 < .025;
+    box(-11.5, -48 + y, 23, 19, 7.5, "#eef3f9", "#3a4657", 1.4); box(-6 + look * .5, -43 + y, 15, 9, 4.5, "#1d2a3a");
+    if (blink || seat) { g.fillStyle = "#7fe3ff"; g.fillRect(-2.6 + look, -39 + y, 4, 1.4); g.fillRect(3.4 + look, -39 + y, 4, 1.4); } else { ball(-.6 + look, -38.5 + y, 1.9, "#7fe3ff"); ball(5.4 + look, -38.5 + y, 1.9, "#7fe3ff"); }
+    g.strokeStyle = "#3a4657"; g.lineWidth = 1.6; arm(0, -48 + y, 0, -54 + y); ball(0, -56 + y, 3, a.over ? (a.ok ? col.good : col.bad) : h);
+    if (a.lead) { box(-14, -51 + y, 28, 5, 2.5, col.honey); box(-8.5, -57 + y, 17, 7.5, 3.5, col.honey); }
+    if (top) top();
+    if (walk && a.touched.size) { const c = [...a.touched.values()].pop() === "changed"; if (c) box(9, -27 + y, 12, 11, 2, col.honey2, "#a3701a", 1.2); else { g.fillStyle = cover(a.target); g.fillRect(9, -26 + y, 5, 12); } }
+    g.restore();
+    if (kind === "think" && live) for (let i = 0; i < 3; i++) { g.globalAlpha = .35 + .6 * Math.max(0, Math.sin(t * 4 - i * .9)); ball(m.x + 20 * s + i * 8, m.y - 47 * s - i * 3, 2.6 + i * .7, h); } g.globalAlpha = 1;
+  }
+
   return {
-    key: "<b>How to read it.</b> Each figure is an agent, in the colour of its model; the one with the helmet leads. The room it stands in is what it is doing: reading files, looking on the web, changing files, running commands. Books on the library shelves are files that were read, boxes in the workshop are files that were changed (a tick once a check has passed), and lamps in the lab are commands: green passed, red failed.",
-    reset() { at.clear(); },
-    draw(w, t) {
-      const all = cast(w), files = [...w.files.values()], read = files.filter((f) => f.read), changed = files.filter((f) => f.changed).slice(-6), runs = w.runs.slice(-6), busy = new Set(all.filter((a) => !a.over).map((a) => a.kind));
-      const tint = (c) => shade(c, col.dark ? -.72 : .84);
-      quad(-.7, -.6, 11.2, 9, -.1, col.wall); quad(-.7, -.6, 11.2, 9, 0, col.ground);
-      const signs = []; for (const [k, [x, y, name, c]] of Object.entries(ROOMS)) { const on = k === "desk" ? busy.has("think") || busy.has("team") : busy.has(k), d = k === "done" ? 1.7 : 3; quad(x, y, 3, d, .02, tint(c), on ? c : col.wall); const p = iso(x + 1.5, y + (k === 'done' ? d : .1), k === 'done' ? -.25 : 1.42); signs.push([name, p.x, p.y, c, on]); }
-      block(3.6, .1, 2.8, .35, 1.0, "#9a7b57"); read.slice(-14).forEach((f, i) => block(3.7 + (i % 7) * .38, .3, .24, .2, .34, ["#3b82f6", "#e0559a", "#f2a516", "#0f9d8a"][f.name.length % 4], .08 + (i > 6 ? 0 : .5)));
-      block(7.5, .3, .5, .5, .5, "#8795a8"); { const p = iso(7.75, .55, 1.2), r = busy.has("web") && !still ? t * 1.6 : .4; g.strokeStyle = col.soft; g.lineWidth = 4; g.beginPath(); g.moveTo(p.x, p.y + 42); g.lineTo(p.x, p.y); g.stroke(); g.save(); g.translate(p.x, p.y); g.rotate(-.5 + Math.sin(r) * .3); g.beginPath(); g.ellipse(0, 0, 26, 11, 0, 0, 7); g.fillStyle = "#dfe8f3"; g.fill(); g.strokeStyle = "#7d8da1"; g.lineWidth = 2; g.stroke(); g.restore(); if (busy.has("web") && !still) for (let i = 0; i < 3; i++) { const u = (t * .8 + i / 3) % 1; g.globalAlpha = 1 - u; g.beginPath(); g.arc(p.x + 8, p.y - 12, 12 + u * 40, -2, -.7); g.strokeStyle = ROOMS.web[3]; g.lineWidth = 2.5; g.stroke(); g.globalAlpha = 1; } }
-      block(.5, 2.95, 1.5, .5, .5, "#b28a5e"); block(3.75, 3.8, 2.5, .6, .45, "#b28a5e"); block(7.2, 3.7, 2.6, .4, 1.05, "#5b6b80");
-      runs.forEach((r, i) => { const p = iso(7.42 + i * .42, 4.1, .72), c = r.state === "ok" ? col.good : r.state === "bad" ? col.bad : r.state === "left" ? col.wall : r.state === "part" ? col.wait : col.honey; if (r.state === "run" && !still) { g.globalAlpha = .3 + .3 * Math.sin(t * 7); ball(p.x, p.y, 13, c); g.globalAlpha = 1; } ball(p.x, p.y, 7.5, c); if (r.state === "ok") tick(p.x, p.y, 7, "#fff"); if (r.state === "part") tick(p.x, p.y, 7, "#241a02"); if (r.state === "bad") cross(p.x, p.y, 7, "#fff"); });
-      changed.forEach((f, i) => { const x = 3.85 + (i % 3) * .82, z = .45 + (i > 2 ? .42 : 0); block(x, 3.9, .6, .42, .36 * f.level + .02, "#f2a516", z); const p = iso(x + .3, 4.32, z + .2); if (f.checked && f.level > .8) { ball(p.x, p.y, 7, col.good); tick(p.x, p.y, 7, "#fff"); } });
-      block(.4, 6.35, 1.6, .4, .35, "#7d8da1");
-      for (const [s, x, y, c, on] of signs) { g.font = '600 13px system-ui, sans-serif'; const wd = g.measureText(s).width + 20; box(x - wd / 2, y - 12, wd, 24, 12, on ? c : col.surface, c, 1.5); text(s, x, y, 13, on ? '#fff' : col.soft, true); taken.push([x - wd / 2, y - 12, wd, 24]); }
-      const n = {}; for (const a of all) { const room = a.over && !a.lead ? "done" : ROOMS[a.kind] && a.kind !== "done" ? a.kind : "desk", i = n[room] = (n[room] ?? -1) + 1, [rx, ry] = ROOMS[room], sx = room === "done" ? [.5, 1.3, 2.1, 2.8, .9, 1.7, 2.5][i % 7] : (ry ? [1.1, 2.4, 2.6, .5, 1.7, 1.6, 1.8] : [2.4, 1.1, 1.8, 2.8, 2.6, 1.7, 1])[i % 7], sy = room === "done" ? .95 + (i > 3 ? .5 : 0) : (ry ? [2.1, 2.5, 1.5, 2.7, 1.9, 2.6, 1.3] : [1.5, 1.4, 2, 1.2, 2.2, 1.3, 2.1])[i % 7];      // clear of the signs of the rooms in front
-        const to = iso(rx + sx, ry + sy), key = room + i, had = at.get(a.id); a.room = room; if (!had && !a.lead) { const d = iso(1.5, 4.6); at.set(a.id, { ...d, key: "", dir: 1 }); } const hall = iso(3.2, 3.3), m = mover(at, a, key, to, had && had.key.replace(/\d+$/, "") === room ? [] : [hall], 230); a.pos = m;
-        const s = a.lead ? 1.22 : 1; tag(a, [[m.x, m.y - 62 * s - (a.over && !a.lead ? 20 : 34)], [m.x + 92, m.y - 48], [m.x - 92, m.y - 48], [m.x, m.y + 6], [m.x + 110, m.y - 14]], [m.x - 14 * s, m.y - 58 * s, 28 * s, 60 * s]); }
-      for (const a of [...all].sort((p, q2) => p.pos.y - q2.pos.y)) { person(a, a.pos, t); if (a.kind === "wait" && !a.over) bang(a.pos.x + 22, a.pos.y - 52, t); } boards(w, col.surface, col.ink, col.soft); writeNames(col.ink, col.soft, col.surface);
-          }
+    key: "<b>How to read it.</b> Each figure is an agent, in the colour of its model; the one with the helmet leads. The room it stands in is what it is doing, and a room with several agents in it grows. A paper that flies from one agent to another is work being handed over, or a report coming back. Each box in the workshop is a changed file. When a check runs, the boxes ride through the scanner: they reach the shelf behind it only if the check passed, and return to the bench if it failed or if the file is changed again. The big lamp on the scanner is green only when the proof card is: checks passed, and every changed file has been through one. The small lamps are the latest commands. Point at a box to see which file it is.",
+    rooms: R,
+    reset() { at.clear(); last = 0; count = {}; },
+    // Answers whether something is still on its way, so that the page knows to draw the next frame at once.
+    draw(w, t, lamp) {
+      const dt = last ? clamp(T - last, 0, .25) : 9; last = T;
+      const all = cast(w), files = [...w.files.values()], read = files.filter((f) => f.read), changed = files.filter((f) => f.changed), runs = w.runs.slice(-6), scan = w.runs.some((r) => r.check && r.state === "run");
+      const tint = (c) => shade(c, col.dark ? -.72 : .84), fx = still ? [] : w.fx.filter((e) => T - e.at < 3 && T >= e.at), since2 = (kind) => { const e = fx.filter((x) => x.kind === kind).pop(); return e ? T - e.at : 99; };
+      for (const e of fx) if (e.kind === "oops" && w.agents.has(e.who)) w.agents.get(e.who).oops = e.at;
+      // who is where: an agent keeps its place while it stays in a room
+      const taken2 = {}; count = {}; for (const a of w.agents.values()) if (!all.includes(a)) { a.room = ""; a.pos = null; at.delete(a.id); }      // out of the picture: its place is free
+      for (const a of all) { const room = a.over && !a.lead ? "done" : ROOMS[a.kind] && a.kind !== "done" ? a.kind : "desk"; if (a.room !== room) { a.room = room; a.spot = -1; } count[room] = (count[room] || 0) + 1; if (a.spot >= 0) (taken2[room] = taken2[room] || new Set()).add(a.spot); }
+      for (const a of all) if (a.spot < 0) { const used = taken2[a.room] = taken2[a.room] || new Set(); let i = 0; while (used.has(i)) i++; a.spot = i; used.add(i); }
+      let moving = layout(dt) || fx.length > 0;
+
+      // ---- the building
+      quad(-.35, -.35, LONG + .7, DEEP + .7, -.12, col.wall); quad(-.35, -.35, LONG + .7, DEEP + .7, 0, col.ground);
+      const wall = col.dark ? ["#2c3848", "#26313f", "#465468"] : ["#f3f6fb", "#e6ecf4", "#cfd9e6"];
+      const face = (pts, c) => { path(pts); g.fillStyle = c; g.fill(); }, A = -.35, B = LONG + .35, C = DEEP + .35, TOP = 1.28;
+      face([[A, A, 0], [B, A, 0], [B, A, TOP], [A, A, TOP]], wall[0]); face([[A, A, 0], [A, C, 0], [A, C, TOP], [A, A, TOP]], wall[1]); g.strokeStyle = wall[2]; g.lineWidth = 5; g.lineJoin = "round"; { const p = [iso(A, C, TOP), iso(A, A, TOP), iso(B, A, TOP)]; g.beginPath(); p.forEach((q) => g.lineTo(q.x, q.y)); g.stroke(); }
+      const side = (x, y, w2, z, h2, c) => face([[x, y, z], [x + w2, y, z], [x + w2, y, z + h2], [x, y, z + h2]], c);
+      const signs = [], busy = new Set(all.filter((a) => !a.over).map((a) => a.room));
+      for (const [k, [, row, name, c]] of Object.entries(ROOMS)) {
+        const r = R[k], on = busy.has(k) ? 1 : 0, v = glow[k] = still || dt > 5 ? on : (glow[k] || 0) + (on - (glow[k] || 0)) * (1 - Math.exp(-dt * 5));
+        quad(r.x, r.y, r.w, r.d, .01, tint(c)); if (v > .02) { g.globalAlpha = v * .2; quad(r.x, r.y, r.w, r.d, .01, c); g.globalAlpha = 1; } quad(r.x, r.y, r.w, r.d, .01, null, on ? c : col.wall);
+        const p = row ? iso(r.x + r.w / 2, r.y + r.d + .2) : iso(r.x + r.w * (k === "web" ? .36 : .55), -.23, 1.02); signs.push([name, p.x, p.y, c, on]);
+      }
+      const { desk, look, web, done, change, run } = R;
+      // Planning: a table, and a note on the wall for every agent on the task, with a tick when it is finished
+      block(desk.x + .9, desk.y + .5, desk.w - 1.5, .5, .42, "#b28a5e");
+      [...w.agents.values()].slice(-12).forEach((a, i) => { const y0 = desk.y + 1.35 + (i % 6) * .4, z = i > 5 ? .3 : .72; path([[-.22, y0, z], [-.22, y0 + .32, z], [-.22, y0 + .32, z + .32], [-.22, y0, z + .32]]); g.fillStyle = a.model ? modelHue(a.model) : "#8895a5"; g.fill(); if (a.over) { const p = iso(-.22, y0 + .16, z + .16); (a.ok ? tick : cross)(p.x, p.y, 7, "#fff"); } });
+      // Library: a book for every file that was read
+      block(look.x + .15, look.y + .08, look.w - .3, .34, 1.0, "#b08d64"); for (const z of [.07, .54]) side(look.x + .22, look.y + .42, look.w - .44, z, .4, "#6f5538"); const row = Math.max(5, Math.floor((look.w - .5) / .2));
+      read.slice(-row * 2).forEach((f, i) => { side(look.x + .26 + (i % row) * .2, look.y + .42, .15, i < row ? .54 : .07, .3 + f.name.length % 3 * .03, cover(f.key)); });
+      // Radio
+      const dish = iso(web.x + web.w - .75, web.y + .5, 1.2), hear = busy.has("web") && !still; block(web.x + web.w - 1, web.y + .25, .5, .5, .5, "#8795a8");
+      g.strokeStyle = col.soft; g.lineWidth = 4; arm(dish.x, dish.y + 42, dish.x, dish.y); g.save(); g.translate(dish.x, dish.y); g.rotate(-.5 + (hear ? Math.sin(t * 1.4) * .32 : .1)); g.beginPath(); g.ellipse(0, 0, 27, 11, 0, 0, 7); g.fillStyle = "#dfe8f3"; g.fill(); g.strokeStyle = "#7d8da1"; g.lineWidth = 2; g.stroke(); arm(0, 0, 4, -15); ball(4, -16, 3, ROOMS.web[3]); g.restore();
+      if (hear) for (let i = 0; i < 3; i++) { const u = 1 - (t * .7 + i / 3) % 1; g.globalAlpha = 1 - u; g.beginPath(); g.arc(dish.x + 6, dish.y - 12, 12 + u * 42, -2.2, -.7); g.strokeStyle = ROOMS.web[3]; g.lineWidth = 3; g.stroke(); g.globalAlpha = 1; }
+      // Lounge
+      block(done.x + .3, done.y + .3, done.w - .6, .25, .75, "#7d8da1"); block(done.x + .3, done.y + .55, done.w - .6, .45, .3, "#93a2b5");
+
+      // ---- the workshop, the belt and the scanner: one line that a changed file travels along
+      const by0 = change.y + .5, benchX = change.x + .2, benchW = change.w - .4, scanX = run.x + .5, shelfX = run.x + 1.15, shelfW = run.w - 1.35, bed = .38;
+      block(run.x + .15, run.y + .06, run.w - .3, .16, 1.3, "#8a99ad"); side(run.x + .24, run.y + .22, run.w - .48, .92, .3, "#26313f");
+      runs.forEach((r, i) => { const p = iso(run.x + 1.05 + i * Math.min(.36, (run.w - 1.4) / 5), run.y + .22, 1.07), c = { ok: col.good, bad: col.bad, left: "#aab6c5", part: col.wait }[r.state] || col.honey, pop = still || !r.end ? 1 : 1 + Math.max(0, .5 - (T - r.end)) * 1.6; if (r.state === "run" && !still) { g.globalAlpha = .3 + .3 * Math.sin(t * 7); ball(p.x, p.y, 13, c); g.globalAlpha = 1; } ball(p.x, p.y, 7.5 * pop, c); if (r.state === "ok") tick(p.x, p.y, 7, "#fff"); if (r.state === "part") tick(p.x, p.y, 7, "#241a02"); if (r.state === "bad") cross(p.x, p.y, 7, "#fff"); if (r.state === "left") text("?", p.x, p.y + .5, 11, "#17202c", true); });
+      block(benchX, by0, benchW, BELT, bed, "#b28a5e"); block(benchX + benchW, by0, shelfX - benchX - benchW, BELT, bed, "#46546a");
+      const run2 = scan && !still ? t * .9 % .3 : 0; g.strokeStyle = "#8a9ab0"; g.lineWidth = 2; for (let x = benchX + benchW + run2; x < shelfX - .02; x += .3) { const p = iso(x, by0 + .04, bed), q = iso(x, by0 + BELT - .04, bed); arm(p.x, p.y, q.x, q.y); }
+      block(shelfX, by0, shelfW, BELT, bed, "#4c8f6a");
+      // where each box belongs now; it goes there at its own pace
+      const ready = changed.filter((f) => f.checked).slice(-12), open = changed.filter((f) => !f.checked).sort((p, q) => p.since - q.since).slice(-12), fit = (wide) => Math.max(2, Math.floor((wide - .06) / .44)), n1 = fit(benchW), n2 = fit(shelfW), dest = new Map();
+      open.forEach((f, i) => dest.set(f, scan ? [scanX - BOX / 2 - (open.length - 1 - i) * Math.min(.44, (scanX - BOX / 2 - benchX) / open.length), bed] : [benchX + .06 + (i % n1) * .44, bed + Math.floor(i / n1) * .33]));
+      ready.forEach((f, i) => dest.set(f, [shelfX + .06 + (i % n2) * .44, bed + Math.floor(i / n2) * .33]));
+      for (const f of changed) { const d = dest.get(f); if (!d) { f.at = null; continue; }
+        if (!f.at || still || dt > 5) { f.at = { x: d[0], z: d[1], born: still || dt > 5 ? -9 : T }; continue; }
+        const dx = d[0] - f.at.x, dz = d[1] - f.at.z, step = Math.sign(dx) * Math.min(Math.abs(dx), clamp(Math.abs(dx) * 3.4, .25, 2.6) * dt); f.at.x += step; f.at.z += dz * (1 - Math.exp(-dt * 7)); if (Math.abs(dx) > .01 || Math.abs(dz) > .01 || T - f.at.born < .5) moving = true; }
+      const boxes = [...dest.keys()].sort((p, q) => p.at.z - q.at.z || p.at.x - q.at.x), shake = since2("fail") < .6 ? Math.sin(t * 45) * .03 : 0, glare = { ok: col.good, bad: col.bad, part: col.wait, run: col.honey, left: "#aab6c5", off: "#8996a6" }[lamp];
+      block(scanX - .28, by0 - .12, .56, .1, .85, "#dfe7f1", bed);
+      for (const f of boxes) { const k = clamp((T - f.at.born) / .35, .05, 1), size = f.checked ? "#58b27c" : "#f2a516", x = f.at.x + (f.checked ? 0 : shake); block(x, by0 + .04, BOX, .32, .29 * k, size, f.at.z); const p = iso(x + BOX / 2, by0 + .36, f.at.z + .15); f.spot = p; taken.push([p.x - 12, p.y - 14, 30, 26]); if (f.checked) tick(p.x, p.y, 8, "#fff"); }
+      if (scan) { const u = still ? .5 : (Math.sin(t * 5) + 1) / 2, x = scanX - .24 + u * .48; g.globalAlpha = .5; path([[x, by0 - .02, bed], [x, by0 + BELT + .02, bed], [x, by0 + BELT + .02, bed + .85], [x, by0 - .02, bed + .85]]); g.fillStyle = col.honey2; g.fill(); g.globalAlpha = 1; }
+      block(scanX - .28, by0 + BELT + .02, .56, .1, .85, "#eef3f9", bed); block(scanX - .28, by0 - .12, .56, BELT + .24, .16, "#eef3f9", bed + .85);
+      { const p = iso(scanX, by0 + BELT / 2, bed + 1.18), flash = Math.min(since2("pass"), since2("fail"), since2("part")), k = flash < 1.4 ? 1 - flash / 1.4 : lamp === "run" && !still ? .35 + .25 * Math.sin(t * 7) : lamp === "off" ? 0 : .3; if (k > 0) { g.globalAlpha = k * .55; ball(p.x, p.y, 17 + k * 26, glare); g.globalAlpha = 1; } ball(p.x, p.y, 11, glare, "#fff", 2.2); if (lamp === "ok") tick(p.x, p.y, 11, "#fff"); if (lamp === "bad") cross(p.x, p.y, 11, "#fff"); if (lamp === "part") tick(p.x, p.y, 11, "#241a02"); if (lamp === "left") text("?", p.x, p.y + .5, 14, "#17202c", true); taken.push([p.x - 22, p.y - 14, 44, 76]); }
+
+      // ---- the agents
+      for (const a of all) {
+        const r = R[a.room], rest = a.room === "done", sofa = rest && a.spot % 9 < 4, [sx, sy] = rest ? [SEATS[a.spot % 9], 0] : SPOTS[a.spot % 9], wx = r.x + sx * r.w, wy = r.y + (rest ? sofa ? .86 : 1.75 : .35 + sy * (r.d - .5)), to = iso(wx, wy, sofa ? .3 : 0), had = at.get(a.id), key = a.room + a.spot;
+        if (!still && !a.lead && T - a.start < .8) { const d = iso(desk.x + desk.w * .82, desk.y + desk.d * .8); at.set(a.id, { ...d, key: "", dir: 1, u: 1 }); a.pos = at.get(a.id); moving = true; }      // a new agent arrives on the pad in Planning
+        else { const from = had && had.room || "desk", same = had && had.room === a.room, m = a.pos = mover(at, a, key, to, !had || same ? [] : [...(had.path || !had.room ? [] : door(from, had.wx, had.wy)), ...door(a.room, wx, wy).reverse()], 250); m.room = a.room; m.wx = wx; m.wy = wy; }
+        const m = a.pos, s = a.lead ? 1.5 : 1.3; tag(a, [[m.x, m.y - 60 * s - (a.over && !a.lead ? 20 : 38)], [m.x + 108, m.y - 60], [m.x - 108, m.y - 60], [m.x, m.y + 6], [m.x + 120, m.y - 18]], [m.x - 14 * s, m.y - 58 * s, 28 * s, 60 * s]);
+      }
+      const joy = since2("party") < 2.6;
+      for (const a of [...all].sort((p, q2) => p.pos.y - q2.pos.y)) { person(a, a.pos, t, joy); if (a.kind === "wait" && !a.over) bang(a.pos.x + 30, a.pos.y - 70 + (still ? 0 : -Math.abs(Math.sin(t * 3.5)) * 6), t); }
+
+      // ---- what has just happened
+      for (const e of fx) {
+        const age = T - e.at, who = w.agents.get(e.who), other = w.agents.get(e.to), a = who && who.pos, b = other && other.pos;
+        if ((e.kind === "give" || e.kind === "back") && a && b && age < 1.3) { const u = ease(clamp(age / 1.2, 0, 1)), p = arc({ x: a.x, y: a.y - 42 }, { x: b.x, y: b.y - 42 }, u, 70), c = modelHue((e.kind === "give" ? other : who).model); for (let i = 1; i < 5; i++) { const q = arc({ x: a.x, y: a.y - 42 }, { x: b.x, y: b.y - 42 }, Math.max(0, u - i * .05), 70); g.globalAlpha = .4 - i * .08; ball(q.x, q.y, 6 - i, c); } g.globalAlpha = 1; sheet(p.x, p.y, Math.sin(u * 6) * .35, c); }
+        if (e.kind === "book" && a && who.kind === "look" && age < .7) { const i = Math.max(0, read.slice(-row * 2).findIndex((f) => f.key === e.to)), u = ease(age / .7), p = arc(iso(look.x + .33 + (i % row) * .2, look.y + .4, i < row ? .7 : .2), { x: a.x + 6, y: a.y - 18 }, u, 34); g.save(); g.translate(p.x, p.y); g.rotate(u * 5); g.fillStyle = cover(e.to); g.fillRect(-5, -8, 10, 16); g.fillStyle = "#fff"; g.fillRect(3, -7, 1.6, 14); g.restore(); }
+        if (e.kind === "oops" && a && age < 1) { g.globalAlpha = 1 - age; for (let i = 0; i < 5; i++) ball(a.x - 14 + i * 7, a.y - 84 - age * 24 - (i % 2) * 7, 5 + age * 5, "#9aa7b7"); g.globalAlpha = 1; }
+        if (e.kind === "party" && age < 2.8) for (let i = 0; i < 70; i++) { const r = (n) => { const v = Math.sin(i * 12.9898 + n * 78.233) * 43758.5453; return v - Math.floor(v); }, x = W * (.12 + .76 * r(1)) + Math.sin(age * 3 + i) * 14, y = -30 - r(2) * 160 + age * (190 + r(3) * 150); g.save(); g.translate(x, y); g.rotate(age * (2 + r(4) * 5)); g.globalAlpha = clamp((2.8 - age) * 1.6, 0, 1); g.fillStyle = MODELS[i % MODELS.length]; g.fillRect(-4, -2.5, 8, 5); g.restore(); }
+      }
+      for (const [s, x, y, c, on] of signs) { g.font = "600 13px system-ui, sans-serif"; const wd = g.measureText(s).width + 20; box(x - wd / 2, y - 12, wd, 24, 12, on ? c : col.surface, c, 1.5); text(s, x, y, 13, on ? "#fff" : col.soft, true); taken.push([x - wd / 2, y - 12, wd, 24]); }
+      boards(w, col.surface, col.ink, col.soft); writeNames(col.ink, col.soft, col.surface);
+      return moving;
+    }
   };
 })();
 // ---------------------------------------------------------------- the page around the picture
@@ -309,15 +444,15 @@ function draw() {
     else { playing.t = T - playing.from; while (playing.i < playing.list.length && playing.at[playing.i] <= playing.t) fold(world, playing.list[playing.i++], T); if (playing.t > playing.end + 8) stopPlay(); }
   }
   if (!playing) sync();
-  words();
+  words(); const lamp = lampNow(), told = "Proof card" + { ok: ": passed", bad: ": failed", part: ": look closer", left: ": no result", run: ": checking", off: "" }[lamp]; if (by("figProof").textContent !== told) by("figProof").textContent = told;
   const wide = cv.clientWidth, roll = by("figScroll"); if (wide && !roll.dataset.set) { roll.dataset.set = 1; roll.scrollLeft = (wide - roll.clientWidth) / 2; }      // a narrow screen starts at the middle
  if (!wide || !world.agents.size) return;
   const k = Math.min(2, window.devicePixelRatio || 1) * wide / W, w = Math.round(W * k), hh = Math.round(H * k); if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
-  g = cv.getContext("2d"); g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H); for (const f of world.files.values()) { const to = f.changed ? 1 : 0; f.level = still ? to : f.level + (to - f.level) * .07; }
-  FIGS[fig].draw(world, T);
+  g = cv.getContext("2d"); g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
+  const moving = FIGS[fig].draw(world, T, lamp);
   // Every frame while someone moves or something has just happened; slower while a call is only open; not at all when nobody works.
   if (still || away()) return;
-  const all = [...world.agents.values()], busy = all.some((a) => (a.pos && a.pos.path) || T - a.at < 1.6), work = all.some((a) => !a.over && T - a.at < 1800);
+  const all = [...world.agents.values()], busy = moving || all.some((a) => (a.pos && a.pos.path) || T - a.at < 1.6), work = all.some((a) => !a.over && T - a.at < 1800);
   if (busy) soon(); else if ((work || playing) && !timer) timer = setTimeout(() => { timer = 0; soon(); }, 55);
 }
 function soon() { if (!raf) raf = requestAnimationFrame(draw); }
@@ -334,10 +469,29 @@ by("figReplay").hidden = REDUCED;                           // a replay is motio
 by("figReplay").addEventListener("click", () => playing ? stopPlay() : play());
 // The proof card is counted on the server, so the page, the terminal and a pull request all say the same.
 const STATES = { passed: "\u2713", failed: "\u2717", part: "!", stale: "!", unknown: "?" };
+async function cardOf(id) {
+  const more = new URLSearchParams(location.search); more.set("run", id);
+  try { const r = await fetch("proof.json?" + more); return r.ok ? await r.json() : null; } catch { return null; /* the view was stopped */ }
+}
+// The card decides the lamp once a check has ended: it knows more than the page, such as a test that was deleted. It is asked again when a
+// command has ended or a file has changed, every two seconds at most, and an answer that is no longer the newest is not shown for long. A
+// replay that is still under way has only the page's own count, because the card knows the whole task.
+let card = { key: "", level: "" }, fetching = false, askedAt = -9, retry = 0, moved = { key: "", at: -9 };
+function lampNow() {
+  const s = lampOf(world), files = [...world.files.values()]; if (s === "run" || s === "off" || (playing && playing.i < playing.list.length)) return s;
+  const key = [root, world.runs.filter((r) => r.state !== "run").length, files.reduce((n, f) => n + f.changed, 0)].join();
+  if (moved.key !== key) { if (moved.key.split(",")[0] !== root) card.level = ""; moved = { key, at: T }; }
+  if (card.key !== key && !fetching) {
+    if (T - askedAt >= 2) { fetching = true; askedAt = T; cardOf(root).then((c) => { card = { key, level: c ? c.level : "gone" }; fetching = false; soon(); }); }
+    else if (!retry) retry = setTimeout(() => { retry = 0; soon(); }, 2000 - (T - askedAt) * 1000);
+  }
+  const level = card.key === key || (card.key.split(",")[0] === root && T - moved.at < .4) ? card.level : "";
+  if (level === "good") return files.some((f) => f.changed && !f.checked) ? "off" : "ok";
+  return level === "bad" ? "bad" : s === "ok" || (level === "warn" && s === "bad") ? (level === "warn" || level === "none" ? "part" : "left") : s;
+}
 async function prove() {
   if (!playing) sync();                       // a tab that was in the background has drawn nothing yet
-  const box = by("proof"), more = new URLSearchParams(location.search); more.set("run", root);
-  let c = null; try { const r = await fetch("proof.json?" + more); if (r.ok) c = await r.json(); } catch { /* the view was stopped */ }
+  const box = by("proof"), c = await cardOf(root);
   const list = (title, rows) => rows.length ? h("section", {}, h("h3", {}, title), h("ul", {}, ...rows.map(([mark, words, small, cls]) => h("li", { class: cls || "" }, h("i", { "aria-hidden": "true" }, mark), h("span", {}, words, small ? h("small", {}, " " + small) : ""))))) : "";
   const close = h("button", { class: "btn", type: "button", onclick: () => box.close() }, "Close");
   if (!c) box.replaceChildren(h("header", {}, h("b", { id: "proofVerdict" }, "No proof card"), h("span", {}, "The start of this task is no longer held, or the live view was stopped.")), h("footer", {}, close));
@@ -357,14 +511,16 @@ by("figSound").addEventListener("click", () => { sound = !sound; saved("sarathi.
 addEventListener("pointerdown", () => { if (sound && !audio) audio = new AudioContext(); }, { once: true });      // a browser gives sound only after a press
 soundShow();
 const under = (ev) => { const b = cv.getBoundingClientRect(), x = (ev.clientX - b.left) * W / b.width, y = (ev.clientY - b.top) * W / b.width; return cast(world).filter((a) => a.pos && Math.hypot(a.pos.x - x, a.pos.y - (fig === "base" ? 26 : 0) - y) < 34).sort((p, q) => Math.hypot(p.pos.x - x, p.pos.y - y) - Math.hypot(q.pos.x - x, q.pos.y - y))[0] || null; };
+const boxAt = (ev) => { const b = cv.getBoundingClientRect(), x = (ev.clientX - b.left) * W / b.width, y = (ev.clientY - b.top) * W / b.width; return [...world.files.values()].filter((f) => f.changed && f.at && f.spot && Math.hypot(f.spot.x - x, f.spot.y - y) < 15).pop() || null; };
 cv.addEventListener("pointermove", (ev) => {
-  const a = hover = under(ev), tip = by("tip"); cv.classList.toggle("over", !!a); tip.hidden = !a; if (!a) return;
-  tip.replaceChildren(h("b", {}, a.name + (a.over ? (a.ok ? ": finished" : ": stopped") : ": " + a.doing)), h("span", {}, cut(a.task, 160)), h("i", {}, [a.model, a.steps + " turns", a.context ? a.context.toLocaleString() + " tokens in context" : ""].filter(Boolean).join(", ")));
+  const a = hover = under(ev), f = a ? null : boxAt(ev), tip = by("tip"); cv.classList.toggle("over", !!a); tip.hidden = !a && !f; if (tip.hidden) return;
+  if (f) tip.replaceChildren(h("b", {}, f.name), h("span", {}, "in " + f.folder), h("i", {}, "changed " + f.changed + (f.changed === 1 ? " time, " : " times, ") + (f.checked ? "and a check has passed since" : "not checked since")));
+  else tip.replaceChildren(h("b", {}, a.name + (a.over ? (a.ok ? ": finished" : ": stopped") : ": " + a.doing)), h("span", {}, cut(a.task, 160)), h("i", {}, [a.model, a.steps + " turns", a.context ? a.context.toLocaleString() + " tokens in context" : ""].filter(Boolean).join(", ")));
   tip.style.left = Math.min(ev.clientX + 14, window.innerWidth - 340) + "px"; tip.style.top = ev.clientY + 14 + "px";
 });
 cv.addEventListener("pointerleave", () => { hover = null; by("tip").hidden = true; });
 cv.addEventListener("click", (ev) => { const a = under(ev); if (a) choose(a.id); else by("sceneCard").classList.remove("picked"); });
 show(saved("sarathi.figure") === "wheel" ? "wheel" : "base");
-window.FIGURES = { fold, newWorld, show, play, get world() { return world; }, get playing() { return playing; }, draw };      // for the tests
+window.FIGURES = { fold, newWorld, lampOf, lampNow, lines, rooms: BASE.rooms, show, play, get world() { return world; }, get playing() { return playing; }, draw };      // for the tests
 })();
 """

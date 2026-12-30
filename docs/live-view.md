@@ -177,9 +177,16 @@ it, drawn by hand on a canvas with no library. Pick the picture you like; the pa
 ![The base: one room for each kind of work, agents standing in the room of what they are doing](live-base.png)
 
 - **Base** (the first one shown): a room for each kind of work, and where an agent stands is what it
-  is doing. A file is a block that grows when it was changed and gets a tick when a check that
-  began after the change passed. A command shows passed, failed, or a grey "?" when it ended
-  without saying.
+  is doing. A room with several agents in it grows. Nothing moves that did not happen:
+  - A paper flies from the agent that hands out work to the one that gets it, and back with the report.
+  - Each changed file is a box on the bench. When a check runs, the boxes ride through the scanner.
+    They reach the shelf behind it only if the check passed and began after the change. They go back
+    to the bench if it failed, or when the file is changed again. Point at a box to see which file it is.
+  - The lamp on the scanner is green only when the [proof card](#the-proof-card) is. Amber is a pass that
+    says less than it seems, red a failure, and a grey "?" a check that ended without saying. The
+    "Proof card" button says the same in words. During a replay the lamp goes by the page's own count
+    until the end, because the card knows the whole task.
+  - With less motion asked for in your system settings, or motion paused, the same picture stands still.
 - **Wheel**: one agent on stage with its latest steps around it. See below.
 
 Around the base:

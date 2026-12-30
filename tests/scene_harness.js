@@ -17,7 +17,7 @@ function mkctx() {
     get(t, k) {
       if (k in t) return t[k];
       if (k === "createRadialGradient" || k === "createLinearGradient") return (...a) => { chk(k, a); return { addColorStop() {} }; };
-      if (k === "measureText") return () => ({ width: 50 });
+      if (k === "measureText") return (s) => ({ width: String(s ?? "").length * 6 });
       if (k === "roundRect" && globalThis.NO_ROUNDRECT) return undefined;
       return (...a) => { calls[k] = (calls[k] || 0) + 1; chk(k, a); };
     },
