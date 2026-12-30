@@ -21,6 +21,10 @@ document.head.append(h("style", {}, `#figBox { display: none; }
 #figScroll { overflow-x: auto; border-radius: 10px; } #fig { display: block; width: 100%; min-width: 820px; height: auto; aspect-ratio: 2; } #fig.over { cursor: pointer; }
 #figSay { font-size: 16px; margin: 10px 0 8px; min-height: 1.5em; overflow-wrap: anywhere; } #figParts { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; align-items: center; } #figParts button { font: inherit; color: var(--ink); background: none; border: 1px solid var(--hairline); border-radius: 14px; padding: 3px 11px; cursor: pointer; text-align: left; } #figParts button:hover { border-color: var(--accent); }
 #figParts i { font-style: normal; font-weight: 700; margin-right: 6px; color: var(--accent); } #figParts i.good { color: var(--good-text); } #figParts i.bad { color: var(--critical); } #figParts .wait { background: var(--f-wait); color: #241a02; } #figParts .wait i { color: inherit; } #figParts .over { color: var(--ink-2); } #figParts small { color: var(--ink-2); margin-left: 7px; } #figParts .wait small { color: inherit; }
+#proof { width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; border: 0; border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 70px rgb(0 0 0 / .35); overflow-wrap: anywhere; } #proof::backdrop { background: rgb(10 16 26 / .55); }
+#proof header { padding: 20px 24px; color: #fff; background: #52606f; } #proof .good { background: #15803d; } #proof .warn { background: #ffb300; color: #241a02; } #proof .bad { background: #c62828; } #proof header b { display: block; font-size: 25px; line-height: 1.15; } #proof header span { display: block; margin-top: 6px; font-size: 14px; }
+#proof section { padding: 14px 24px 0; } #proof h3 { margin: 0 0 6px; font-size: 14px; } #proof ul { list-style: none; margin: 0; padding: 0; font-size: 14px; } #proof li { display: grid; grid-template-columns: 24px minmax(0, 1fr); padding: 4px 0; line-height: 1.4; } #proof li i { font-style: normal; font-weight: 700; } #proof .passed i { color: var(--good-text); } #proof .failed i { color: var(--critical); } #proof li small { color: var(--ink-2); font-size: 13px; }
+#proof footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 18px 24px 22px; } #proof footer p { flex: 1 1 100%; margin: 0; font-size: 13px; color: var(--ink-2); } #proof textarea { width: 100%; height: 160px; font-size: 13px; }
 #figBox details { margin: 10px 0 2px; font-size: 13px; color: var(--ink-2); max-width: 100ch; } #figBox summary { cursor: pointer; }`));
 {
   const card = document.getElementById("sceneCard"), split = card.querySelector(".scenesplit"), title = card.querySelector(".scenehead h2");
@@ -28,10 +32,11 @@ document.head.append(h("style", {}, `#figBox { display: none; }
   const btn = (id, text) => h("button", { class: "btn", id, type: "button" }, text);
   const top = h("div", { id: "figBox" },
     h("div", { id: "figTop" }, h("div", {}, h("span", { id: "figWho" }), h("div", { id: "figTask" }), h("ol", { id: "figSteps", "aria-label": "How far the task has got" })),
-      h("div", { id: "figTools" }, h("select", { id: "figPick", "aria-label": "Which task to show" }), btn("figReplay", "Replay this task"), btn("figSound", "Sound off"))),
+      h("div", { id: "figTools" }, h("select", { id: "figPick", "aria-label": "Which task to show" }), btn("figProof", "Proof card"), btn("figReplay", "Replay this task"), btn("figSound", "Sound off"))),
     h("div", { id: "figScroll" }, h("canvas", { id: "fig", role: "img", "aria-label": "Agents at work on the task. The sentence and the buttons under the picture say the same in words." })),
     h("p", { id: "figSay" }), h("div", { id: "figParts", role: "group", "aria-label": "The agents on this task. Choose one to see its steps." }),
     h("details", {}, h("summary", {}, "How to read the picture"), h("p", { id: "figKey" })));
+  card.append(h("dialog", { id: "proof", "aria-labelledby": "proofVerdict" }));
   if (title) title.after(names1); if (split) split.before(h("div", { id: "figWants", role: "status", hidden: "" }), top);
 }
 (() => {
@@ -100,13 +105,13 @@ function fold(w, e, at) {
   } else if (e.event === "tool_result" || e.event === "tool_failed") {
     // Several calls can be open: the one with the answer's id, or where there are no ids the oldest of that tool.
     // A check that says it failed has failed, however its command ended. A call its surroundings broke has neither passed nor failed.
-    const i = a.open.findIndex((x) => e.call_id && x.id ? x.id === e.call_id : !e.tool || x.tool === e.tool), broke = e.status === "environment_failure", o = i < 0 ? null : a.open.splice(i, 1)[0].on, ok = e.event === "tool_result" && (!e.status || e.status === "ok") && e.check !== "failed";
+    const i = a.open.findIndex((x) => e.call_id && x.id ? x.id === e.call_id : !e.tool || x.tool === e.tool), broke = e.status === "environment_failure", o = i < 0 ? null : a.open.splice(i, 1)[0].on, ok = e.event === "tool_result" && (!e.status || e.status === "ok") && e.check !== "failed", part = ok && e.note;      // passed, and says less than it seems
     a.ok = ok;
     for (const name of e.files || []) { wrote(addFile(w, name)); w.seen.change++; }
     if (o && o.state) {
-      const unsure = broke || (ok && o.check && o.told && e.check !== "passed");      // a check that ended and did not say how it went is not one that passed
-      o.state = unsure ? "left" : ok ? "ok" : "bad"; w.said = nameOf(a) + (unsure ? " ran, with no result shown: " : ok ? " finished: " : " got a failure from: ") + o.what + ".";
-      if (o.check && !unsure) checked(ok, o.from);
+      const unsure = broke || (o.check && e.event === "tool_failed") || (ok && o.check && o.told && e.check !== "passed");      // a check that ended and did not say how it went is not one that passed
+      o.state = unsure ? "left" : part ? "part" : ok ? "ok" : "bad"; w.said = nameOf(a) + (unsure ? " ran, with no result shown: " : ok ? " finished: " : " got a failure from: ") + o.what + (part ? ", but " + e.note : "") + ".";
+      if (o.check && !unsure && !part) checked(ok, o.from);
     } else if (o && ok && CHANGE.test(e.tool)) { wrote(o); w.said = nameOf(a) + " changed " + o.name + "."; }
     if (a.held === e.tool && !a.asked) a.held = "";
     if (a.kind === "wait" && !a.held && !a.open.some((x) => ASKS.test(x.tool))) go("think", "", "thinking");
@@ -143,7 +148,7 @@ function boards(w, paper, ink, soft) {
   const list = (title, rows, x) => {
     if (!rows.length) return;
     const h = 28 + rows.length * 19, y = H - h - 10; g.globalAlpha = .9; box(x, y, 232, h, 9, paper, col.wall, 1); g.globalAlpha = 1; text(title, x + 12, y + 15, 12.5, soft, true, "left"); taken.push([x, y, 232, h]);
-    rows.forEach(([s, state], i) => { const ry = y + 34 + i * 19, c = { ok: col.good, bad: col.bad, run: col.honey, left: col.wall, plain: col.honey }[state]; ball(x + 18, ry, 6, c); if (state === "ok") tick(x + 18, ry, 6, "#fff"); if (state === "bad") cross(x + 18, ry, 6, "#fff"); if (state === "left") text("?", x + 18, ry, 10, ink, true); text(cut(s, 30), x + 31, ry, 12.5, ink, false, "left"); });
+    rows.forEach(([s, state], i) => { const ry = y + 34 + i * 19, c = { ok: col.good, bad: col.bad, run: col.honey, left: col.wall, plain: col.honey, part: col.wait }[state]; ball(x + 18, ry, 6, c); if (state === "ok") tick(x + 18, ry, 6, "#fff"); if (state === "part") tick(x + 18, ry, 6, "#241a02"); if (state === "bad") cross(x + 18, ry, 6, "#fff"); if (state === "left") text("?", x + 18, ry, 10, ink, true); text(cut(s, 30), x + 31, ry, 12.5, ink, false, "left"); });
   };
   list("Files changed", [...w.files.values()].filter((f) => f.changed).slice(-5).map((f) => [f.name, f.checked ? "ok" : "plain"]), 10);
   list("Commands", w.runs.slice(-5).map((r) => [r.what, r.state]), W - 242);
@@ -210,7 +215,7 @@ const BASE = (() => {
       block(3.6, .1, 2.8, .35, 1.0, "#9a7b57"); read.slice(-14).forEach((f, i) => block(3.7 + (i % 7) * .38, .3, .24, .2, .34, ["#3b82f6", "#e0559a", "#f2a516", "#0f9d8a"][f.name.length % 4], .08 + (i > 6 ? 0 : .5)));
       block(7.5, .3, .5, .5, .5, "#8795a8"); { const p = iso(7.75, .55, 1.2), r = busy.has("web") && !still ? t * 1.6 : .4; g.strokeStyle = col.soft; g.lineWidth = 4; g.beginPath(); g.moveTo(p.x, p.y + 42); g.lineTo(p.x, p.y); g.stroke(); g.save(); g.translate(p.x, p.y); g.rotate(-.5 + Math.sin(r) * .3); g.beginPath(); g.ellipse(0, 0, 26, 11, 0, 0, 7); g.fillStyle = "#dfe8f3"; g.fill(); g.strokeStyle = "#7d8da1"; g.lineWidth = 2; g.stroke(); g.restore(); if (busy.has("web") && !still) for (let i = 0; i < 3; i++) { const u = (t * .8 + i / 3) % 1; g.globalAlpha = 1 - u; g.beginPath(); g.arc(p.x + 8, p.y - 12, 12 + u * 40, -2, -.7); g.strokeStyle = ROOMS.web[3]; g.lineWidth = 2.5; g.stroke(); g.globalAlpha = 1; } }
       block(.5, 2.95, 1.5, .5, .5, "#b28a5e"); block(3.75, 3.8, 2.5, .6, .45, "#b28a5e"); block(7.2, 3.7, 2.6, .4, 1.05, "#5b6b80");
-      runs.forEach((r, i) => { const p = iso(7.42 + i * .42, 4.1, .72), c = r.state === "ok" ? col.good : r.state === "bad" ? col.bad : r.state === "left" ? col.wall : col.honey; if (r.state === "run" && !still) { g.globalAlpha = .3 + .3 * Math.sin(t * 7); ball(p.x, p.y, 13, c); g.globalAlpha = 1; } ball(p.x, p.y, 7.5, c); if (r.state === "ok") tick(p.x, p.y, 7, "#fff"); if (r.state === "bad") cross(p.x, p.y, 7, "#fff"); });
+      runs.forEach((r, i) => { const p = iso(7.42 + i * .42, 4.1, .72), c = r.state === "ok" ? col.good : r.state === "bad" ? col.bad : r.state === "left" ? col.wall : r.state === "part" ? col.wait : col.honey; if (r.state === "run" && !still) { g.globalAlpha = .3 + .3 * Math.sin(t * 7); ball(p.x, p.y, 13, c); g.globalAlpha = 1; } ball(p.x, p.y, 7.5, c); if (r.state === "ok") tick(p.x, p.y, 7, "#fff"); if (r.state === "part") tick(p.x, p.y, 7, "#241a02"); if (r.state === "bad") cross(p.x, p.y, 7, "#fff"); });
       changed.forEach((f, i) => { const x = 3.85 + (i % 3) * .82, z = .45 + (i > 2 ? .42 : 0); block(x, 3.9, .6, .42, .36 * f.level + .02, "#f2a516", z); const p = iso(x + .3, 4.32, z + .2); if (f.checked && f.level > .8) { ball(p.x, p.y, 7, col.good); tick(p.x, p.y, 7, "#fff"); } });
       block(.4, 6.35, 1.6, .4, .35, "#7d8da1");
       for (const [s, x, y, c, on] of signs) { g.font = '600 13px system-ui, sans-serif'; const wd = g.measureText(s).width + 20; box(x - wd / 2, y - 12, wd, 24, 12, on ? c : col.surface, c, 1.5); text(s, x, y, 13, on ? '#fff' : col.soft, true); taken.push([x - wd / 2, y - 12, wd, 24]); }
@@ -319,7 +324,7 @@ function soon() { if (!raf) raf = requestAnimationFrame(draw); }
 function show(name) {
   fig = FIGS[name] ? name : ""; saved("sarathi.figure", name); by("sceneCard").classList.toggle("figs", !!fig); by("sceneCard").classList.remove("picked"); scene.figure = fig ? soon : null; playing = null;
   for (const b of by("figNames").children) b.setAttribute("aria-pressed", String(b.dataset.f === (fig || "wheel")));
-  if (fig) { by("figKey").innerHTML = FIGS[fig].key + " A grey <b>?</b> is a check that ended without saying whether it passed. An amber <b>!</b> is an agent waiting for you."; reset(root); soon(); } 
+  if (fig) { by("figKey").innerHTML = FIGS[fig].key + " A grey <b>?</b> is a check that ended without saying whether it passed. An amber tick is a pass of only part of the tests, or one after the tests themselves were changed. An amber <b>!</b> is an agent waiting for you."; reset(root); soon(); } 
   drawSoon();
 }
 colours(); matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { colours(); soon(); });
@@ -327,6 +332,26 @@ by("figNames").replaceChildren(...[["base", "Base"], ["wheel", "Wheel"]].map(([f
 by("figPick").addEventListener("change", () => { if (playing) stopPlay(); held = by("figPick").value; if (!held) { map.run = ""; render(); } soon(); });
 by("figReplay").hidden = REDUCED;                           // a replay is motion
 by("figReplay").addEventListener("click", () => playing ? stopPlay() : play());
+// The proof card is counted on the server, so the page, the terminal and a pull request all say the same.
+const STATES = { passed: "\u2713", failed: "\u2717", part: "!", stale: "!", unknown: "?" };
+async function prove() {
+  if (!playing) sync();                       // a tab that was in the background has drawn nothing yet
+  const box = by("proof"), more = new URLSearchParams(location.search); more.set("run", root);
+  let c = null; try { const r = await fetch("proof.json?" + more); if (r.ok) c = await r.json(); } catch { /* the view was stopped */ }
+  const list = (title, rows) => rows.length ? h("section", {}, h("h3", {}, title), h("ul", {}, ...rows.map(([mark, words, small, cls]) => h("li", { class: cls || "" }, h("i", { "aria-hidden": "true" }, mark), h("span", {}, words, small ? h("small", {}, " " + small) : ""))))) : "";
+  const close = h("button", { class: "btn", type: "button", onclick: () => box.close() }, "Close");
+  if (!c) box.replaceChildren(h("header", {}, h("b", { id: "proofVerdict" }, "No proof card"), h("span", {}, "The start of this task is no longer held, or the live view was stopped.")), h("footer", {}, close));
+  else {
+    const copy = h("button", { class: "btn", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(c.markdown); copy.textContent = "Copied"; } catch { const t = h("textarea", { readonly: "", "aria-label": "The card as text" }); t.value = c.markdown; copy.replaceWith(t); t.select(); } } }, "Copy for a pull request");
+    box.replaceChildren(h("header", { class: c.level }, h("b", { id: "proofVerdict" }, c.verdict), h("span", {}, "Asked: " + c.asked)),
+      list("Checks", c.checks.length ? c.checks.map((r) => [STATES[r.state], r.name, r.says + (r.runs > 1 ? ", ran " + r.runs + " times" : ""), r.state]) : [["?", "None was seen", "", ""]]),
+      list("Still open", c.open.map((x) => ["!", x])), list("Files changed: " + c.files.length, c.files.slice(0, 12).map((f) => ["\u2022", f]).concat(c.files.length > 12 ? [["", "and " + (c.files.length - 12) + " more"]] : [])),
+      list("Sent out or deleted", c.sent.slice(0, 8).map((x) => ["\u2022", x])),
+      h("footer", {}, h("p", {}, c.agents + (c.agents === 1 ? " agent, " : " agents, ") + (c.minutes ? c.minutes + (c.minutes === 1 ? " minute. " : " minutes. ") : "under a minute. ") + "This says which checks were seen to pass, not that the code is right."), copy, close));
+  }
+  if (!box.open) box.showModal();
+}
+by("figProof").addEventListener("click", prove);
 const soundShow = () => { by("figSound").textContent = sound ? "Sound on" : "Sound off"; by("figSound").setAttribute("aria-pressed", String(sound)); };
 by("figSound").addEventListener("click", () => { sound = !sound; saved("sarathi.sound", sound ? "on" : "off"); if (sound) { audio = audio || new AudioContext(); audio.resume(); ping(true); } soundShow(); });
 addEventListener("pointerdown", () => { if (sound && !audio) audio = new AudioContext(); }, { once: true });      // a browser gives sound only after a press

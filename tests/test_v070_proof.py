@@ -1,0 +1,261 @@
+"""The proof card: what a task's own events say was checked, and what they do not."""
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+from test_v070_sessions import rec, said, use
+
+from safe_agent_harness.checks import checks, outward
+from safe_agent_harness.cli import main
+from safe_agent_harness.proof import TestsSoFar, card, markdown, tasks
+from safe_agent_harness.proof import test_changes as changes_to_tests
+from safe_agent_harness.sessions import Watcher
+from safe_agent_harness.viz import LiveView
+
+
+def answer(t, tool_id, text="", error=False, patch=None, path=""):
+    more = {"toolUseResult": {"filePath": path, "structuredPatch": [{"lines": patch}]}} if patch else {}
+    return rec("user", t, message={"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tool_id, "content": text, "is_error": error}]}, **more)
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch):
+    """A coding session in a folder: call it with more lines, get the card of its latest task and all events."""
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    home = tmp_path / "claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(folder.resolve()))
+    home.mkdir(parents=True)
+    lines = [rec("user", 1, message={"role": "user", "content": "Fix the total"}, origin={"kind": "human"}, cwd=str(folder))]
+
+    def add(*new):
+        lines.extend(new)
+        (home / "s1.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        events = []
+        Watcher(folder, lambda line: events.append(json.loads(line))).step()
+        return card(events, tasks(events)[-1]), events
+    add.folder = folder
+    return add
+
+
+def step(t, tool_id, name, reply, **args):
+    return said(t, f"m{t}", use(tool_id, name, **args)), reply
+
+
+def test_a_pass_is_only_told_as_one_when_it_covers_the_work(shop):
+    code, tests = str(shop.folder / "total.py"), str(shop.folder / "tests/test_total.py")
+    c, _ = shop(*step(2, "a", "Edit", answer(3, "a", patch=["-x = 1", "+x = 2"], path=code), file_path=code))
+    assert (c["verdict"], c["files"]) == ("No check was seen", ["total.py"])
+    c, _ = shop(*step(4, "b", "Bash", answer(5, "b", "1 passed"), command="pytest -q -k total"))
+    assert (c["verdict"], c["level"]) == ("Only part of the tests passed", "warn")
+    c, _ = shop(*step(6, "c", "Bash", answer(7, "c", "9 passed"), command="ruff check . && pytest -q"))
+    assert (c["verdict"], c["level"]) == ("Checks passed", "good")
+    c, _ = shop(*step(8, "d", "Edit", answer(9, "d", patch=["-def test_zero():", "-    assert total([]) == 0"], path=tests), file_path=tests))
+    assert c["verdict"] == "Changed since the tests passed"
+    c, events = shop(*step(10, "e", "Bash", answer(11, "e", "8 passed"), command="pytest -q"))
+    assert c["verdict"] == "Passed, but the tests were changed" and "1 test removed or renamed: test_zero" in c["open"]
+    assert [e.get("note") for e in events if e["event"] == "tool_result" and e.get("check") == "passed"] == [
+        "only part of the tests ran", None, "the tests themselves were changed"]
+    # A later run of one file does not hide that the whole failed.
+    c, _ = shop(*step(12, "f", "Bash", answer(13, "f", "1 failed", error=True), command="pytest -q"),
+                *step(14, "g", "Bash", answer(15, "g", "2 passed"), command="pytest tests/test_other.py"))
+    assert c["verdict"] == "Checks failed"
+
+
+# After an edit of total.py: each entry is the commands that followed, with what they printed, and True where they failed.
+RED_OR_UNSURE = {
+    "another suite is out of date": [("pytest -q", "9 passed"), "edit", ("npm test", "")],
+    "another suite says nothing": [("pytest -q", "9 passed"), ("npx playwright test | tail -1", "done")],
+    "the same check failed in another folder": [("cd api && npm test", "1 failed", True), ("cd web && npm test", "")],
+    "a different part passed after one failed": [("pytest services/a", "1 failed", True), ("pytest services/b", "2 passed"), ],
+    "moved to the background": [("pytest -q", "..F..\nCommand did not complete within its 120s timeout and was moved to the background (ID: b).")],
+    "no tests in go": [("go test ./...", "?   x/cart [no test files]")],
+    "no tests in cargo": [("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed")],
+    "all skipped": [("pytest -q", "5 skipped in 0.1s")],
+    "only listed": [("pytest --co", "9 tests collected")],
+    "two checks, one set of words": [("npm test; pytest -q", "sh: jest: command not found\n9 passed")],
+    "inside an echo": [("echo $(pytest -q)", "1 failed, 8 passed")],
+    "only the line that hides it": [("npx vitest run | tail -1", "      Tests  50 passed (50)")],
+    "written to a file": [("pytest -q > log; echo done", "done")],
+    "its failure is thrown away": [("pytest -q || true", "1 failed, 8 passed")],
+    "a comment with an apostrophe": [("pytest -q", "9 passed"), ("# don't stop\npytest -q | tail -3\n# it's ok", "1 failed, 8 passed")],
+    "started another way": [("pytest -q", "9 passed"), ("uv run --with x pytest -q", "1 failed", True)],
+    "the tests of another package": [("cd api && npm test", "")],
+    "it runs only when something else fails": [("ls tests || pytest -q", "test_a.py")],
+    "a filter that drops the failures": [("pytest -q | grep -oE '[0-9]+ passed'", "9 passed")],
+    "an error beside the passes": [("pytest -q | tail -3", "9 passed, 1 error in 2.0s")],
+    "make had nothing to do": [("make test", "make: 'test' is up to date.")],
+    "no such script": [("npm test --if-present", "")],
+    "built without its tests": [("./gradlew build -x test", "BUILD SUCCESSFUL")],
+    "one package of many": [("npm test -w packages/a", "9 passed")],
+    "arguments given to make": [('make test ARGS="-k total"', "1 passed")],
+    "a fixer ran after the tests": [("pytest -q && ruff check --fix . # sed", "9 passed")],
+    "failed behind env": [("pytest -q", "9 passed"), ("env X=1 pytest -q", "1 failed", True)],
+    "failed inside bash -c": [("pytest -q", "9 passed"), ("bash -c 'pytest -q'", "1 failed", True)],
+    "failed in a command it does not know": [("pytest -q", "9 passed"), ("./run-all.sh", "1 failed, 8 passed", True)],
+    "jest does not settle npm test": [("npm test", "1 failed", True), ("npx jest", "9 passed")],
+    "another folder's script does not settle it": [("cd web && npx jest", "1 failed", True), ("npm test", "9 passed")],
+    "a tool that only sounds like a test": [("mcp__ci__run_tests", "3 failed, 2 passed")],
+}
+GREEN = {
+    "plain": [("pytest -q", "9 passed")], "shown in part": [("pytest -q 2>&1 | tail -3", "9 passed in 1s")], "quiet": [("npm test", "")],
+    "fixed after it failed": [("pytest -q", "1 failed", True), ("pytest -q", "9 passed")],
+    "a part first": [("pytest -k total", "1 passed"), ("pytest -q", "9 passed")],
+    "with a lint": [("ruff check . && python -m pytest -q", "All checks passed!\n9 passed")],
+    "a lint that finds things beside it": [("npx vitest run | tail -4", " Test Files  3 passed (3)\n      Tests  50 passed (50)")],
+    "the push after it failed": [("pytest -q && git push", "9 passed\nremote: denied", True)],
+    "the project's script settles its tool": [("npx jest cart", "1 failed", True), ("npm test", "9 passed")],
+    "a run at the root settles a folder": [("cd pkg && pytest -q", "1 failed", True), ("pytest -q", "9 passed")],
+    "a cd in brackets ends with them": [("(cd web && npm run lint); pytest -q | tail -1", "9 passed")],
+    "a test named after failures": [("npx vitest run", "\u2713 retries after 2 failures\nTest Files  1 passed\nTests  9 passed")],
+    "with a time limit": [("go test -timeout 60s ./...", "ok  \tx\t0.1s")],
+    "behind env": [("env CI=1 pytest -q", "9 passed")],
+    "refused once": [("pytest -q", "9 passed"), ("pytest -q", "The user doesn't want to proceed with this tool use.", True)],
+    "inside its own folder": [("cd tests && pytest -q", "9 passed")],
+    "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
+}
+
+
+@pytest.mark.parametrize("name", [*RED_OR_UNSURE, *GREEN])
+def test_green_is_hard_to_get_and_still_possible(shop, name):
+    lines, path = [], str(shop.folder / "total.py")
+    for n, one in enumerate(["edit", *(RED_OR_UNSURE.get(name) or GREEN[name])]):
+        t, tool_id = 2 + n * 2, f"t{n}"
+        if one == "edit":
+            lines += step(t, tool_id, "Edit", answer(t + 1, tool_id, patch=["-x = 1", "+x = 2"], path=path), file_path=path)
+            continue
+        command, text, error = (*one, False)[:3]
+        reply = json.loads(answer(t + 1, tool_id, text, error))
+        if "sed" in command:
+            reply["toolUseResult"] = {"bashEditDiff": {"changedFiles": [path], "files": []}}
+        tool, args = (command, {}) if command.startswith("mcp__") else ("Bash", {"command": command})
+        lines += step(t, tool_id, tool, json.dumps(reply, separators=(",", ":")), **args)
+    c, _ = shop(*lines)
+    assert (c["level"] == "good") == (name in GREEN), c["markdown"]
+
+
+def test_what_a_shell_command_changed_and_which_of_two_checks_failed(shop):
+    done = json.loads(answer(3, "a", "2 passed\nFound 3 errors."))
+    done["toolUseResult"] = {"bashEditDiff": {"changedFiles": [str(shop.folder / "cart.py")], "files": []}}
+    c, _ = shop(*step(2, "a", "Bash", json.dumps(done, separators=(",", ":")), command="sed -i s/a/b/ cart.py; pytest -q | tail -1; ruff check . | tail -1"))
+    assert c["files"] == ["cart.py"] and [r["state"] for r in c["checks"]] == ["passed", "failed"]       # each by its own words
+    # Git changing files after a pass is not the agent's work, and the pass is no longer about these files.
+    moved = json.loads(answer(5, "b", ""))
+    moved["toolUseResult"] = {"bashEditDiff": {"changedFiles": [str(shop.folder / "old.py")], "files": []}}
+    c, _ = shop(*step(4, "b", "Bash", json.dumps(moved, separators=(",", ":")), command="git stash pop"))
+    assert c["files"] == ["cart.py"] and c["checks"][0]["state"] == "stale"
+
+
+def test_words_are_not_proof(shop):
+    c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "see the log"), command="pytest -q > log; echo done"),
+                said(4, "m4", {"type": "text", "text": "All tests passed."}, stop="end_turn"))
+    assert c["verdict"] == "Result not shown" and any("none was seen passing" in x for x in c["open"])
+
+
+@pytest.mark.parametrize("command, part", [
+    ("pytest -q", False), ("pytest tests/", False), ("npx vitest run", False), ("go test ./...", False), ("cargo test --all", False),
+    ("npx jest --config jest.config.js", False), ("pytest tests/unit", True), ("pytest a_test.py::test_x", True), ("pytest --lf", True),
+    ("npm test -- src/a.test.ts", True), ("go test ./cart", True), ("cargo test parser", True), ("mvn test -Dtest=Cart", True),
+    ("pytest -q \\\n  -k total", True), ("pytest 'a_test.py'", True), ("pytest -k'total'", True), ("npx vitest run cart", True), ("pytest src/cart", True),
+    ("cd tests/unit && pytest", True), ("go test", True), ("cargo test --lib", True), ("PYTEST_ADDOPTS='-k x' pytest", True), ("npm run test:unit", True),
+    ("npx jest --onlyFailures", True), ("mvn test -pl core", True), ("pytest --ignore=node_modules", False), ("make -C x test", False),
+    ("./gradlew test", False), ("coverage run -m pytest", False), ("timeout 60 pytest -n 4 --tb short", False)])
+def test_whether_a_command_runs_all_the_tests(command, part):
+    assert [c["part"] for c in checks(command)] == [part]
+
+
+def test_how_tests_are_weakened():
+    def weaker(*edits):
+        so_far = TestsSoFar()
+        for path, lines in edits:
+            so_far.add({"tests": changes_to_tests({"filePath": path, "structuredPatch": [{"lines": lines}]})})
+        return so_far.weaker()
+    assert weaker(("tests/test_a.py", ["-def test_a():"]), ("tests/test_b.py", ["+def test_a():"])) == []       # moved
+    assert weaker(("tests/test_a.py", ["-def test_a():", "+# def test_a():"])) == ["1 test removed or renamed: test_a"]
+    assert weaker(("src/a.test.ts", ["-  it('adds', () => {", "+  it.skip('adds', () => {"])) == ["1 new skip in the tests"]
+    assert weaker(("tests/test_a.py", ["-    assert x == 1", "-    assert y"])) == ["2 fewer assertions in the tests"]
+    assert weaker(("src/a.py", ["-def test_a():", "-    assert x"])) == []                                      # not a test file
+    shell = {"bashEditDiff": {"files": [{"filePath": "tests/test_a.py", "deleted": True, "hunks": [{"lines": ["-def test_a():"]}]}]}}
+    assert changes_to_tests(shell)[0]["gone"] == ["test_a"]
+    assert weaker(("tests/test_a.py", ["-def test_a():", "-    assert x"]), ("tests/test_b.py", ["+def test_a():", "+    assert x"])) == []
+    assert weaker(("tests/test_a.py", ["+@pytest.mark.skipif(True, reason='x')"])) == ["1 new skip in the tests"]
+    assert weaker(("pyproject.toml", ['+addopts = "--ignore=tests/unit"'])) == ["The settings that say which tests run were changed"]
+    # without the tool's own record, the call says what it can
+    assert changes_to_tests(None, "Edit", {"file_path": "tests/test_a.py", "old_string": "def test_a():\n    assert x", "new_string": ""})[0]["gone"] == ["test_a"]
+    assert changes_to_tests(None, "Bash", {}, "git rm -q tests/test_a.py")[0]["gone"] == ["test_a.py"]
+    assert changes_to_tests(None, "Write", {"file_path": "tests/test_a.py", "content": "x"})[0]["unseen"] == 1
+    assert changes_to_tests(None, "", None, "git checkout -b x && rm -rf tests")[0]["gone"] == ["tests"]
+    assert changes_to_tests(None, "", None, "mv tests/test_a.py old.py")[0]["gone"] == ["test_a.py"]
+    assert changes_to_tests(None, "", None, "rm -rf tests/__pycache__; mv tests/test_a.py tests/unit/") == []
+    assert weaker(("package.json", ['-    "test": "vitest run",', '+    "test": "echo ok",'])) == ["The settings that say which tests run were changed"]
+    assert weaker(("package.json", ['-    "vitest": "^1.0.0",', '+    "vitest": "^2.0.0",'])) == weaker(("pyproject.toml", ['+exclude = ["docs"]'])) == []
+    made = TestsSoFar()
+    made.add({"tests": changes_to_tests({"type": "create", "filePath": "tests/test_n.py"}, "Write", {"file_path": "tests/test_n.py", "content": "def test_n():\n    assert 1"})})
+    made.add({"tests": changes_to_tests(None, "", None, "rm tests/test_n.py")})
+    assert made.weaker() == []
+    assert changes_to_tests("text") == changes_to_tests({"bashEditDiff": None}) == []
+    assert changes_to_tests({"filePath": "tests/test_a.py", "structuredPatch": [{"lines": 5}, 3]}) == []
+
+
+def test_odd_events_do_not_break_a_card_and_big_ones_do_not_slow_it():
+    start = {"ts": "soon", "trace_id": "a", "event": "run_start", "task": "Look in /Users/alice/work", "parent": ["x"]}
+    odd = [3, {}, {"event": "tool_call"}, {"trace_id": "a"}, {"trace_id": "a", "event": "tool_result", "files": 3, "checks": [{}, 4], "tests": [{"gone": 1}], "ts": None},
+           {"trace_id": "a", "event": "run_end", "status": "ok", "unresolved": ["@octocat <img src=x>", "x\n\n## Forged\n- passed"]}]
+    c = card([start, *odd], "a")
+    assert c["asked"] == "Look in ~/work" and "alice" not in c["markdown"]
+    assert "`Unresolved: @octocat <img src=x>`" in c["markdown"] and "\n## Forged" not in c["markdown"]
+    calls = [{"ts": n, "trace_id": "a", "event": "tool_call", "tool": "x", "call_id": str(n)} for n in range(9000)]
+    began = time.monotonic()
+    card([{**start, "ts": 0}, *calls, *({**e, "event": "tool_result", "ts": 9000} for e in reversed(calls))], "a")
+    assert card([{**start, "ts": float("nan")}], "a") and card([{**start, "ts": float("inf")}], "a")
+    for text in ("(" * 20_000, "\n" * 20_000, "$(" * 9000, '"' * 9999, "uv " * 5000, "<<a " * 5000):
+        checks(text)
+    assert time.monotonic() - began < 2
+
+
+def test_a_card_counts_helpers_and_gives_nothing_a_session_wrote_the_power_to_act():
+    def e(ts, run, event, **more):
+        return {"ts": ts, "trace_id": run, "event": event, **more}
+    events = [e(1, "a", "run_start", task="Ship `it` @someone <img src=x>", parent=None), e(2, "b", "run_start", task="test", parent="a"),
+              e(3, "b", "tool_call", tool="run_tests", args={}), e(4, "b", "tool_result", tool="run_tests", status="ok"),
+              e(4.5, "b", "tool_call", tool="lint", args={}), e(4.6, "b", "tool_failed", tool="lint", error="crashed"),
+              e(5, "a", "tool_call", tool="deploy", risk="irreversible", args={}), e(6, "a", "tool_result", tool="deploy", status="ok"),
+              e(7, "a", "run_end", status="ok", answer="done")]
+    c = card(events, "b")
+    assert (c["run"], c["agents"], c["verdict"], c["sent"], c["open"]) == ("a", 2, "Tests passed", ["deploy"], ["1 helper had not finished"])
+    assert [r["state"] for r in c["checks"]] == ["passed", "unknown"]          # a tool that broke is not a check that failed
+    assert "`Ship 'it' @someone <img src=x>`" in markdown(c)
+    assert card(events, "nobody") is None and tasks(events) == ["a"]
+
+
+def test_the_page_gives_the_card_and_no_website_may_frame_it():
+    view = LiveView()
+    view(json.dumps({"ts": 1, "trace_id": "a", "event": "run_start", "task": "t", "parent": None}))
+    url = view.serve(port=0)
+    try:
+        with urllib.request.urlopen(url) as page:
+            assert page.headers["Content-Security-Policy"] == "frame-ancestors 'self' vscode-webview: vscode-file:"
+        with urllib.request.urlopen(url + "proof.json?run=a") as r:
+            assert json.load(r)["verdict"] == "No changed files were seen"
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(url + "proof.json?run=b")
+    finally:
+        view.close()
+
+
+def test_the_proof_command(shop, capsys):
+    shop(*step(2, "a", "Bash", answer(3, "a", "3 passed"), command="pytest -q"))
+    assert main(["proof", "--code", str(shop.folder)]) == 0
+    assert "### Proof card: Checks passed" in capsys.readouterr().out
+    assert main(["proof", "--code", str(shop.folder), "--back", "5"]) == 1
+
+
+def test_only_a_command_that_sends_or_deletes_is_told_as_one():
+    for command in ("git push -u origin x", "cd a && gh pr create --draft", "rm -rf build", "npm run deploy", "npx vercel deploy --prod", "bash -c 'git push'", "psql -c 'drop table x'", "A=1 twine upload dist/*", "./deploy.sh"):
+        assert outward(command), command
+    for command in ("cat > a.py <<'EOF'\nrm -rf x\ngit push\nEOF", "git commit -m 'deploy; git push'", "grep -rn deploy src", "gh release list", "cat deploy.md", "python -c 'print(\"git push\")'", "pytest -k deploy"):
+        assert not outward(command), command

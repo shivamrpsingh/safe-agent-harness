@@ -85,6 +85,8 @@ def _mark(e: dict) -> tuple[str, str]:
         mark = RISK.get(e.get("risk", ""), mark)
     elif kind == "tool_result" and e.get("status") == "failed":
         mark, tone = "✗", "bad"
+    elif kind == "tool_result" and e.get("check"):       # a test, lint or build command that says how it went
+        mark, tone = ("✗", "bad") if e["check"] == "failed" else ("!", "warn") if e.get("note") else ("✓", "good")
     elif (kind == "tool_result" and e.get("status") == "environment_failure") or (kind == "eval" and not e.get("passed")):
         mark, tone = "!", "warn"
     elif kind == "verification_failed" and e.get("retrying"):

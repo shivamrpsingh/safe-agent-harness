@@ -311,6 +311,9 @@ class LiveView:
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                # No website may show this page inside its own and have you press Approve unseen. VS Code may: it shows
+                # a page in frames of its own, whose addresses no website can have.
+                self.send_header("Content-Security-Policy", "frame-ancestors 'self' vscode-webview: vscode-file:")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -341,6 +344,11 @@ class LiveView:
                     # ids=1: the page's first load, with the id to carry on from on /events
                     whole = {"base": base, "events": events} if "ids=1" in query.split("&") else events
                     self._send(200, "application/json", json.dumps(whole, default=str).encode("utf-8"))
+                elif path == "/proof.json":     # the proof card of the task a run belongs to
+                    from .proof import card
+                    run = next((p[4:] for p in query.split("&") if p.startswith("run=")), "")
+                    found = card(view.events, run)
+                    self._send(200 if found else 404, "application/json", json.dumps(found, default=str).encode("utf-8"))
                 elif path == "/events":
                     self._stream(query, once="once=1" in query)
                 else:

@@ -4,7 +4,7 @@ This page covers three things: how `route=` works and where it stops, what happe
 run moves between models from different vendors, and the path from here to a harness that
 also chooses how the work is structured.
 
-Read the short version in the [README](../README.md#choose-the-model-for-each-step) first.
+Read the short version in the [library guide](library.md#choose-the-model-for-each-step) first.
 
 ## What is built
 

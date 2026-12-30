@@ -25,6 +25,9 @@ The live view, as a picture you can enjoy and read:
 - **Files changed by shell commands count as changed**, by the time they were written. Git is asked only for file names, so nothing in a watched repository's settings is run.
 - **Needs you:** a bar, the tab's title and an optional sound when an agent asks you something, also from a background tab. **Replay** plays a task again in about a minute. A lead that waits for its helpers is no longer shown as finished.
 - **Permission prompts too, if you turn it on:** `safe-agent-harness alerts on` adds two hooks to Claude Code's settings for the folder (`--everywhere` for all), and the view then says which agent asked for permission, and for what. The hooks run in the background, so they cannot answer a prompt or hold it up, and they write down the session, the tool and the time, never the command. `alerts off` takes them out. Off by default.
+- **A proof card for each task**, on the page and as `safe-agent-harness proof`, ready for a pull request: what was asked, what changed, which checks passed, and what is still open. It tells a full pass from a pass of part of the tests, one that came before the last change, and one after a test was removed, skipped or lost assertions; the picture marks those passes amber and does not tick the files. See [docs/live-view.md](docs/live-view.md#the-proof-card).
+- **No website can show the live view inside its own page**, where a hidden Approve button could be pressed for you. VS Code still can.
+- The README is short; the guides moved to [docs/live-view.md](docs/live-view.md), [docs/library.md](docs/library.md) and [docs/skill.md](docs/skill.md).
 - "Pause motion" holds when the page redraws or is opened again; before, the diagram's own animations started again.
 
 The live view, in motion and over a network:

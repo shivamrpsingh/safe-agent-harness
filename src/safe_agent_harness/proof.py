@@ -1,0 +1,385 @@
+"""The proof card of a task: what was asked, what changed, and which checks were seen to pass.
+
+It is counted from the events of the task and its helpers, by rules and not by a model, so the same
+events always give the same card. It says what was seen to run. It does not say that the code is right.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from collections.abc import Iterable
+from typing import Any
+
+from .checks import SCRIPTS, edited, paths_removed
+
+TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
+TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
+NARROWS = re.compile(r"--ignore|--deselect|collect_ignore|testPathIgnore|testIgnore|\baddopts\b|norecursedirs|\btestpaths\b|collection_modifyitems")
+# The line that starts the tests: a script in package.json, or a runner in a Makefile.
+SCRIPT = re.compile(r"\s*\"(?:[\w-]+:)?test(?:[:-][\w:-]+)?\"\s*:\s*\"")
+RUNNER = re.compile(r"\b(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|(?:go|cargo|npm|pnpm|yarn|bun|dotnet|mvn|gradlew?)\s+(?:run\s+)?test)\b")
+LEFTOVERS = re.compile(r"(?:^|/)(?:__pycache__|\.pytest_cache|node_modules)(?:/|$)|\.pyc$|^/(?:private/)?(?:tmp|var/folders)/")
+# The line a test begins with. Java, C# and Rust name it on the next line, so there only the mark is counted.
+CASE = re.compile(r"\s*(?:(?:async\s+)?def\s+(test\w*)|func\s+(Test\w*)|(?:it|test)(?:\.\w+)*\(\s*[\"'`](.{1,60})|(@Test\b|\[(?:Fact|Test|Theory)\]|#\[(?:\w+::)?test\]))")
+SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\(|\b(?:it|test|describe)\.(?:skip|todo|only|fixme)\b|\bx(?:it|describe|test)\("
+                  r"|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore")
+ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
+
+EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
+CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
+WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
+SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
+CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
+OWNER = re.compile(r"/(?:Users|home)/[^/\s]+|\b[A-Za-z]:\\Users\\[^\\\s]+")
+
+
+def test_changes(result: Any, tool: str = "", args: Any = None, command: str = "") -> list[dict]:
+    """What a call did to tests: the names that went and came, and how many skips and assertions. Not their text.
+
+    `result` is the coding tool's own record of the change. Without one, the call's arguments say what they can."""
+    record = result if isinstance(result, dict) else {}
+    args = args if isinstance(args, dict) else {}
+    diff = record.get("bashEditDiff") if isinstance(record.get("bashEditDiff"), dict) else {}
+    shown = [f for f in (diff.get("files") if isinstance(diff.get("files"), list) else ()) if isinstance(f, dict)]
+    files = [(str(f.get("filePath") or ""), f.get("hunks")) for f in shown]
+    made = {str(f.get("filePath")) for f in shown if f.get("created")}
+    path = str(record.get("filePath") or args.get("file_path") or "")
+    if record.get("structuredPatch"):
+        files.append((path, record["structuredPatch"]))
+    elif tool in ("Edit", "MultiEdit"):
+        files += [(path, [{"lines": lines}]) for _, lines in edited(args)]
+    elif tool == "Write" and record.get("type") == "create":
+        made.add(path)
+        files.append((path, [{"lines": ["+" + x for x in str(args.get("content") or "").split("\n")]}]))
+    out = [{**c, "made": name in made} for name, hunks in files if (c := _compared(name, hunks))]
+    seen = {name for name, _ in files}
+    deleted = {str(n) for n in diff.get("deletedFiles") or ()} if isinstance(diff.get("deletedFiles"), list) else set() if diff else set(paths_removed(command))
+    changed = {str(n) for n in diff.get("changedFiles") or ()} if isinstance(diff.get("changedFiles"), list) else set()
+    if tool == "Write" and not record:
+        changed.add(path)
+    for name in sorted((deleted | changed) - seen):
+        if TEST_FILE.search(name) or name in deleted and TEST_FILE.search(name + "/"):
+            if name in deleted and LEFTOVERS.search(name):
+                continue
+            gone = [name.rstrip("/").rsplit("/", 1)[-1]] if name in deleted else []
+            out.append({"file": name, "gone": gone, "new": [], "skips": 0, "asserts": 0, "settings": 0, "unseen": 0 if gone else 1})
+    return out
+
+
+def _compared(name: str, hunks: Any) -> dict | None:
+    is_test, count = bool(TEST_FILE.search(name)), Counter[str]()
+    starts: dict[str, set[str]] = {"-": set(), "+": set()}
+    if not is_test and not TEST_SETTINGS.search(name):
+        return None
+    found: dict[str, list[str]] = {"-": [], "+": []}
+    for h in hunks if isinstance(hunks, list) else ():
+        for line in h["lines"] if isinstance(h, dict) and isinstance(h.get("lines"), list) else ():
+            if not isinstance(line, str) or line[:1] not in found:
+                continue
+            line = line[:2000]
+            step = 1 if line[0] == "+" else -1
+            if is_test:
+                case = CASE.match(line[1:])
+                if case:
+                    found[line[0]].append(re.split(r"[\"'`]", next(g for g in case.groups() if g))[0])
+                count["skips"] += step * bool(SKIP.search(line))
+                count["asserts"] += step * bool(ASSERT.search(line))
+            if TEST_SETTINGS.search(name):
+                count["settings"] += step > 0 and bool(NARROWS.search(line) or ".config." in name and re.search(r"\bexclude\b", line))
+                if (SCRIPT.match(line[1:]) if name.endswith("package.json") else re.search(r"file(?:\.py)?$|tox\.ini$", name) and RUNNER.search(line)):
+                    starts[line[0]].add(line[1:].strip().rstrip(","))
+    count["settings"] += bool(starts["-"] - starts["+"])
+    if not (found["-"] or found["+"] or any(count.values())):
+        return None
+    return {"file": name, "gone": found["-"], "new": found["+"], "skips": count["skips"], "asserts": count["asserts"], "settings": count["settings"], "unseen": 0}
+
+
+class TestsSoFar:
+    """What a task has done to the tests, edit by edit. A test that moved, or was put back, is not one that went.
+
+    shortcut: an assertion made easier (`== 5` to `> 0`) is not noticed. Compare the two lines when that is asked for."""
+
+    __test__ = False                    # pytest: this is not a test
+
+    def __init__(self) -> None:
+        self.gone, self.skips, self.asserts = Counter[str](), Counter[str](), Counter[str]()
+        self.unseen: set[str] = set()
+        self.made: set[str] = set()     # test files that this task wrote: deleting one of them takes nothing away
+        self.settings = 0
+        self.moved = False
+
+    def add(self, event: dict) -> None:
+        for c in _dicts(event.get("tests")):
+            gone, new, file = _words(c.get("gone")), _words(c.get("new")), str(c.get("file"))
+            if c.get("made"):
+                self.made.add(file.rsplit("/", 1)[-1])
+            gone = [n for n in gone if n not in self.made]
+            self.moved = self.moved or any(self.gone[n] < 0 for n in gone) or any(self.gone[n] > 0 for n in new)
+            self.gone.update(gone)
+            self.gone.subtract(new)
+            self.skips[file] += _int(c.get("skips"))
+            self.asserts[file] += _int(c.get("asserts"))
+            self.settings += _int(c.get("settings"))
+            if c.get("unseen"):
+                self.unseen.add(file)
+
+    def weaker(self) -> list[str]:
+        gone = [name for name, n in self.gone.items() for _ in range(n)]
+        skips = sum(n for n in self.skips.values() if n > 0)
+        fewer = -min(0, sum(self.asserts.values())) if self.moved else -sum(n for n in self.asserts.values() if n < 0)
+        out = []
+        if gone:
+            named = [n for n in gone if n[0] not in "@[#"][:4]
+            out.append(f"{_n(len(gone), 'test')} removed or renamed" + (": " + ", ".join(named) if named else ""))
+        if skips:
+            out.append(f"{_n(skips, 'new skip')} in the tests")
+        if fewer and not gone:
+            out.append(f"{_n(fewer, 'fewer assertion')} in the tests")
+        if self.settings:
+            out.append("The settings that say which tests run were changed")
+        if self.unseen:
+            out.append(f"{_n(len(self.unseen), 'test file')} changed, and how was not recorded")
+        return out
+
+
+# Events may come from any trace file, so nothing about their shape is taken for granted.
+def _int(x: Any) -> int:
+    return x if isinstance(x, int) else 0
+
+
+def _words(x: Any) -> list[str]:
+    return [w for w in x if isinstance(w, str) and w] if isinstance(x, list) else []
+
+
+def _dicts(x: Any) -> list[dict]:
+    return [d for d in x if isinstance(d, dict)] if isinstance(x, list) else []
+
+
+def _sound(events: Iterable[Any]) -> list[dict]:
+    out = []
+    for e in events:
+        if isinstance(e, dict) and isinstance(e.get("trace_id"), str) and isinstance(e.get("event"), str):
+            ts, parent = e.get("ts"), e.get("parent")
+            out.append({**e, "ts": ts if isinstance(ts, (int, float)) and math.isfinite(ts) else 0, "parent": parent if isinstance(parent, str) else None})
+    return sorted(out, key=lambda e: e["ts"])
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _short(path: str, folder: str) -> str:
+    """A path as a reader of the project knows it, without the owner's home folder."""
+    inside = re.search(r"/\.claude/worktrees/[^/]+/(.+)", path)
+    if inside:
+        return inside[1]
+    if folder and path.startswith(folder + "/"):
+        return path[len(folder) + 1:]
+    return "/".join(OWNER.sub("~", path).split("/")[-3:]) if path.startswith("/") else path
+
+
+def _real(path: str) -> str:
+    return path.removeprefix("/private").rstrip("/")            # macOS has two names for its temporary folders
+
+
+def _reach(where: str) -> str:
+    """A run inside the folder of the tests is about the folder that one stands in."""
+    return re.sub(r"/(?:tests?|specs?|__tests__)$", "", where)
+
+
+def _holds(one: tuple[str, str], other: tuple[str, str], only_part: bool) -> bool:
+    """Whether a full pass of the first check, in its folder, settles the second one too.
+
+    A project's own script runs its tool, not the other way round: `npm test` settles `jest cart`, and `jest` does not settle `npm test`."""
+    (here, name), (there, was) = (_reach(one[0]), one[1]), (_reach(other[0]), other[1])
+    program, before = name.split()[0], was.split()[0]
+    if before in ("pytest", "py.test", "unittest"):
+        return (program == before or program in ("make", "just", "tox", "nox")) and (there + "/").startswith(here + "/")
+    js = ("jest", "vitest", "mocha", "ava", "node")
+    return here == there and (program in SCRIPTS and before in js or only_part and program in js and before in SCRIPTS)
+
+
+def tasks(events: Iterable[dict]) -> list[str]:
+    """The tasks somebody gave, oldest first: every run that no other run in these events started."""
+    starts = [e for e in _sound(events) if e["event"] == "run_start"]
+    known = {e["trace_id"] for e in starts}
+    return [e["trace_id"] for e in starts if e["parent"] not in known]
+
+
+def card(events: Iterable[dict], run: str) -> dict | None:
+    """The proof card of the task that `run` belongs to, or None when these events do not have its start."""
+    events = _sound(events)
+    parents = {e["trace_id"]: e["parent"] for e in events if e["event"] == "run_start"}
+
+    def top(rid: str) -> str:
+        seen = {rid}
+        while parents.get(rid) in parents and parents[rid] not in seen:
+            rid = parents[rid]
+            seen.add(rid)
+        return rid
+
+    if run not in parents:
+        return None
+    root = top(run)
+    family = {rid for rid in parents if top(rid) == root}
+    mine = [e for e in events if e["trace_id"] in family]
+    start = next(e for e in mine if e["trace_id"] == root and e["event"] == "run_start")
+    folder = _real(str(start.get("cwd") or ""))
+    files: dict[str, float] = {}            # a changed file -> when it was last changed, as a place in `mine`
+    checks: dict[tuple[str, str], dict] = {}        # a check in a folder -> how it stands
+    waiting: dict[Any, list[tuple[int, dict]]] = {}     # calls with no answer yet
+    sent: list[str] = []
+    models: list[str] = []
+    ended: dict[str, dict | None] = dict.fromkeys(family)
+    tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
+
+    def changed(path: Any, at: float) -> None:
+        path = _real(str(path or ""))
+        if path and (folder and path.startswith(folder + "/") or not SCRATCH.search(path)):
+            files[path] = at
+
+    def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
+        where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
+        row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
+        row.update(runs=row["runs"] + 1, broke=broke, by="")
+        if state == "failed":
+            row.update(whole=-1, part=-1, beside=bool(c.get("beside")))
+            row["failed"].add(only)
+        elif state != "passed":
+            row.update(whole=-1, part=-1)
+        elif c.get("part"):                 # a part that passes takes back only its own failure
+            row["part"] = began
+            row["failed"].discard(only)
+        else:
+            row["whole"] = began
+            row["failed"].clear()
+            for (there, name), other in checks.items():
+                if other is not row and other["tests"] and row["tests"] and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
+                    other.update(whole=began, by=str(c.get("name")))
+                    other["failed"].clear()
+
+    for i, e in enumerate(mine):
+        kind = e["event"]
+        if kind == "run_end":
+            ended[e["trace_id"]] = e
+        elif kind == "run_resumed":
+            ended[e["trace_id"]] = None
+        elif kind == "model_step" and isinstance(e.get("model"), str) and e["model"] and e["model"] not in models:
+            models.append(e["model"])
+        elif kind in ("verification_passed", "verification_failed"):
+            checked({"name": "check of the answer", "tests": True}, kind[13:], i)
+        elif kind == "tool_call":
+            waiting.setdefault((e["trace_id"], str(e.get("call_id") or "tool " + str(e.get("tool")))), []).append((i, e))
+        elif kind in ("tool_result", "tool_failed"):
+            tests.add(e)
+            asked = waiting.get((e["trace_id"], str(e.get("call_id") or "tool " + str(e.get("tool"))))) or [(i, {})]
+            began, call = asked.pop(0)
+            for name in _words(e.get("files")):
+                changed(name, began - .5 if e.get("early") else i)
+            if e.get("moved"):
+                moved = began - .5 if e.get("early") else i
+            if e.get("doubt"):                  # tests failed in a command this does not know: no earlier pass stands
+                for row in checks.values():
+                    row.update({"whole": -1, "part": -1} if row["tests"] else {})
+            if not call:
+                continue
+            args = call.get("args") if isinstance(call.get("args"), dict) else {}
+            ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
+            if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
+                changed(args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("file"), i)
+            if ok and call.get("risk") == "irreversible":
+                sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
+            for c in _dicts(e.get("checks")):
+                checked(c, str(c.get("state") or ""), began)
+            if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
+                broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
+                checked({"name": tool.replace("_", " "), "tests": "test" in tool.lower()}, "" if broke else "passed" if ok else "failed", began, broke)
+
+    code = {path: at for path, at in files.items() if not WORDS.search(path)}
+
+    def under(path: str, where: str) -> bool:
+        return not where or not path.startswith("/") or path.startswith(_reach(where) + "/")
+
+    rows, covered = [], set()
+    for (where, name), c in checks.items():
+        last = max([moved, *(at for path, at in code.items() if under(path, where))])
+        state = "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
+            "stale" if max(c["whole"], c["part"]) >= 0 else "unknown"
+        if state == "passed" and c["tests"]:
+            covered |= {path for path in code if under(path, where)}
+        rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
+                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else SAYS[state]})
+    states = {r["state"] for r in rows}
+    of_tests = {r["state"] for r in rows if r["tests"]}
+    if "passed" in of_tests:                # a tool that broke and was replaced by one that worked
+        of_tests = {r["state"] for r in rows if r["tests"] and not (r["broke"] and r["state"] == "unknown")}
+    weaker, end, missed = tests.weaker(), ended[root], sorted(set(code) - covered)
+    answer = str((end or {}).get("answer") or "")
+    helpers = [rid for rid in family if rid != root]
+
+    level = "warn"
+    if "failed" in states:
+        level, verdict = "bad", "Checks failed"
+    elif not rows:
+        level, verdict = ("warn", "No check was seen") if files else ("none", "No changed files were seen")
+    elif not of_tests:
+        verdict = "Checked, but no tests were seen" if "passed" in states else "Changed since the last check" if "stale" in states else "Result not shown"
+    elif "unknown" in of_tests:
+        verdict = "Not every result was shown" if len(of_tests) > 1 else "Result not shown"
+    elif "stale" in of_tests:
+        verdict = "Changed since the tests passed"
+    elif "part" in of_tests:
+        verdict = "Only part of the tests passed"
+    elif weaker:
+        verdict = "Passed, but the tests were changed"
+    elif missed:
+        verdict = "Passed, but not for every changed file"
+    else:
+        level, verdict = "good", "Checks passed" if states == {"passed"} else "Tests passed"
+
+    still = [*weaker]
+    if of_tests == {"passed"} and missed:
+        still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
+    if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):
+        still.append("The agent's answer says checks passed, but none was seen passing in this task")
+    if end is None:
+        still.append("The task is still running")
+    elif end.get("status") != "ok":
+        still.append("The task stopped before it was done")
+    busy = [rid for rid in helpers if ended[rid] is None]
+    if end is not None and busy:
+        still.append(f"{_n(len(busy), 'helper')} had not finished")
+    still += ["Unresolved: " + OWNER.sub("~", str(u)) for u in ((end or {}).get("unresolved") if isinstance((end or {}).get("unresolved"), list) else ())]
+    out = {"run": root, "level": level, "verdict": verdict, "asked": OWNER.sub("~", str(start.get("task") or "No task text")), "checks": rows,
+           "files": sorted(_short(p, folder) for p in files), "sent": list(dict.fromkeys(sent)), "open": still, "agents": len(helpers) + 1, "models": models,
+           "minutes": round((mine[-1]["ts"] - start["ts"]) / 60)}
+    return {**out, "markdown": markdown(out)}
+
+
+SAYS = {"passed": "passed", "failed": "failed", "part": "passed, but only part of the tests ran",
+        "stale": "passed, then files changed again", "unknown": "ran, result not shown"}
+MARK = {"passed": "✅", "failed": "❌", "part": "⚠️", "stale": "⚠️", "unknown": "❔"}
+
+
+def _code(text: Any) -> str:
+    """Words from a session, as code: there a mention, a link or a tag in them does nothing."""
+    return "`" + " ".join(str(text).split()).replace("`", "'") + "`"
+
+
+def markdown(c: dict, most: int = 25) -> str:
+    """The card as text for a pull request."""
+    out = [f"### Proof card: {c['verdict']}", "", f"**Asked:** {_code(c['asked'])}", "", "**Checks**"]
+    out += [f"- {MARK[r['state']]} {_code(r['name'])} {r['says']}" + (f" (ran {r['runs']} times)" if r["runs"] > 1 else "")
+            for r in c["checks"]] or ["- None was seen"]
+    if c["files"]:
+        out += ["", f"**Files changed:** {len(c['files'])}", *(f"- {_code(f)}" for f in c["files"][:most])]
+        if len(c["files"]) > most:
+            out.append(f"- and {len(c['files']) - most} more")
+    if c["sent"]:
+        out += ["", "**Sent out or deleted**", *(f"- {_code(s)}" for s in c["sent"][:most])]
+    if c["open"]:
+        out += ["", "**Still open**", *(f"- {_code(s) if ':' in s else s}" for s in c["open"])]
+    out += ["", f"_{_n(c['agents'], 'agent')}, {_n(c['minutes'], 'minute') if c['minutes'] else 'under a minute'}. Read from what the agents ran, by safe-agent-harness. "
+                "It says which checks were seen to pass, not that the code is right._"]
+    return "\n".join(out) + "\n"
