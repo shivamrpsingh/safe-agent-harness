@@ -327,6 +327,9 @@ class LiveView:
                 elif path == "/scene.js":       # the optional 3D scene, fetched when asked for
                     from ._live_scene import SCENE
                     self._send(200, "text/javascript; charset=utf-8", SCENE.encode("utf-8"))
+                elif path == "/figures.js":     # the other pictures of the same work
+                    from ._live_figures import FIGURES
+                    self._send(200, "text/javascript; charset=utf-8", FIGURES.encode("utf-8"))
                 elif path == "/pending.json":
                     if not self._token(""):
                         return self._send(403, "text/plain; charset=utf-8", b"forbidden")

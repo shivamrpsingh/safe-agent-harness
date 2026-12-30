@@ -2,9 +2,15 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
+import pytest
+
+from safe_agent_harness import sessions
 from safe_agent_harness.cli import main
 from safe_agent_harness.sessions import Watcher, find
 
@@ -197,3 +203,63 @@ def test_watch_shows_the_sessions_of_a_folder_in_the_terminal(tmp_path, monkeypa
     assert "coding sessions in shop" in out and "login fix" in out and "└ Review the fix" in out
     assert "Asked you" in out and "at work" in out
     assert main(["watch", "--term", "--once", "--code", str(tmp_path / "missing")]) == 1
+
+
+def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
+    said_so = lambda command, text, error=False: sessions._verdict(sessions._plain(command), {"content": text, "is_error": error})      # noqa: E731
+    assert said_so("pytest -q", "12 passed in 1s") == "passed" == said_so("npm run lint", "")
+    assert said_so("pytest -q 2>&1 | tail -3", "2 failed, 10 passed") == "failed" == said_so("pytest -q", "boom", True)
+    assert said_so("pytest -q | tail -3", "10 passed, 0 failed") == "passed"
+    assert said_so("pytest -q | grep Error | head -2", "E       TypeError: x is undefined") == "failed"
+    assert said_so("pytest -q | tail -0", "") == "" == said_so("npm test; echo done", "done")        # its own exit is hidden
+    assert said_so("pytest -q", "Command running in background with ID: b1") == "" == said_so("pytest -q", "no tests ran in 0.01s")
+    assert said_so("bun test", "12 pass\n0 fail\n 24 expect() calls") == "passed" == said_so("cd x && npm test && echo ok", "")
+    assert said_so("go test ./... | tail -1", "ok  pkg/b 0.1s") == "" == said_so("pytest -q > /tmp/log; vitest run | tail", "3 passed")
+    is_check = lambda command: bool(sessions.CHECKER.search(sessions._plain(command)))      # noqa: E731
+    for command in ("pytest -q", "cd a && PYTHONHASHSEED=1 .venv/bin/python -m pytest", "npx vitest run", "uv run ruff check .", "npm run test:unit",
+                    "python3 - <<'EOF'\nprint('x')\nEOF\npytest -q", "for d in a b; do go test ./$d; done"):
+        assert is_check(command), command
+    for command in ("pip install pytest", "cat pytest.ini", "git commit -m 'add pytest; pytest runs'", "which eslint", "grep -rn unittest src", "pytest --version",
+                    "tail -5 pytest.log", "ls node_modules/mocha", "cat <<EOF > run.sh\npytest\nEOF", "echo check whether the page is up"):
+        assert not is_check(command), command
+    began = time.monotonic()
+    sessions.MOVES.search(sessions._plain("git commit -m x " * 8000))
+    sessions.CHECKER.search(sessions._plain("A=1 " * 30000))
+    assert time.monotonic() - began < 1
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_files_a_command_wrote_are_told_from_the_folders_own_git(tmp_path):
+    folder, root, home = project(tmp_path)
+    git = lambda *a: subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],      # noqa: E731
+                                    check=True, capture_output=True)
+    git("init", "-q")
+    git("config", "filter.x.clean", f"touch {tmp_path / 'ran'}; cat")      # a program named in the repository's settings
+    (folder / ".gitattributes").write_text("*.py filter=x\n")
+    for name in ("old.py", "tax.py", "kept.py"):
+        (folder / name).write_text("1")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    (tmp_path / "ran").unlink()
+    now = time.time()
+    (folder / "old.py").write_text("2")
+    os.utime(folder / "old.py", (now - 900, now - 900))     # changed before the command began
+    (folder / "tax.py").write_text("2")
+    os.utime(folder / "tax.py", (now - 50, now - 50))
+    (folder / "new file.py").write_text("1")
+    os.utime(folder / "new file.py", (now - 49, now - 49))
+    t = now - START
+    more = [rec("user", t - 60, message={"role": "user", "content": "Fix the tax"}, origin={"kind": "human"}, cwd=str(folder)),
+            said(t - 55, "c1", use("b1", "Bash", command=f"cd {folder} && python fix.py && pytest -q", description="Fix it"), cwd="/"),
+            result(t - 45, "b1"), said(t - 40, "c2", use("b2", "Bash", command="git checkout main"), cwd=str(folder)), result(t - 39, "b2")]
+    with (home / "s1.jsonl").open("a") as f:
+        f.write("\n".join(more) + "\n")
+    got: list[str] = []
+    Watcher(folder, got.append, root=root).step()
+    done = [e for e in map(json.loads, got) if e["event"] == "tool_result" and e["ts"] > now - 60]
+    assert [sorted(Path(f).name for f in e.get("files", [])) for e in done] == [["new file.py", "tax.py"], []]
+    assert not (tmp_path / "ran").exists()                 # looking at a repository runs nothing of its own
+    assert '"_wrote"' not in "".join(got) and "file text" not in "".join(got)
+    calls = [e for e in map(json.loads, got) if e["event"] == "tool_call" and e["ts"] > now - 60]
+    assert [e["check"] for e in calls] == [True, False]
+    assert [e["context"] for e in map(json.loads, got) if e["event"] == "model_step"][-1] == 910

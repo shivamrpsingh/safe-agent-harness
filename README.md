@@ -222,14 +222,19 @@ then follows what is new.
 
 The files stay where they are. Nothing is copied, saved or sent; the page is served to this
 machine only. File contents, the model's thinking and what a tool printed are never read
-into the view: a failed step says that it failed, not what it printed. A line you ran in
+into the view: a failed step says that it failed, not what it printed. What a test, lint or
+build command printed is looked at once, on your machine, for whether it says it passed. After a
+shell command, git is asked for the names of the repository's files, and those written while the
+command ran count as changed; two commands at work at once in one repository both name them. Only
+names are asked for, so nothing in that repository's settings is run. A line you ran in
 shell mode and its output are not shown. Prompts, the first lines of an agent's closing
 answer, file names and commands are shown with
 known shapes of secret masked (keys, tokens, passwords, an `Authorization` header, a
 password in an address, emails) and then trimmed. The masking is a guess from the shape of
 the text, so a secret typed into a prompt in a shape it does not know would be shown.
 
-What it cannot show: a permission prompt that is open looks like a step still running, and
+What it cannot show: a permission prompt that is open looks like a step still running (a call
+open for more than 20 seconds says for how long), and
 money is shown as $0 because a subscription does not bill by the token. Only Claude Code is
 read. Codex, Gemini CLI and Cursor keep sessions in other formats, and none of them was on
 the machine this was built on, so they are not read rather than read wrongly. An agent you
@@ -296,10 +301,34 @@ latest run with every turn open and the raw events, and a product manager sees o
 cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. A
 question that waits for a person is shown at every level.
 
-#### The 3D scene
+#### Four pictures of the same work
 
-The "3D scene" button fetches a second view of the same work, drawn by hand on a canvas with
-no library.
+The "3D scene" button opens and closes a card with a picture of one task and everyone at work on
+it, drawn by hand on a canvas with no library. Pick the picture you like; the page remembers it.
+
+![The beehive: files as cells of a comb, agents as bees on the files they work on, commands as jars](docs/live-hive.png)
+
+- **Beehive** (the first one shown): the comb is your codebase, a cell is a file. Pale was read,
+  honey was changed, a tick means a check that began after the change passed. A bee is an agent, on the file
+  it is working on. Jars are commands: passed, failed, or a grey "?" for a check that ended
+  without saying. Flowers are places on the web.
+- **Base**: a room for each kind of work. Where an agent stands is what it is doing.
+- **Universe**: the task is the star, agents are planets, the files they touched are moons.
+- **Wheel**: one agent on stage with its latest steps around it. See below.
+
+The first three share what is around the picture:
+
+- **What was asked, and how far it has got**: Asked, Finding out, Changing, Checking, Finished.
+- **Each agent by name**, with its model and how many tokens are in its context. The size of the
+  window is not in the session files, so no percentage is shown. Choose an agent to see its steps.
+- **Needs you.** An agent that asks you a question, or waits for an approval, is named in a bar
+  and in the tab's title, also while the tab is in the background. "Sound" adds two soft notes for
+  that and for a finished task; it is off until you turn it on.
+- **Replay this task** plays the task from your prompt on in about a minute, long silences cut.
+- **A task is finished when its helpers are.** A lead that ended its turn while sub-agents still
+  run is shown as waiting for them.
+
+#### The wheel
 
 ![The 3D scene: a lead agent at the front with its latest steps around it, and the agents it started on the rim behind](docs/live-scene.png)
 

@@ -112,6 +112,7 @@ def test_the_page_draws_the_agents_and_lists_what_each_is_about_to_do(view):
         assert layer in page
     assert "drawMap" in page
     scene = get(view.url + "scene.js")                   # the 3D scene is fetched when asked for
+    assert "FIGURES" in get(view.url + "figures.js")      # and the figures after it
     assert '<canvas id="scene"' in scene
     assert "prefers-reduced-motion" in page              # nothing moves for those who ask
 
@@ -527,3 +528,82 @@ def test_the_scene_seats_agents_not_runs_and_keeps_them_apart_at_every_turn(tmp_
     assert got["stays"]                                 # its next run is there at once, at full size, and does not leave the front
     assert got["lanes"] >= 8                            # and everyone on the wheel has a lane in the timeline
     assert got["need"] == [True, True, "waiter: Waiting for an approval"]          # who needs a person is never crowded out
+
+
+FIGURE_RUN = r"""
+{
+const F = FIGURES, w = F.newWorld();
+const ev = (id, event, more) => F.fold(w, { trace_id: id, event, ...more }, 0), file = (n) => [...w.files.values()].find((f) => f.name === n);
+ev("a", "run_start", { agent: "lead", task: "Fix the tax" });
+ev("a", "tool_call", { tool: "Bash", check: true, args: { description: "Run the tests" } });
+ev("a", "tool_call", { tool: "Bash", args: { description: "two" } });
+ev("a", "tool_call", { tool: "Edit", args: { file_path: "x/y.py" } });
+ev("a", "tool_result", { tool: "Edit", status: "failed" });
+const unchanged = file("y.py").changed;                       // an edit that failed changed nothing
+ev("a", "tool_result", { tool: "Bash", status: "ok", check: "failed" });      // "pytest | tail" ends well and still failed
+ev("a", "tool_result", { tool: "Bash", status: "ok", files: ["/p/x/tax.py"] });
+const states = w.runs.map((r) => r.state), byShell = file("tax.py").changed, early = file("tax.py").checked;
+ev("a", "tool_call", { tool: "Bash", check: true, args: { description: "again" } }); ev("a", "tool_result", { tool: "Bash", status: "ok", check: "" });
+const unsure = file("tax.py").checked; states.push(w.runs[2].state);                       // nobody said it passed
+ev("a", "tool_call", { tool: "Bash", check: true, args: { description: "again" } }); ev("a", "tool_result", { tool: "Bash", status: "ok", check: "passed" });
+const proven = file("tax.py").checked;
+const c = (id, event, more) => ev("a", event, { tool: "Bash", call_id: id, ...more }), ticks = [];
+c("1", "tool_call", { check: true, args: { description: "tests" } }); c("2", "tool_call", { args: { description: "list" } });
+c("2", "tool_result", { status: "ok" }); ticks.push(w.runs.slice(-2).map((r) => r.state).join());                  // the later call is answered first
+ev("a", "tool_call", { tool: "Edit", args: { file_path: "x/late.py" } }); ev("a", "tool_result", { tool: "Edit", status: "ok" });
+c("1", "tool_result", { status: "ok", check: "passed" }); ticks.push(file("late.py").checked);                       // changed after the check began
+c("3", "tool_call", { check: true, args: {} }); c("3", "tool_result", { status: "ok", check: "failed" }); ticks.push(file("tax.py").checked);
+ev("a", "tool_call", { tool: "TaskCreate", args: { description: "Write tests" } }); ev("a", "tool_result", { tool: "TaskCreate", status: "ok" }); ticks.push(file("tax.py").checked);
+ev("a", "tool_call", { tool: "run_tests", args: {} }); ev("a", "tool_result", { tool: "run_tests", status: "environment_failure" }); ticks.push(w.runs.at(-1).state, file("tax.py").checked);
+ev("b", "run_start", { agent: "helper", task: "Look", parent: "a" }); ev("a", "run_end", { status: "ok", answer: "Fixed" });
+const waiting = [w.over, w.agents.get("a").doing]; ev("b", "tool_call", { tool: "AskUserQuestion", args: {} }); const wants = w.wants;
+ev("b", "tool_result", { tool: "AskUserQuestion", status: "ok" }); ev("b", "run_end", { status: "ok" });
+const over = [w.over, w.wants, w.answer];
+
+// the page's own runs: every figure draws them, an open question is told at once, and a replay ends where the task is
+const send = (id, event, more) => onEvent({ trace_id: id, ts: nowS(), event, ...more });
+showScene(true); document.getElementById("fig").clientWidth = 900;
+send("m", "run_start", { agent: "main", task: "Do it <b>now</b>", source: "code", env: "dev" });
+send("n", "run_start", { agent: "second", task: "Part", parent: "m" }); send("m", "model_step", { model: "some-model", step: 1, tokens: 10, context: 52000 });
+send("m", "tool_call", { tool: "Edit", risk: "write", step: 1, args: { file_path: "src/a.py" } }); send("m", "tool_result", { tool: "Edit", status: "ok" });
+send("n", "tool_call", { tool: "WebFetch", risk: "read", step: 1, args: { url: "https://docs.example.com/x" } });
+send("n", "tool_call", { tool: "npm_test", risk: "write", step: 1, args: {} }); send("n", "tool_failed", { tool: "npm_test" });
+const drew = {}; for (const f of ["hive", "base", "universe"]) { F.show(f); const was = calls.fill || 0; frames(30, 40); drew[f] = (calls.fill || 0) - was > 20 && F.world.agents.size === 2; }
+document.hidden = true; T.advance(1000); send("n", "tool_call", { tool: "ExitPlanMode", risk: "read", step: 2, args: {} });
+const title = document.title, banner = document.getElementById("figWants").textContent; document.hidden = false;
+frames(4, 40); const parts = document.getElementById("figParts").textContent, task = document.getElementById("figTask").textContent;
+const asked = () => document.title.startsWith("(1)"); T.advance(1000); send("n", "tool_failed", { tool: "ExitPlanMode" }); const freed = !asked();
+for (let i = 0; i < 45; i++) { send("h" + i, "run_start", { agent: "h" + i, task: "x", parent: "m" }); send("h" + i, "run_end", { status: "ok" }); }
+T.advance(1000); send("m", "tool_call", { tool: "AskUserQuestion", args: {} }); const old = asked(); send("m", "tool_result", { tool: "AskUserQuestion", status: "ok" });
+F.play(); const during = [!!F.playing, F.world.agents.size]; frames(20, 60); document.getElementById("figPick").value = ""; document.getElementById("figPick").fire("change"); F.play(); frames(400, 60); const after = [F.playing, F.world.agents.size, [...F.world.files.values()].filter((f) => f.changed).length];
+F.show("wheel"); const wheel = [scene.figure, document.getElementById("sceneCard").classList.contains("figs")];
+console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, proven, waiting, wants, over, drew, title, banner, parts, task, during, after, wheel, ticks, freed, old }));
+}
+"""
+
+
+@pytest.mark.skipif(not NODE, reason="needs Node to run the page's script")
+def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path):
+    import subprocess
+
+    from safe_agent_harness._live_figures import FIGURES
+    from safe_agent_harness._live_page import PAGE
+    from safe_agent_harness._live_scene import SCENE
+    # the harness has no layout: the markup the figures add is reached by the ids they are given
+    ids = 'const made = h; h = (tag, attrs, ...kids) => { const e = made(tag, attrs, ...kids); if (attrs && attrs.id) { e.id = attrs.id; els.set(attrs.id, e); } return e; };'
+    (tmp_path / "page.js").write_text(PAGE[PAGE.index("<script>") + 8:PAGE.index("</script>")], encoding="utf-8")
+    (tmp_path / "scene.js").write_text(SCENE, encoding="utf-8")
+    (tmp_path / "run.js").write_text(ids + FIGURES.replace('"use strict";', "") + FIGURE_RUN, encoding="utf-8")
+    harness = __import__("pathlib").Path(__file__).with_name("scene_harness.js")
+    out = subprocess.run([NODE, str(harness), *(str(tmp_path / n) for n in ("page.js", "scene.js", "run.js"))],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got["bad"] == [] and got["unchanged"] == 0 and got["states"] == ["bad", "ok", "left"]
+    assert got["byShell"] == 1 and [got["early"], got["unsure"], got["proven"]] == [False, False, True]
+    assert got["waiting"] == [False, "waiting for 1 helper"] and got["wants"] == 1 and got["over"] == [True, 0, "Fixed"]
+    assert got["drew"] == {"hive": True, "base": True, "universe": True}
+    assert got["title"].startswith("(1) Needs you") and got["banner"] == "second is waiting for your answer, where it runs."
+    assert got["ticks"] == ["run,ok", False, False, False, "left", False] and got["freed"] and got["old"]
+    assert "52k in context" in got["parts"] and got["task"] == "Do it <b>now</b>"
+    assert got["during"] == [True, 0] and got["after"] == [None, 47, 1] and got["wheel"] == [None, False]

@@ -1514,7 +1514,8 @@ function showScene() {
   slot.hidden = !on;
   if (on && !sceneLoaded) {
     sceneLoaded = true;
-    document.head.append(h("script", { src: "scene.js" + location.search }));
+    // the wheel, the timeline and the steps first, then the other pictures, which stand on it
+    document.head.append(h("script", { src: "scene.js" + location.search, onload: () => document.head.append(h("script", { src: "figures.js" + location.search })) }));
   }
   drawSoon();
 }

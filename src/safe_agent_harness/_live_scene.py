@@ -438,8 +438,16 @@ drawSoon = () => { if (!scene.raf) scene.raf = requestAnimationFrame(drawScene);
 function drawScene() {
   scene.raf = 0;
   const canvas = document.getElementById("scene");
-  if (!canvas || !order.length || !canvas.clientWidth) return;
-  const shown = castNow();
+  if (!canvas || !order.length) return;
+  const shown = castNow(), lanes = (now, calm) => {       // everyone on the wheel has a lane
+    const latest = new Set([...order.slice(-8), ...shown.map((r) => r.id)]);
+    lanesSync(order.filter((id) => latest.has(id)).map((id) => runs.get(id)), now, calm);
+    traceSync();
+  };
+  if (scene.figure) {                            // another picture stands where the wheel would: the rest of the card is the same
+    scene.figure(); lanes(sceneNow(), REDUCED || flow.paused); return;
+  }
+  if (!canvas.clientWidth) return;
   const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, hgt = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) {
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr);
@@ -915,9 +923,7 @@ function drawScene() {
     const s = sceneHit(scene.px, scene.py);
     if (!sameHit(s, scene.hover)) { scene.hover = s; busy = true; canvas.classList.toggle("over", !!s && !s.quiet); document.getElementById("tip").hidden = true; }
   }
-  const latest = new Set([...order.slice(-8), ...shown.map((r) => r.id)]);        // everyone on the wheel has a lane
-  lanesSync(order.filter((id) => latest.has(id)).map((id) => runs.get(id)), now, calm);
-  traceSync();
+  lanes(now, calm);
 
   // It turns by itself only while something is happening and the reader is not reaching
   // for it: not under the pointer, not while a run is held in focus, not with motion off.
