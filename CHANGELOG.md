@@ -24,6 +24,7 @@ The live view, as a picture you can enjoy and read:
 - **Whether it passed, not only that it ran.** A test command whose output says it failed is a failure even when the shell line ended well (`pytest | tail`), and one that does not say is shown as not known.
 - **Files changed by shell commands count as changed**, by the time they were written. Git is asked only for file names, so nothing in a watched repository's settings is run.
 - **Needs you:** a bar, the tab's title and an optional sound when an agent asks you something, also from a background tab. **Replay** plays a task again in about a minute. A lead that waits for its helpers is no longer shown as finished.
+- "Pause motion" holds when the page redraws or is opened again; before, the diagram's own animations started again.
 
 The live view, in motion and over a network:
 

@@ -576,8 +576,9 @@ const asked = () => document.title.startsWith("(1)"); T.advance(1000); send("n",
 for (let i = 0; i < 45; i++) { send("h" + i, "run_start", { agent: "h" + i, task: "x", parent: "m" }); send("h" + i, "run_end", { status: "ok" }); }
 T.advance(1000); send("m", "tool_call", { tool: "AskUserQuestion", args: {} }); const old = asked(); send("m", "tool_result", { tool: "AskUserQuestion", status: "ok" });
 F.play(); const during = [!!F.playing, F.world.agents.size]; frames(20, 60); document.getElementById("figPick").value = ""; document.getElementById("figPick").fire("change"); F.play(); frames(400, 60); const after = [F.playing, F.world.agents.size, [...F.world.files.values()].filter((f) => f.changed).length];
+flow.paused = true; render(); const still2 = document.body.className.includes("still"); flow.paused = false; render();
 F.show("wheel"); const wheel = [scene.figure, document.getElementById("sceneCard").classList.contains("figs")];
-console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, proven, waiting, wants, over, drew, title, banner, parts, task, during, after, wheel, ticks, freed, old }));
+console.log(JSON.stringify({ bad, unchanged, states, byShell, early, unsure, proven, waiting, wants, over, drew, title, banner, parts, task, during, after, wheel, ticks, freed, old, still2 }));
 }
 """
 
@@ -604,6 +605,6 @@ def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path
     assert got["waiting"] == [False, "waiting for 1 helper"] and got["wants"] == 1 and got["over"] == [True, 0, "Fixed"]
     assert got["drew"] == {"hive": True, "base": True, "universe": True}
     assert got["title"].startswith("(1) Needs you") and got["banner"] == "second is waiting for your answer, where it runs."
-    assert got["ticks"] == ["run,ok", False, False, False, "left", False] and got["freed"] and got["old"]
+    assert got["ticks"] == ["run,ok", False, False, False, "left", False] and got["freed"] and got["old"] and got["still2"]
     assert "52k in context" in got["parts"] and got["task"] == "Do it <b>now</b>"
     assert got["during"] == [True, 0] and got["after"] == [None, 47, 1] and got["wheel"] == [None, False]

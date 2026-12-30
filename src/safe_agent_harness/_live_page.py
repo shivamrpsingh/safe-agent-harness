@@ -1440,7 +1440,7 @@ function render() {
     stat(s.tokens.toLocaleString(), "tokens used"), stat(money(s.dollars), "spent"),
     stat(String(s.waiting), "waiting for you"),
   ]));
-  document.body.className = detail + " view-" + who;
+  document.body.className = detail + " view-" + who + (flow.paused ? " still" : "");      // a page redrawn stays paused
   document.getElementById("sceneBtn").hidden = detail === "lite";
   document.getElementById("asks").replaceChildren(askCard(all) || "");
 
