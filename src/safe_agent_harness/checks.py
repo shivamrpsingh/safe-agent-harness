@@ -74,6 +74,7 @@ SURE = re.compile(r"[ \t]*(?:(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS)|
 # How a build says that it broke.
 BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |^(?:\S*make\S*: )?\*\*\* .*\bError [1-9]"
                    r"|^(?![>$] )[^\n]*\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)       # not in the script that npm shows first
+SCRIPT = re.compile(r"^> \S+@\S+ \S+\n> .*$|^\$ .*$", re.MULTILINE)            # what npm, Yarn and Bun show first: the script itself
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
 TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|:\("
@@ -533,7 +534,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     if of_tests and len(of_tests) < len(found):           # a lint beside the tests does not answer for them
         other_bad = FAILED.search(TESTS_FAILED.sub("", plain))
     else:
-        other_bad = bad or not of_tests and BROKE.search(text)
+        other_bad = bad or not of_tests and BROKE.search(SCRIPT.sub("", text))
     out = []
     for c in found:
         go = c["name"].startswith("go ")
