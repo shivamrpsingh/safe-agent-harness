@@ -157,12 +157,21 @@ what you asked. The verdict is counted by rules, with no model and no key, and g
 | Passed, but not for every changed file | The tests of `api/` passed and a file in `web/` changed |
 | Changed since the tests passed | A file was changed, by the agent or by git, after the last pass began |
 | Checked, but no tests were seen | Only a lint, type check or build passed |
+| Passed, but maybe not all the tests | Everything that ran passed, but the command had an option or a variable that this does not know, such as `make test FILE=...` |
 | Checks failed | The last run of a check failed. A part that passes later takes back only its own failure. A full `npm test` settles an earlier `jest cart`, and a full `pytest` settles one in a folder below it |
 | Result not shown, or Not every result was shown | A check ran, and neither its exit nor its words said how it went: `pytest > log; echo done` |
+| Passed, but something else is still open | The tests passed and the turn died after it (a usage limit, an API error), or an action was left unresolved |
 | No check was seen | Files changed and no known check ran |
 
 It also says when the agent's answer claims that checks passed and none was seen passing in that task. When it
 is not sure, it says so: expect some honest "not shown" for commands that hide their result behind `| tail` or `;`.
+Behind `| tail` a total counts only when no line beside it speaks of trouble. Skipped tests are told beside the pass.
+
+Commands it knows: pytest, unittest, tox, nox, Django's `manage.py test`, Jest, Vitest, Mocha, AVA, `node --test`,
+Playwright, Cypress, `test` scripts of npm, pnpm, yarn, bun, turbo, nx and lerna, `react-scripts test`, Go, Cargo,
+.NET, Maven (`test`, `verify`, `package`, `install`), Gradle, Swift, Deno, Mix, make, just and rake targets named
+`test`, RSpec, `rails test`, PHPUnit, `artisan test`, CTest and Flutter, also inside `docker compose exec`. A
+script of your own (`./scripts/run-tests.sh`) is not counted, and the card says so.
 
 What it does not know: whether the code is right, or whether the tests are good. An assertion made easier
 (`== 5` to `> 0`) is not noticed. A test tool it does not know, or one that is called through an MCP server, is

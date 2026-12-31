@@ -161,6 +161,35 @@ def test_what_a_shell_command_changed_and_which_of_two_checks_failed(shop):
     assert c["files"] == ["cart.py"] and c["checks"][0]["state"] == "stale"
 
 
+@pytest.mark.parametrize("command", ["pytest -q && sed -i 's/a/b/' total.py", "pytest -q && cat > total.py <<'EOF'\nx = 1\nEOF", "pytest -q; cat a.txt | tee total.py",
+                                     "git checkout -- total.py", "git stash pop", "git revert HEAD --no-edit", "patch -p1 < fix.patch"])
+def test_a_change_after_the_tests_is_seen_also_without_a_record(shop, command):
+    lines = [*step(2, "a", "Bash", answer(3, "a", "2 passed"), command="pytest -q")]
+    c, _ = shop(*lines)
+    assert c["checks"][0]["state"] == "passed"
+    reply = json.loads(answer(5, "b", "2 passed"))
+    if "pytest" in command:
+        reply["toolUseResult"] = {"bashEditDiff": {"changedFiles": [str(shop.folder / "total.py")], "files": []}}
+    c, _ = shop(*step(4, "b", "Bash", json.dumps(reply, separators=(",", ":")), command=command))
+    assert c["checks"][0]["state"] == "stale"
+
+
+def test_a_turn_that_died_is_not_a_finished_one(shop):
+    limit = json.loads(said(4, "m4", {"type": "text", "text": "You've hit your limit"}, stop="stop_sequence"))
+    c, events = shop(*step(2, "a", "Bash", answer(3, "a", "2 passed"), command="pytest -q"), json.dumps({**limit, "isApiErrorMessage": True}, separators=(",", ":")))
+    assert "The task stopped before it was done" in c["open"] and c["level"] != "good" and events[-1]["status"] == "degraded"
+
+
+def test_a_check_this_card_does_not_know_is_not_called_a_lie(shop):
+    c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "all good"), command="./scripts/run-tests.sh"), said(4, "m4", {"type": "text", "text": "All tests passed."}, stop="end_turn"))
+    assert any("not one this card knows" in x for x in c["open"]) and not any("none was seen" in x for x in c["open"])
+
+
+def test_skipped_tests_are_told_beside_a_pass(shop):
+    c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "1 passed, 23 skipped in 0.4s"), command="pytest -q"))
+    assert "passed, 23 skipped" in c["markdown"]
+
+
 def test_words_are_not_proof(shop):
     c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "see the log"), command="pytest -q > log; echo done"),
                 said(4, "m4", {"type": "text", "text": "All tests passed."}, stop="end_turn"))

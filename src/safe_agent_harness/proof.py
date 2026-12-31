@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import SCRIPTS, checks as in_command, edited, paths_removed, said
+from .checks import CHECK_TOOL, SCRIPTS, checks as in_command, edited, paths_removed, said
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -36,7 +36,6 @@ NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
 CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
-CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
@@ -243,6 +242,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     sent: list[str] = []
     models: list[str] = []
     ended: dict[str, dict | None] = dict.fromkeys(family)
+    guessed = False                         # a command ran that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
 
     def changed(path: Any, at: float) -> None:
@@ -253,7 +253,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
         row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
-        row.update(runs=row["runs"] + 1, broke=broke, by="")
+        row.update(runs=row["runs"] + 1, broke=broke, by="", skipped=c.get("skipped"))
         if state == "failed":
             row.update(whole=-1, part=-1, beside=bool(c.get("beside")))
             row["failed"].add(only)
@@ -300,6 +300,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 asking.pop((e["trace_id"], str(e.get("tool"))), None)       # no call of that tool is open any more
             for name in _words(e.get("files")):
                 changed(name, began - .5 if e.get("early") else i)
+            guessed = guessed or bool(e.get("test_like"))
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
             if e.get("doubt"):                  # tests failed in a command this does not know: no earlier pass stands
@@ -325,7 +326,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 of_tests = "test" in tool.lower()
                 one = _chosen(args, folder) if of_tests else ""
                 checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
-                        "" if broke else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
+                        "" if broke else str(e["check"]) if ok and "check" in e else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -341,7 +342,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
                      "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
-                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state],
+                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state] + (f", {c['skipped']} skipped" if state == "passed" and isinstance(c.get("skipped"), int) else ""),
                      "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
     of_tests = {r["state"] for r in rows if r["tests"]}
@@ -386,7 +387,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     if of_tests == {"passed"} and missed:
         still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
     if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):
-        still.append("The agent's answer says checks passed, but none was seen passing in this task")
+        still.append("The agent's answer says checks passed, but none was seen passing in this task" if not guessed else
+                     "A command that looks like a test ran, but it is not one this card knows, so its result is not counted")
     if end is None:
         still.append("The task is still running")
     elif end.get("status") != "ok":

@@ -278,7 +278,7 @@ Live with Claude: `export ANTHROPIC_API_KEY=...` then
 | `agent.audit(ignore=[...])` → `AuditReport` | What is unsafe (`blocking`) or unfinished (`advice`) in an agent's configuration; `report.ok`, `report.summary()` |
 | `LiveView(store=, decide_timeout=).serve()`, `FileSink(path)` | The live page, and a JSONL sink it can follow. `view.approver` and `view.reviewer` put decisions on the page |
 | `TaskRecord(path)`, `MemoryStore(root, session_id, transcript_id)` | What a task has learned; tiered long-term memory |
-| `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals; the report has steps, cost, and stop reason per case, and says what it does not measure. `max_cost=` and `max_seconds=` fail a case over the limit |
+| `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals; the report has steps, cost, and stop reason per case, and says what it does not measure. A case about an outage says so with `EvalCase(expects="error")`; any other in which the model never answered is lost. `max_cost=` and `max_seconds=` fail a case over the limit |
 | `compare_evals(old, new)` | Whether a changed prompt or model is better, worse, not worse, or cannot be told apart, on the same cases |
 | `judge_agreement(judge, labelled)` | How often a `Judge` agrees with people, and what it wrongly passes |
 | `draft_cases_from_failures(log_or_path)` | Draft eval cases from a `FailureLog` |

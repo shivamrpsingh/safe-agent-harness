@@ -33,6 +33,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAda
 from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, NotTaken, allow_all, ask
+from .checks import CHECK_TOOL, said as judge_result
 from .guards import OutputRejected, redact, redact_values, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
@@ -115,7 +116,7 @@ class Tracer:
 
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
         if self.detail == "lite":
-            data = {k: v for k, v in data.items() if k not in ("args", "result", "answer", "key")}
+            data = {k: v for k, v in data.items() if k not in ("args", "result", "answer", "key", "resource_id", "log_ref", "reasons")}
             if "tool" in data:
                 data.pop("error", None)     # a tool's error text can quote what it was given
             if kind in ("approval_denied", "tool_blocked"):
@@ -1531,6 +1532,8 @@ class Harness:
         if key:
             run.keys.submitted.pop(key, None)
             run.keys.seen.add(key)
+        if CHECK_TOOL.search(t.name) and "check" not in meta:      # judged on all of it: the trace keeps only the start
+            meta["check"] = judge_result(result[-200_000:], meta.get("status"), len(result) > 200_000)
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)

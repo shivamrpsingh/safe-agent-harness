@@ -215,7 +215,8 @@ def test_a_check_is_told_by_what_it_said_and_not_only_by_how_it_ended():
     assert said_so("pytest -q | tail -0", "") == "" == said_so("npm test; echo done", "done")        # its own exit is hidden
     assert said_so("pytest -q", "Command running in background with ID: b1") == "" == said_so("pytest -q", "no tests ran in 0.01s")
     assert said_so("bun test", "12 pass\n0 fail\n 24 expect() calls") == "passed" == said_so("cd x && npm test && echo ok", "")
-    assert said_so("go test ./... | tail -1", "ok  pkg/b 0.1s") == "" == said_so("pytest -q > /tmp/log; vitest run | tail", "3 passed")
+    assert said_so("go test ./... | tail -1", "ok  pkg/b 0.1s") == "passed" != said_so("go test ./... | grep ok", "ok  pkg/b 0.1s")      # its last line is FAIL when one failed
+    assert "" == said_so("pytest -q > /tmp/log; vitest run | tail", "3 passed")
     is_check = lambda command: bool(checks.checks(command))      # noqa: E731
     for command in ("pytest -q", "cd a && PYTHONHASHSEED=1 .venv/bin/python -m pytest", "npx vitest run", "uv run ruff check .", "npm run test:unit",
                     "python3 - <<'EOF'\nprint('x')\nEOF\npytest -q", "for d in a b; do go test ./$d; done"):

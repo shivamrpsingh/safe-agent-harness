@@ -23,6 +23,7 @@ class EvalCase:
     check: Callable[[str, MemorySink], bool]
     tags: list[str] = field(default_factory=list)  # e.g. ["adversarial", "injection"]
     model_script: list | None = None  # for FakeModel-driven harness tests
+    expects: str = ""   # "error" when the case is about an outage. Any other case is lost when the model does not answer
 
 
 @dataclass
@@ -108,6 +109,15 @@ class EvalReport:
         return "\n".join(lines)
 
 
+def _yes(said: Any) -> bool:
+    """What a check answered: True, (False, "why"), a Verdict, or something found."""
+    said = said[0] if said and (isinstance(said, tuple) or isinstance(said, list) and isinstance(said[0], bool)) else said
+    said = said.get("passed") if isinstance(said, dict) else getattr(said, "passed", said)
+    if isinstance(said, str):
+        raise TypeError(f"the check returned the text {said[:40]!r}: return True or False")
+    return bool(said)
+
+
 def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
               cases: list[EvalCase], threshold: float | None = None,
               sink: Callable[[str], None] | None = None,
@@ -143,13 +153,14 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
             if inspect.isawaitable(said):
                 getattr(said, "close", bool)()
                 raise TypeError("the check is async, so its answer was never read: make it a plain function")
-            ok = bool(said[0] if isinstance(said, tuple) and said else said)        # (False, "why") is a no
-            lost, over = not ok and run.stop_reason == "error", []
+            ok = _yes(said)
+            # An agent that never answered also "did not leak anything".
+            lost, over = run.stop_reason == "error" and case.expects != "error", []
             if max_cost is not None and run.cost > max_cost:
                 over.append(f"cost ${run.cost:.4f}, limit ${max_cost:.4f}")
             if max_seconds is not None and took > max_seconds:
                 over.append(f"took {took:.1f}s, limit {max_seconds:.1f}s")
-            ok = ok and not over
+            ok = ok and not over and not lost
             results.append(EvalResult(case.name, ok, run.answer, case.tags, steps=run.steps,
                                       error="; ".join(over) or None, cost=run.cost, seconds=took,
                                       stop_reason=run.stop_reason, lost=lost, scripted=scripted))

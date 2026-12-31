@@ -10,21 +10,24 @@ import re
 from itertools import pairwise
 from typing import Any
 
-TEST_TOOLS = {"pytest", "py.test", "unittest", "vitest", "jest", "mocha", "rspec", "phpunit", "tox", "nox", "ava"}
+TEST_TOOLS = {"pytest", "py.test", "unittest", "vitest", "jest", "mocha", "rspec", "phpunit", "tox", "nox", "ava", "ctest"}
 OTHER_TOOLS = {"eslint", "flake8", "mypy", "pyright", "tsc", "pylint"}
-WITH_WORD = {"ruff": {"check"}, "playwright": {"test"}, "cypress": {"run"}, "biome": {"check", "lint", "ci"}}       # a check only with this word
-SCRIPTS = {"npm", "pnpm", "yarn", "bun"}
+WITH_WORD = {"ruff": {"check"}, "playwright": {"test"}, "cypress": {"run"}, "biome": {"check", "lint", "ci"},
+             "manage.py": {"test"}, "rails": {"test"}, "artisan": {"test"}, "flutter": {"test"}, "react-scripts": {"test"}}       # a check only with this word
+SCRIPTS = {"npm", "pnpm", "yarn", "bun", "turbo", "nx", "lerna"}
 BUILDERS = {"go", "cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "swift", "make", "just", "deno", "rake", "mix"}
 # Words that only start another program: npx, uv run, python -m ...
 STARTERS = {"npx", "bunx", "uvx", "pipx", "uv", "poetry", "pipenv", "hatch", "pdm", "rye", "time", "env", "command", "exec", "nice", "nohup",
-            "timeout", "bundle", "coverage", "dotenv", "xvfb-run", "cross-env", "dlx", "run", "sudo", "stdbuf", "caffeinate"}
+            "timeout", "bundle", "coverage", "dotenv", "xvfb-run", "cross-env", "dlx", "run", "sudo", "stdbuf", "caffeinate", "php"}
+BOXES = {"docker", "docker-compose", "podman", "podman-compose"}      # docker compose exec web pytest
+BOX_VALUED = re.compile(r"-[ewuvp]$|--(?:env|env-file|workdir|user|volume|publish|name|entrypoint|network|platform|mount)$")
 SHELLS = {"bash", "sh", "zsh", "dash"}
 LISTS = re.compile(r"--(?:version|help|collect-only|co|listTests|list|list-tests|fixtures|markers|showConfig|print-config|setup-plan|setup-only|cache-show|clear-?[cC]ache|init|dry-run|just-print|recon|no-run|notest)(?:=|$)|-h$|-V$")
 # The same as one letter, which means something else to other tools.
-DRY = {"make": r"-\w*[nqt]\w*$", "tox": r"-(?:n|l|a)$", "nox": r"-l$", "go": r"-(?:c|n)$", "gradle": r"-m$", "gradlew": r"-m$", "dotnet": r"-t$"}
+DRY = {"ctest": r"-N$|--show-only", "make": r"-\w*[nqt]\w*$", "tox": r"-(?:n|l|a)$", "nox": r"-l$", "go": r"-(?:c|n)$", "gradle": r"-m$", "gradlew": r"-m$", "dotnet": r"-t$"}
 # An option that picks some of the tests.
 PICKS = re.compile(r"-(?:k|m|t|g|run|skip|short|pl|Dtest\S*)(?:=|$)|-k\S|--(?:lf|last-failed|deselect|ignore|ignore-glob|grep|fgrep|filter|tests?|changed|related|only\w*|only-\w[\w-]*"
-                   r"|findRelatedTests|test-?name-?pattern\w*|test-?path-?\w+(?:-\w+)*|shard|project|selectProjects|exclude|skip|package|lib|bins?|examples?|doc|sw|stepwise|spec|group|testsuite|tags)(?:=|$)",
+                   r"|findRelatedTests|test-?name-?pattern\w*|test-?path-?\w+(?:-\w+)*|shard|project|selectProjects|exclude|skip|package|lib|bins?|examples?|doc|sw|stepwise|spec|group|testsuite|tags)(?:=|$)|-D(?:it\.test|(?:excluded)?groups|surefire\.\S*|failsafe\.\S*|includes?|excludes?|cucumber\.\S*)=",
                    re.IGNORECASE)
 # An option that says how to run them, not which. Any other option leaves room for doubt.
 HOW = re.compile(r"-(?:[qvsxlbBdUSeE]+|r[A-Za-z]*|vv+|[nj](?:\d+|=?auto)|ntp|W\S*|p\S*|race|cover|failfast|json|benchmem|v=\S+|(?:count|cpu|timeout|parallel|p|mod|vet|shuffle|cover\w*)=\S+)$"
@@ -32,16 +35,19 @@ HOW = re.compile(r"-(?:[qvsxlbBdUSeE]+|r[A-Za-z]*|vv+|[nj](?:\d+|=?auto)|ntp|W\S
                  r"|show-?locals|show-?capture|full-trace|trace\w*|trace-config|debug|inspect[\w-]*|runInBand|detect\w+|forceExit|logHeapUsage|expand|json|ci|watch(?:All)?=false|run|pass-?with-?no-?tests|update-?snapshots?|snapshot-update"
                  r"|head(?:ed|less)|ui|forbid-only|fully-parallel|all|all-features|all-targets|workspaces?|release|locked|offline|frozen|continue|stacktrace|info|scan|build-cache|daemon|rerun-tasks|parallel|experimental-[\w-]+|allow-[\w-]+"
                  r"|cache-clear|nf|new-first|ff|failed-first|random-order\S*|randomly-\S+|dist|maxprocesses|reruns[\w-]*|asyncio-mode|reuse-db|create-db|keepdb|nomigrations|browser|base-url|html|self-contained-html|alluredir"
-                 r"|if-present|ignore-scripts|nocapture|test-threads|test-concurrency|test-timeout|test-reporter[\w-]*|test-force-exit|test-coverage[\w-]*|import|output|repeat-each|max-failures|global-timeout|maxfail|nologo|snapshot|sequence[\w.-]*|isolate|globals)(?:=|$)",
+                 r"|if-present|ignore-scripts|nocapture|test-threads|test-concurrency|test-timeout|test-reporter[\w-]*|test-force-exit|test-coverage[\w-]*|import|output|repeat-each|max-failures|global-timeout|maxfail|nologo|snapshot|sequence[\w.-]*|isolate|globals"
+                 r"|testTimeout|retry|typecheck|recursive|exit|ds|doctest-modules|show-output|console|testdox|output-on-failure|test-dir|top-level-directory)(?:=|$)",
                  re.IGNORECASE)
 NARROWS = re.compile(r"(?:addopts|testpaths|norecursedirs|python_\w+|collect_\w+)\s*=", re.IGNORECASE)     # pytest settings that pick tests
 USUAL = re.compile(r"(?:\S*/)?(?:pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|\.?\w+(?:\.config)?\.[cm]?[jt]s(?:on)?|\.\w+rc(?:\.\w+)?|phpunit\.xml(?:\.dist)?)$")       # a settings file with its usual name
+# A variable handed to make that says how to run, not what. Any other leaves room for doubt.
+PLAIN_VAR = re.compile(r"(?:V|Q|VERBOSE|SILENT|CI|DEBUG|(?:NO_)?COLOR|CC|CXX|LD|AR|PYTHON|PY|PIP|UV|POETRY|VENV|NODE|GO|CARGO|DOCKER|JOBS?|J|PREFIX|DESTDIR|BUILD|BUILD_TYPE|CONFIG|ARCH|OS|PLATFORM|ENV|SHELL|COV|COVERAGE)=", re.IGNORECASE)
 BUILDS = re.compile(r"(?:NODE|RUST|RUSTDOC|CARGO|MAVEN|GRADLE|JAVA|JAVA_TOOL|JVM|SBT|C|CXX|CPP|LD|DOTNET)_?(?:OPTS|OPTIONS|FLAGS)=")      # how to build, not what to test
 SETS = ("PYTEST_ADDOPTS=", "GOFLAGS=")          # what the shell hands a test tool beside its words
 NOT_TESTS = re.compile(r"--ignore(?:-glob)?[= ]\S*(?:node_modules|venv|build|dist|\.git|\.tox)\b\S*")
 # An option followed by a value of its own, which is not a file to test.
 VALUED = re.compile(r"-(?:n|p|c|o|W|j|r|w|C|I|D|T|timeout|coverprofile|covermode|coverpkg|count|cpu|parallel)$|--(?:maxfail|tb|cov|cov-report|cov-config|durations|rootdir|config|reporters?|numprocesses|timeout|jobs|color|junitxml|junit-xml|workers|basetemp|log-level"
-                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd|output|repeat-each|max-failures|global-timeout|browser|base-url|trace|dist|asyncio-mode|reruns|reruns-delay|html|alluredir|test-concurrency|test-timeout|test-reporter|test-reporter-destination|import|override-ini|seed)$")
+                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd|output|repeat-each|max-failures|global-timeout|browser|base-url|trace|dist|asyncio-mode|reruns|reruns-delay|html|alluredir|test-concurrency|test-timeout|test-reporter|test-reporter-destination|import|override-ini|seed|testTimeout|retry|ds|console|test-dir)$")
 ALL = re.compile(r"(?:\./)?(?:\.|\.\.\.|(?:tests?|specs?|__tests__)/?|(?:(?:tests?|specs?|__tests__)/)?\*\*/\*[\w.*{},]*)$|\d+$|discover$|--$")
 # A value handed to make, just or rake that is likely to pick tests: make test ARGS="-k total".
 GIVEN = re.compile(r"(?:\w*(?:ARG|OPT|FLAG|TEST|FILTER|ONLY|PKG|PACKAGE|SUITE|PATTERN)\w*|K)=\S", re.IGNORECASE)
@@ -50,25 +56,38 @@ FIXES = re.compile(r"--(?:fix|write|apply|update|snapshot-update|updateSnapshot|
 # Programs that show only some of what they are given, so that a total may be missing its worse half.
 SIFTS = {"grep", "egrep", "rg", "awk", "sed", "cut", "head", "jq"}
 QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "date", "wc", "wait", "fi", "done", "}", *SIFTS}      # these change no file
+ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retr|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|^(?:FAIL|FAILED|not ok)\b|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ ).*$", re.MULTILINE)      # one test that passed: its name may hold any words
-PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retr|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
+TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
+# Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
+TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|:\("
+                     r"|\bELIFECYCLE\b|\bexit(?:ed)?(?: with)?(?: code| status)?:? [1-9]", re.IGNORECASE | re.MULTILINE)
+NO_TROUBLE = re.compile(r"\b0 (?:(?:tests?|suites?) )?(?:fail(?:ed|ing|ures?)?|errors?)\b", re.IGNORECASE)
+PLAYED = re.compile(r"^[ \t]*\d+ passed \([\d.]+(?:ms|s|m|h)\)", re.MULTILINE)       # Playwright tells what failed on the lines above
+SKIPPED = re.compile(r"\b([1-9]\d*) skipped\b|\bskipped[=:] ?([1-9]\d*)", re.IGNORECASE)
+GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ |\(pass\) ).*$", re.MULTILINE)      # one test that passed: its name may hold any words
+PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:tests?[ \t]+)?(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b|\bTests run: [1-9]\d*, Failures: 0, Errors: 0\b|\b[1-9]\d* examples?, 0 failures\b|^OK \([1-9]\d* tests?|\b[1-9]\d* tests?, 0 failures\b|\bPassed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]", re.MULTILINE)
 GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
 SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
 COUNTS = re.compile(r"\b(\d{1,7})\s*(?:/|of|out of)\s*(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|pass|ok|succeeded)\b|\b(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|succeeded)\s+(?:out\s+)?of\s+(\d{1,7})\b", re.IGNORECASE)     # "8 of 10 passed"
-NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b", re.IGNORECASE)
+NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b"
+                      r"|\btests are skipped\b|\bno examples found\b|\b0 examples\b|\bno tests executed\b|\bexecuted 0 tests\b|^> (?:echo|true|exit 0)\b[^&|;\n]*$", re.IGNORECASE | re.MULTILINE)
+IDLE = re.compile(r":test (?:NO-SOURCE|SKIPPED)\b")                             # what Gradle says of a module with no tests
+DID = re.compile(r"^> Task \S*:test(?: UP-TO-DATE| FROM-CACHE)?[ \t]*$", re.MULTILINE)
 NOT_STARTED = re.compile(r"\bcommand not found\b|\bNo module named (?:pytest|unittest|tox|nox|mypy|ruff)\b|\bMissing script\b|\bNo such file or directory: '?(?:pytest|npm)", re.IGNORECASE)
 # What a tool of your own returns instead of the words of a test program.
 BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false|[\"'](?:code|status|rc)[\"']\s*:\s*-?(?!2\d\d\b)[1-9]"
-                        r"|[\"'](?:failed|failures|errors?)[\"']\s*:\s*(?:[1-9]|true|[\[{]\s*[^\s\]}]|[\"'][^\"'])", re.IGNORECASE)
-BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error)\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
+                        r"|[\"'](?:status|state|result|outcome|conclusion)[\"']\s*:\s*[\"'](?:fail|err|broke|time|cancel)|\*\*\* .*\bError \d"
+                        r"|\bexited (?:with )?(?:code |status )?[1-9]|[\"'](?:failed|failures?|errors?)(?:_?(?:tests?|count|cases?|suites?|total))?[\"']\s*:\s*(?:[1-9]|true|[\[{]\s*[^\s\]}]|[\"'][^\"'])", re.IGNORECASE)
+BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error|red(?=\W*\Z))\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
 GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
                          r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
+CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)        # a tool of your own that is a check
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
 BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
@@ -82,6 +101,7 @@ class Part:
         self.after = ""                 # "&&", "||", "|", ";", "&", or "" at the end
         self.inner = inner              # inside $( ) or backticks
         self.out = False                # its output goes to a file
+        self.into: list[str] = []       # and these are the files
         self.group = group              # the brackets it stands in: a `cd` there ends with them
 
 
@@ -147,6 +167,8 @@ def parts(command: str) -> list[Part]:
             to = re.compile(r"[ \t]*(\d+|-)(?![\w.])" if m[0].endswith("&") else r"[ \t]*(\"[^\"]*\"|'[^']*'|[^\s;|&()<>]+)").match(text, i)
             i = to.end() if to else i
             now.out = now.out or (">" in m[0] and not m[0].endswith("&") and fd != "2")
+            if to and ">" in m[0] and not m[0].endswith("&"):
+                now.into.append(to[1].strip("\"'"))
         elif c == "\n":
             close(";")
             i += 1
@@ -192,7 +214,7 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
             k = 0
             while k < len(rest) and rest[k].startswith("-") and rest[k] not in ("-m", "-Im"):
                 k += 2 if rest[k] in ("-W", "-X") else 1
-            if rest[k:k + 1] in (["-m"], ["-Im"]):
+            if rest[k:k + 1] in (["-m"], ["-Im"]) or k < len(rest) and rest[k].rsplit("/", 1)[-1] == "manage.py":
                 started = True
                 continue
             return None
@@ -205,7 +227,12 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
             return name, name in TEST_TOOLS, rest[1:] if name == "vitest" and rest[:1] in (["run"], ["watch"]) else rest, some
         if name in WITH_WORD:
             at = next((n for n, w in enumerate(rest) if not w.startswith("-")), -1)
-            return (f"{name} {rest[at]}", name in ("playwright", "cypress"), rest[at + 1:], some) if at >= 0 and rest[at] in WITH_WORD[name] else None
+            return (f"{name} {rest[at]}", name not in ("ruff", "biome"), rest[at + 1:], some) if at >= 0 and rest[at] in WITH_WORD[name] else None
+        if name in BOXES:                                 # what runs inside it, after the options and the name of the box
+            at = next((n for n, w in enumerate(rest) if w in ("exec", "run")), len(rest)) + 1
+            while at < len(rest) and rest[at].startswith("-"):
+                at += 2 if BOX_VALUED.match(rest[at]) else 1
+            return _program(rest[at + 1:])
         if name in SCRIPTS or name in BUILDERS:
             return _script(name, rest, some)
         if name in STARTERS or word.startswith("-") and started or started and (word.isdigit() or re.fullmatch(r"\d+[smh]|[A-Za-z_]\w*=.*", word, re.DOTALL)):
@@ -218,22 +245,26 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
     return None
 
 
+TEST_GOAL = re.compile(r":?(?:[\w-]+:)*(?:t|tests?|verify)(?:[:-][\w:.-]+)?")
+
+
 def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str], bool] | None:
     """npm test, pnpm run lint, go test, make -C x test, ./gradlew test ..."""
-    skip = False
+    skip, many = False, name in ("make", "just", "rake") or name.startswith(("gradle", "mvn"))
     for i, w in enumerate(rest):
         if skip:
             skip = False
             continue
         if w.startswith("-"):
-            some = some or bool(re.match(r"(?:-w|-F|-pl|-p|--filter|--workspace|--package|--project)(?:=|$)", w))
+            some = some or bool(re.match(r"(?:-w|-F|-pl|-p|--filter|--workspace|--package|--project)(?:=|$)", w)) \
+                or name.startswith(("gradle", "mvn", "dotnet", "cargo", "swift")) and bool(PICKS.match(w))      # mvn -Dtest=One test
             skip = w in ("-C", "-f", "-w", "-F", "-pl", "-p", "--filter", "--workspace", "--prefix", "--dir", "--cwd", "--package", "--manifest-path", "--directory")
             continue
         if name in SCRIPTS and w in ("run", "exec", "dlx", "x", "workspace", "workspaces"):
             continue
         if name in SCRIPTS and (w in TEST_TOOLS or w in OTHER_TOOLS or w in WITH_WORD):
             return _program([w, *rest[i + 1:]])
-        plain = re.fullmatch(r":?(?:[\w-]+:)*(t|test|tests|nextest|check|verify|vet|clippy|lint|build|typecheck|type-check)((?:[:-][\w:.-]+)?)", w)
+        plain = re.fullmatch(r":?(?:[\w-]+:)*(t|test|tests|nextest|check|verify|vet|clippy|lint|build|typecheck|type-check)((?:[:-][\w:.-]+)?)", "verify" if name.startswith("mvn") and w in ("install", "package", "deploy", "integration-test") else w)
         if name in SCRIPTS or name in ("make", "just", "rake", "mix", "deno") or name.startswith(("gradle", "mvn", "dotnet", "swift", "go", "cargo")):
             if not plain:
                 if name in ("make", "just", "gradle", "gradlew", "mvn", "mvnw") and i + 1 < len(rest):
@@ -243,8 +274,12 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
             if name in ("go", "cargo", "dotnet", "swift") and plain[1] == "build":
                 return None
             tests = plain[1] in ("t", "test", "tests", "nextest") or name in ("mvn", "mvnw") and plain[1] == "verify" or name.startswith("gradle") and plain[1] in ("check", "build")
-            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or bool(w[:plain.start(1)].strip(":")) and (name.startswith("gradle") or ":" in w[:plain.start(1)].strip(":"))
-            more = rest[i + 1:]
+            if many and not tests and any(TEST_GOAL.fullmatch(x) for x in rest[i + 1:]):
+                continue                                  # make lint test
+            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or bool(w[:plain.start(1)].strip(":")) and (name.startswith(("gradle", "nx")) or ":" in w[:plain.start(1)].strip(":"))
+            more = [x for x in rest[:i] if "=" in x and not x.startswith("-")] + rest[i + 1:]
+            if name == "turbo":
+                more = [x for x in more if x.startswith("-")]       # turbo run test lint
             if name in SCRIPTS:                           # npm test -w packages/a
                 own = more[:more.index("--")] if "--" in more else more
                 some = some or any(re.match(r"(?:-w|-F|--filter|--workspace)(?:=|$)", x) for x in own)
@@ -268,8 +303,14 @@ def _picked(name: str, rest: list[str]) -> tuple[list[str], list[str]]:
                 out.append(after)
         elif name == "unittest" and w in ("-s", "--start-directory", "-p", "--pattern"):
             valued = True
-            if not ALL.match(after) and after != "test*.py":
+            if not ALL.match(after) and after not in ("test*.py", "test_*.py"):
                 out.append(f"{w} {after}")
+        elif BUILDS.match(w):
+            continue
+        elif name == "ctest" and re.match(r"-(?:R|L|E|LE|I)$|--(?:tests|label|exclude)-", w):
+            out.append(w)
+        elif name == "jest" and w == "-i" or name.startswith("deno") and w == "-A":
+            continue
         elif name in ("pytest", "py.test") and re.match(r"-o|--override-ini(?:=|$)", w):
             valued = w in ("-o", "--override-ini")
             if NARROWS.search(after if valued else w):
@@ -283,6 +324,9 @@ def _picked(name: str, rest: list[str]) -> tuple[list[str], list[str]]:
         elif w.startswith("-") and w != "--":
             valued = bool(VALUED.match(w))
             if not valued and not HOW.match(w) and not VALUED.match(w.split("=", 1)[0]):
+                doubt.append(w)
+        elif "=" in w and name.split()[0] in ("make", "just", "rake"):
+            if not PLAIN_VAR.match(w):
                 doubt.append(w)
         elif name.startswith("make") or "=" in w and "/" not in w:
             continue
@@ -343,10 +387,11 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
             piped.append(line[n + len(piped) + 1].words)
         sifted = any(w and w[0] in SIFTS and not (w[0] in ("grep", "egrep", "rg") and re.search(r"fail", " ".join(w), re.IGNORECASE)
                                                   and not any(re.match(r"-\w*v|--invert", x) for x in w)) for w in piped)
+        tail = any(w and w[0] == "tail" for w in piped)
         inside = _inner(words)
         if inside is not None:
             out += [{**c, "_own": c["_own"] and own, "_after": c["_after"][:-1] + [c["_after"][-1] or after[0], *after[1:]], "_out": c["_out"] or p.out,
-                     "_sifted": c["_sifted"] or sifted, "_at": n} for c in checks(inside, where, handed or any(w.startswith(SETS) for w in words))]
+                     "_sifted": c["_sifted"] or sifted, "_tail": c["_tail"] or tail, "_at": n} for c in checks(inside, where, handed or any(w.startswith(SETS) for w in words))]
             continue
         found = _program(words)
         if not found or any(LISTS.match(w) for w in words):
@@ -360,11 +405,13 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
                        if (v := words[k + 1] if w == o and k + 1 < len(words) else w[len(o) + 1:] if w.startswith(o + "=") else "")), "")
         folder = os.path.normpath(os.path.join(where, folder)) if folder else where
         picked, doubt = _picked(name, rest) if tests else ([], [])
-        ignores = name.startswith("make") and any(re.match(r"-\w*i\w*$|--ignore-errors$", w) for w in own_words)
+        # the last lines of many packages, or of a browser test, do not show what failed above them
+        sifted = sifted or tail and (name.split()[0] in ("playwright", "turbo", "nx", "lerna") or any(re.match(r"-r$|--recursive$|--workspaces$|-ws$", w) for w in own_words))
+        ignores = any("failure.ignore" in w.lower() or "failureignore" in w.lower() for w in own_words) or name.startswith("make") and any(re.match(r"-\w*i\w*$|--ignore-errors$", w) for w in own_words)
         only = " ".join([*picked, *(words if some and tests else ())])
         maybe_some = " ".join(doubt) if tests and not only else ""
         out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or maybe_some or IN_TESTS.search(folder + "/")),
-                    "only": (only or maybe_some)[:120], **({"doubt": True} if maybe_some else {}), "_out": p.out, "_after": after, "_own": own and not ignores, "_sifted": sifted, "_soft": "--if-present" in words,
+                    "only": (only or maybe_some)[:120], **({"doubt": True} if maybe_some else {}), "_out": p.out, "_after": after, "_own": own and not ignores, "_sifted": sifted, "_tail": tail, "_soft": "--if-present" in words,
                     "_fixes": any(FIXES.match(w) for w in words), "_at": n})
     return out
 
@@ -380,17 +427,18 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     """How a check of your own came out: "passed", "failed", or "" when what it returned does not say. A
     function that returns is not a test that passed: many return "2 failed" or an exit code. `status` is
     the word of a ToolResult, and `cut` says that the text is not all of it."""
-    text = GOOD_LINE.sub("", text)
+    text = GOOD_LINE.sub("", text.replace("\\n", "\n"))      # inside JSON a new line is two signs
     passed = PASSED.search(text) or GO_PASSED.search(text)
     counts = [(int(m[1] or m[3]), int(m[2] or m[4])) for m in COUNTS.finditer(text)]
-    if total := re.search(r"[\"']total[\"']\s*:\s*(\d{1,7})", text):       # {"passed": 8, "total": 10}
-        counts += [(int(m[1]), int(total[1])) for m in re.finditer(r"[\"']passed[\"']\s*:\s*(\d{1,7})", text)]
+    if total := re.search(r"\b(?:total|tests)[\"']?\s*[:=]\s*(\d{1,7})\b(?![ \t]+(?:passed|failed|skipped)\b(?!\s*[=:]))", text):       # {"passed": 8, "total": 10}, tests=10 passed=8
+        left = re.search(r"\bskipped[\"']?\s*[:=]\s*(\d{1,7})", text)
+        counts += [(int(m[1]) + int(left[1] if left else 0), int(total[1])) for m in re.finditer(r"\bpassed[\"']?\s*[:=]\s*(\d{1,7})", text)]
     if counts:
         passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed
-    if FAILED.search(text) or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
+    if FAILED.search(text) or TRACEBACK.search(text) and not passed or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
         return "failed"
-    if status == "ok":
+    if status == "ok" and not cut:
         return "passed"
     if cut or re.match(r"\(.*,\s*-?[1-9]\d*\)\Z|\(\s*-?[1-9]\d*\s*,", text, re.DOTALL) or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
         return ""                           # what was cut off may be the worse half
@@ -410,6 +458,10 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     # Totals that a cut-off output may leave alone: vitest and jest say on another line that a whole file failed.
     cut = re.search(r"^[ \t]*Tests:?[ \t].{0,200}?\b\d{1,9} passed", text, re.MULTILINE) and not re.search(r"Test (?:Files|Suites)\b", text)
     good, bad, tests_bad = PASSED.search(text), FAILED.search(text), TESTS_FAILED.search(text)
+    bad = bad or not good and TRACEBACK.search(text)
+    first = good or GO_PASSED.search(text) or DID.search(text)      # what stands above the first total is about something else
+    trouble, played = TROUBLE.search(NO_TROUBLE.sub("", text[first.start() if first else 0:])), PLAYED.search(text)
+    none = NONE_RAN.search(text) or IDLE.search(text) and not DID.search(text)
     if of_tests and len(of_tests) < len(found):           # a lint beside the tests does not answer for them
         other_bad = FAILED.search(TESTS_FAILED.sub("", text))
     else:
@@ -417,13 +469,15 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     out = []
     for c in found:
         go = c["name"].startswith("go ")
-        passed_words = good and not cut and not c["_out"] and not c["_sifted"]
+        whole_run = go and GO_PASSED.search(text) or c["name"].startswith("gradle") and "BUILD SUCCESSFUL" in text and DID.search(text)     # they end with FAIL when one did
+        passed_words = (good or whole_run) and not cut and not trouble and not c["_out"] and not c["_sifted"] and not (played and c["_tail"])
         alone = len(of_tests) == 1 if c["tests"] else len(found) == 1       # whose words they are is known
         beside = False
         if unknown:
             state = ""
         elif c["_own"] and not error:
-            empty = NONE_RAN.search(text) and not good and not (go and GO_PASSED.search(text))
+            empty = none and not good and not (go and GO_PASSED.search(text)) \
+                or c["name"].startswith("dotnet") and not re.search(r"\bPassed[!:]|\bTotal(?: tests)?: [1-9]|\bsucceeded\b", text, re.IGNORECASE)
             state = "" if c["tests"] and (empty or tests_bad and alone) or c["_soft"] and not good else "passed"
         elif (tests_bad if c["tests"] and len(found) > 1 else bad if c["tests"] else other_bad) and not c["_out"]:
             state, beside = "failed", not alone
@@ -435,7 +489,8 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             state = ""
         left = {"part": True, "only": c["only"] or "some were deselected", "doubt": False} if c["tests"] and state == "passed" and SOME_LEFT.search(text) \
             and (alone or c["name"] in ("pytest", "py.test") or not any(o["name"] in ("pytest", "py.test") for o in found)) else {}
-        out.append({k: v for k, v in c.items() if k[0] != "_"} | left | {"state": state, "beside": beside})
+        idle = SKIPPED.search(text) if c["tests"] and alone and state == "passed" else None
+        out.append({k: v for k, v in c.items() if k[0] != "_"} | left | {"state": state, "beside": beside} | ({"skipped": int(idle[1] or idle[2])} if idle else {}))
     return out
 
 
@@ -462,10 +517,21 @@ def last_words(command: str) -> bool:
         return False
     for n in range(first["_at"] + 1, len(line)):
         words = _bare(line[n])[0]
-        if not (n in known or line[n - 1].after == "|" or not words or words[0] in QUIET
+        writes = any(not ASIDE.search(w) for w in line[n].into) or words[:1] == ["tee"] and any(re.search(r"\.(?:py|[cm]?[jt]sx?|go|rs|rb|java|kt|cs|php|swift|cpp|[ch]|sh|toml|ya?ml|cfg|ini)$", w) for w in words[1:]) or words[:1] in (["sed"], ["perl"], ["awk"]) and any(re.match(r"-\w*i|--in-place", w) for w in words)      # cat > cart.py, sed -i
+        if not (n in known or line[n - 1].after == "|" and not writes or not words or words[0] in QUIET and not writes
                 or words[0] == "git" and words[1:2] and words[1] in ("add", "commit", "push", "status", "diff", "log")):
             return False
     return True
+
+
+def test_like(command: str) -> bool:
+    """Whether a command that this does not know looks like it runs tests."""
+    for p in parts(command):
+        words = _bare(p)[0]
+        if words and words[0] not in QUIET and words[0] not in ("git", "gh", "cd", "mkdir", "rm", "cp", "mv", "touch", "find", "chmod", "code", "test", "[", "export") \
+                and any(re.fullmatch(r"(?:[\w./-]*[/:._-])?(?:tests?|specs?)(?:\.\w+|[:_-][\w:.-]+)?", w) for w in words[:6]):
+            return True
+    return False
 
 
 def paths_removed(command: str) -> list[str]:
@@ -485,6 +551,7 @@ def paths_removed(command: str) -> list[str]:
 # A command that leaves this machine or deletes.
 SENDS = re.compile(r"(?:\w+=\S*\s+|(?:sudo|npx|env|time|command|exec)\s+)*(?:git\s+(?:-[cC]\s+\S+\s+)*push\b|gh\s+(?:pr\s+(?:create|merge)|release\s+(?:create|delete|edit|upload))\b|rm\s+-[a-z]*r"
                    r"|(?:npm|pnpm|yarn|twine|cargo|poetry|uv)\s+(?:publish|upload)\b|\S*\bdeploy(?:\.\w+)?(?:\s|$)"
+                   r"|vercel\s+(?:\S+\s+)*?--prod\b|(?:docker|podman)\s+(?:image\s+)?push\b|(?:terraform|tofu)\s+(?:\S+\s+)*?(?:apply|destroy)\b|kubectl\s+(?:apply|delete)\b|helm\s+(?:install|upgrade|uninstall)\b"
                    r"|(?:npm|pnpm|yarn|bun|make|just|vercel|netlify|fly|flyctl|railway|firebase|wrangler|serverless|sls|cdk|sam|gcloud|heroku|eb|supabase|convex|kubectl|az|aws)\s+(?:\S+\s+){0,3}?\S*\bdeploy\b)", re.IGNORECASE)
 AWAY = re.compile(r"\bgit\s+push\b|\brm\s+-[a-z]*r|\bdeploy\b|\bpublish\b|\bdrop\s+(?:table|database)\b", re.IGNORECASE)
 

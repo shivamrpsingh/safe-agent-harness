@@ -127,6 +127,9 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
     return text, found
 
 
+PHONE_NAME = re.compile(r"phone|mobile|whatsapp|(?:^|_)(?:tel|fax|cell)(?:_|$)", re.IGNORECASE)
+
+
 def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None) -> Any:
     """Redact inside dicts and lists, so that JSON stays JSON. A value is read together with its name,
     because `authorization` says what the word beside it is. `number` says which numbers are private."""
@@ -134,6 +137,9 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
         out: dict = {}
         for k, v in value.items():
             name = redact(k, kinds)[0] if isinstance(k, str) else k
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and PHONE_NAME.search(k) \
+                    and 7 <= len(str(abs(v))) <= 15 and (not kinds or "phone" in kinds):
+                v = "[REDACTED:phone]"      # its name says what the number is
             if isinstance(k, str) and isinstance(v, str):
                 clean, found = redact(json.dumps({k: v}, ensure_ascii=False), kinds)
                 try:
@@ -188,20 +194,25 @@ class OutputValidator:
                 raise OutputRejected(f"response contains {kind}")
         if self.schema is not None:
             try:
-                self.schema.model_validate(json.loads(text))
+                data = json.loads(text)
+                self.schema.model_validate(data)
             except json.JSONDecodeError as e:
                 raise OutputRejected(f"schema check failed: not JSON: {e}", fixable=True) from e
             except ValidationError as e:        # where and why, without repeating the values
                 wrong = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'the answer'}: {x['msg']}"
                                   for x in e.errors(include_url=False)[:10])
                 raise OutputRejected(redact(f"schema check failed: {wrong}")[0], fixable=True) from e
-        if self.redact_kinds != []:
-            clean, _ = redact(text, self.redact_kinds)
-            if clean != text and self.schema is not None:       # value by value, so that it is still JSON
-                clean = json.dumps(redact_values(json.loads(text), self.redact_kinds, _is_card), ensure_ascii=False)     # other numbers stay
+            written = json.dumps(data, ensure_ascii=False)      # "\\u0073k-..." is a key too
+            if kind := next((k for k in self.block_on if re.search(PII_PATTERNS[k], written)), None):
+                raise OutputRejected(f"response contains {kind}")
+        if self.redact_kinds != [] and self.schema is None:
+            text = redact(text, self.redact_kinds)[0]
+        elif self.redact_kinds != []:       # value by value, so that it is still JSON; other numbers than cards and phones stay
+            safe = redact_values(data, self.redact_kinds, _is_card)
+            if safe != data:
+                text = json.dumps(safe, ensure_ascii=False)
                 try:
-                    self.schema.model_validate_json(clean)
+                    self.schema.model_validate_json(text)
                 except ValidationError as e:
                     raise OutputRejected("private data stands where the schema does not allow it to be taken out", fixable=True) from e
-            text = clean
         return text

@@ -38,9 +38,9 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import ASKS, asked
-from .checks import REFUSED, checks, doubtful, judged, last_words, outward, told
+from .checks import REFUSED, checks, doubtful, judged, last_words, outward, test_like, told
 from .guards import redact
-from .proof import TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
+from .proof import LEFTOVERS, TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
          "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
@@ -48,12 +48,14 @@ KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "des
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 # Git itself writes files for these: they are not the agent's changes.
 MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
+UNDOES = re.compile(r"\bgit\b[^|;&]*\b(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--\s|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am|apply(?!\s+--(?:check|stat)))(?=\s|$)|^\s*patch\s+-p\d|\bgit\b[^|;&]*\bcheckout\s+(?:\S+\s+)?--\s")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
-                    r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential)[\w-]*[\"']?\s*[=:]\s*\S+"
+                    r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
+                    r"|(?:-u|--user)[ =][\"']?[^\s:\"']+:[^\s\"']+|\b(?:set-)?cookie\s*:\s*[^\"']+"
                     r"|[\w-]*key[\w-]*=\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
@@ -250,6 +252,8 @@ class Session:
                         done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
                     elif command and doubtful(b):
                         done["doubt"] = True
+                    elif command and test_like(command):
+                        done["test_like"] = True
                     moves = bool(MOVES.search(_plain(command)))
                     if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]]} for c in test_changes(None, "", None, command)] \
@@ -259,13 +263,15 @@ class Session:
                                          for c in test_changes(record, name, self._edits.get(str(b.get("tool_use_id"))), command)]
                     self._edits.pop(str(b.get("tool_use_id")), None)
                     diff = record.get("bashEditDiff")
-                    names = diff.get("changedFiles") if isinstance(diff, dict) else None
-                    if isinstance(names, list) and names:       # the tool's own record of what the command changed
+                    names = [n for k in ("changedFiles", "deletedFiles") for n in (diff.get(k) if isinstance(diff.get(k), list) else ())] if isinstance(diff, dict) else []
+                    if names:       # the tool's own record of what the command changed
                         if moves:
                             done["moved"] = True                # git's doing: not the agent's work, but not what was checked either
                         else:
                             done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:50]
                                              if not os.path.isdir(os.path.join(where, str(n)))]      # a repository inside this one is told as one name
+                    elif command and not isinstance(diff, dict) and not b.get("is_error") and UNDOES.search(_plain(command)) and "up to date" not in _prompt(b.get("content")):
+                        done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                     if found and last_words(command):
@@ -333,6 +339,8 @@ class Session:
                 call["check"] = bool(checks(command))
                 self._shell[str(b.get("id"))] = (command, here, os.path.join(here, os.path.expanduser(into.group(1).strip("\"'"))) if into else here, ts)
             out.append(call)
+        if e.get("isApiErrorMessage"):          # the coding tool's own notice, such as a usage limit: the turn died
+            return out + self._end(ts, "degraded", "error")
         if message.get("stop_reason") in ENDS and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             out += self._end(ts)
         return out
@@ -468,6 +476,9 @@ class Watcher:
                 wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:20]
                 if wrote:
                     event["files"] = [_clean(name, 160) for name in wrote]
+                    told = {c["file"] for c in event.get("tests", ())}
+                    event["tests"] = [*event.get("tests", ()), *({"file": n, "gone": [], "new": [], "skips": 0, "asserts": 0, "settings": 0, "unseen": 1}
+                                                                 for n in event["files"] if TEST_FILE.search(n) and not LEFTOVERS.search(n) and n not in told)]
             if event["event"] in ("run_start", "run_resumed") and event["agent"]:   # a session not yet named keeps the name it has
                 name, n = event["agent"], 1
                 while self.named.setdefault(event["agent"], session) is not session:

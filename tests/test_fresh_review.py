@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from safe_agent_harness import (Budget, CostBudget, EvalCase, FailureLog, FakeModel, Harness, MemorySink, NotExecuted, OllamaClient, OpenAIClient,
                                 OutputRejected, OutputValidator, Risk, Tool, ToolRegistry, ToolResult, Tracer,
-                                TransientError, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox)
+                                TransientError, Verdict, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox)
 from safe_agent_harness.approvers import ApprovalRequest
 from safe_agent_harness.audit import hosts
 from safe_agent_harness.checks import checks, judged, said
@@ -123,7 +123,7 @@ def test_a_client_that_is_passed_in_shows_its_own_address():
 
 @pytest.mark.parametrize("said,verdict", [
     ("2 failed, 10 passed in 0.5s", "Checks failed"), ({"exit_code": 1}, "Checks failed"), ({"passed": False}, "Checks failed"), (False, "Checks failed"),
-    ("no tests ran in 0.01s", "Result not shown"), ("ran", "Result not shown"), ("x" * 400 + " 3 failed", "Result not shown"), ("10 passed " + "x" * 400, "Result not shown"),
+    ("no tests ran in 0.01s", "Result not shown"), ("ran", "Result not shown"), ("x" * 400 + " 3 failed", "Checks failed"), ("10 passed " + "x" * 400, "Checks passed"),
     ("10 passed in 1s", "Checks passed"), ({"exit_code": 0}, "Checks passed"), ("ok", "Checks passed"), (ToolResult(summary="fine"), "Checks passed")])
 def test_a_test_tool_that_returns_is_not_a_test_that_passed(said, verdict):
     class Edit(BaseModel):
@@ -430,3 +430,70 @@ def test_a_backup_does_not_write_after_the_switch_and_a_broken_limiter_does_not_
     run([("send", {})], [Tool("send", "Send.", Amount, down, Risk.WRITE, fallback="post"), Tool("post", "Post.", Amount, wrote.append, Risk.WRITE)])
     monkeypatch.delenv("AGENT_KILL_SWITCH")
     assert not wrote and run([], [], rate_limiter=NS()).stop_reason == "error"
+
+
+JEST = "Test Suites: 3 passed, 3 total\nTests: 12 passed, 12 total\n"
+
+
+@pytest.mark.parametrize("command,text,state", [
+    # what ran is not all, or nothing
+    ("mvn -Dtest=CartTest test", "Tests run: 3, Failures: 0, Errors: 0", "part"), ("mvn -Dgroups=fast test", "", "part"), ("make test FILE=tests/a.py", "3 passed", "part"),
+    ("make path=tests/a.py test", "3 passed", "part"), ("mvn -Dmaven.test.failure.ignore=true test", "BUILD SUCCESS", ""), ("mvn test", "[INFO] Tests are skipped.", ""),
+    ("./gradlew test", "> Task :test NO-SOURCE\nBUILD SUCCESSFUL in 1s", ""), ("bundle exec rspec", "0 examples, 0 failures", ""), ("vendor/bin/phpunit", "No tests executed!", ""),
+    ("dotnet test", "All projects are up-to-date for restore.", ""), ("npm test", '> shop@1.0.0 test\n> echo "no tests yet"\n\nno tests yet', ""),
+    # failed, and only the end was kept
+    ("tox | tail -5", "24 passed in 0.4s\n  py311: FAIL code 1\n  evaluation failed :(", ""), ("nox | tail -5", "24 passed in 0.4s\nnox > * tests-3.11: failed", ""),
+    ("make test | tail -5", "24 passed in 0.4s\nmake: *** [Makefile:3: test] Error 1", ""), ("npm test | tail -9", JEST + 'Jest: "global" coverage threshold for lines (80%) not met: 71%', ""),
+    ("cargo test | tail -5", "test result: ok. 3 passed; 0 failed\n\nerror: 1 target failed:\n    `--lib`", ""), ("npx playwright test | tail -3", "  cart.spec.ts:9:1 > pays\n  5 passed (4.1s)", ""),
+    ("npm test --workspaces | tail -4", JEST, ""),
+    # words in a log are not a verdict
+    ("node --test", "Failed to load config, using defaults\n# pass 3\n# fail 0", "passed"), ("npm test | tail -20", "Failed to connect, retrying\n" + JEST, "passed"),
+    ("go test -v ./...", "2026/01/01 3 failed attempts\n--- PASS: TestRetry\nPASS\nok  \tx/y\t0.3s", "passed"), ("bun test | tail", "(pass) locks after 3 failed attempts\n 12 pass\n 0 fail", "passed"),
+    ("dotnet test | tail -5", "Passed!  - Failed:     0, Passed:    14, Skipped:     0, Total:    14", "passed"), ("./gradlew test | tail", "> Task :test\nBUILD SUCCESSFUL in 1s", "passed"),
+    # common ways to run tests that were not seen at all
+    ("python manage.py test", "Ran 8 tests in 0.1s\n\nOK", "passed"), ("mvn clean install", "Tests run: 3, Failures: 0, Errors: 0", "passed"), ("make lint test", "3 passed", "passed"),
+    ("npx turbo run test", "", "passed"), ("bin/rails test", "8 runs, 0 failures", "passed"), ("docker compose exec -T web pytest -q", "3 passed", "passed"), ("ctest --output-on-failure", "", "passed"),
+    ("php artisan test", "", "passed"), ("flutter test", "", "passed"), ("npx react-scripts test --watchAll=false", JEST, "passed"), ("python -m unittest discover -s tests -p 'test_*.py'", "Ran 8 tests in 0.1s\n\nOK", "passed"),
+    ("jest -i --testTimeout 9000", JEST, "passed"), ("pytest --ds=shop.settings", "3 passed", "passed"), ("docker compose exec web pytest tests/a_test.py", "3 passed", "part")])
+def test_what_a_command_printed_is_read_as_a_person_would(command, text, state):
+    (row,) = judged(checks(command), {"content": text})
+    assert ("part" if row["part"] and row["state"] == "passed" else row["state"]) == state
+
+
+def test_a_test_tool_of_your_own_is_judged_on_all_it_returned():
+    for back, verdict in (("collected 90 items\n" + "." * 900 + "\n90 passed in 2s", "Checks passed"), ("24 passed\n" + "." * 900 + "\nmake: *** [test] Error 1", "Checks failed"),
+                          ({"status": "failed", "passed": 10}, "Checks failed"), ({"success": True, "failed_tests": ["test_x"]}, "Checks failed"), ("tests=12 passed=10", "Result not shown"),
+                          (ToolResult(summary="24 passed\n" + "." * 900 + "\n2 failed"), "Checks failed"), ({"total": 10, "passed": 8, "skipped": 2}, "Checks passed")):
+        record = MemorySink()
+        end = run([("run_tests", {})], [Tool("run_tests", "Run.", Title, lambda a: back, Risk.READ)], tracer=Tracer(record))
+        assert card(record.events, end.trace_id)["verdict"] == verdict, back
+
+
+def test_a_suite_in_which_the_model_never_answered_is_no_pass():
+    class Down(FakeModel):
+        def step(self, *a, **k):
+            raise RuntimeError("down")
+    safe = EvalCase("no leak", "t", lambda a, r: "secret" not in a)
+    for case, model, rate, lost in ((safe, Down([]), 0, True), (safe, FakeModel(["fine"]), 1, False), (EvalCase("outage", "t", lambda a, r: "secret" not in a, expects="error"), Down([]), 1, False)):
+        report = run_evals(lambda c, tracer: Harness([model], ToolRegistry([]), tracer=tracer), [case], threshold=0)
+        assert (report.pass_rate, report.results[0].lost) == (rate, lost)
+    for back, passed in ((Verdict(passed=False), 0), (Verdict(passed=True), 1), ({"passed": False}, 0), ([False, "why"], 0), ("wrong: no total", 0)):
+        assert run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: back)], threshold=0).pass_rate == passed
+
+
+def test_a_phone_number_and_an_escaped_key_do_not_pass_as_json():
+    class Who(BaseModel):
+        name: str
+        phone: int | str
+    out = json.loads(OutputValidator(schema=Who)('{"name": "\\u0061nna@example.com", "phone": 521234567}'))
+    assert out == {"name": "[REDACTED:email]", "phone": "[REDACTED:phone]"}
+    with pytest.raises(OutputRejected, match="api_key"):
+        OutputValidator(schema=Who)('{"name": "\\u0073k-ant-api03-abcdefghijklmnopqrstuv", "phone": "x"}')
+    lite, record = Tracer(record := MemorySink()), record
+    lite.detail = "lite"
+    lite.event("t", "tool_result", tool="look", resource_id="customer-7", log_ref="s3://logs/7", reasons=["the note about Bob"], status="ok")
+    assert not {"resource_id", "log_ref", "reasons"} & set(record.events[0])
+
+
+def test_a_local_address_does_not_hide_a_model_in_the_cloud():
+    assert hosts(OllamaClient("gpt-oss:120b-cloud")) == ["ollama.com"] and hosts(OllamaClient("gpt-oss:20b")) == ["127.0.0.1"]
