@@ -302,7 +302,7 @@ class Session:
                         folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
                         gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1]
                                      and not BUILT.search(n.removeprefix(where + "/"))
-                                     and (SOURCE.search(n.removeprefix(where + "/")) or re.search(GIT + r"rm\s[^;&|\n]*" + re.escape(n), did)))
+                                     and (SOURCE.search(n.removeprefix(where + "/")) or re.search(GIT + r"rm\s[^;&|\n]*" + re.escape(n.rstrip("/").rsplit("/", 1)[-1]) + r"(?![\w.-])", did)))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]

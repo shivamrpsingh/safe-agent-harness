@@ -622,9 +622,11 @@ def paths_removed(command: str) -> list[str]:
     for p in parts(command):
         words = _bare(p)[0]
         git, words = words[:1] == ["git"], words[words[:1] == ["git"]:]
+        at = ""
         while git and words and words[0].startswith("-"):       # git -C folder rm
+            at = words[1] if words[0] == "-C" and len(words) > 1 else at
             words = words[2 if words[0] in ("-C", "-c") else 1:]
-        names = [w for w in words[1:] if not w.startswith("-")]
+        names = [os.path.join(at, w) for w in words[1:] if not w.startswith("-")]
         if words[:1] == ["rm"]:
             out += names
         elif words[:1] == ["mv"] and len(names) > 1 and not re.search(r"(?:^|/)(?:tests?|specs?|__tests__)(?:/|$)|(?:^|/)test_|[._-](?:test|spec)\.", names[-1]):
