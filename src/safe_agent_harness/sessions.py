@@ -142,6 +142,7 @@ class Session:
         self.finished = False       # a sub-agent's own file says when it is done
         self._names: dict[str, str] = {}
         self.calls: dict[str, tuple[str, float, dict]] = {}     # a call with no answer yet: its tool, when, what it names
+        self._before = ""           # the run whose turn was over last
         self.asking = ""            # the tool it has asked permission for
         self.asked = 0.0            # and when
         self.refused = False        # its answer says that a person or a rule said no
@@ -161,14 +162,15 @@ class Session:
         out = [] if self.quiet else [               # a run that went quiet is already told as ended
             self._event("run_end", ts, status=status, stop_reason=stop, steps=self._steps, tokens=self._tokens,
                         dollars=0.0, unresolved=[], fallbacks=[], answer=self._said if status == "ok" else "")]
+        self._before = self.run
         self.run, self.quiet, self.asking, self.calls = "", False, "", {}
         return out
 
     def _wake(self, ts: float) -> list[dict]:
-        """Work on a run that had gone quiet: it is at work again."""
-        if not (self.quiet and self.run):
+        """Work on a run that had gone quiet, or whose turn was over: it is at work again."""
+        if not self.quiet and (self.run or not self._before):
             return []
-        self.quiet = False
+        self.run, self.quiet = self.run or self._before, False
         return [self._event("run_resumed", ts, agent=self.agent, task=self._task, steps=self._steps)]
 
     def at(self, ts: float) -> str:
@@ -288,12 +290,13 @@ class Session:
             return out
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
         mid = str(message.get("id") or e.get("uuid"))
+        if not self.run and mid in self._seen:      # the rest of a reply whose turn is already told as over
+            return out
+        # Work with no new prompt: a background task finished and the agent took it up again. It is the same task,
+        # so what it changed before and what it checks now belong on one card.
         out += self._wake(ts)
         if not self.run:
-            if mid in self._seen:                   # the rest of a reply whose turn is already told as over
-                return out
-            # Work with no new prompt: a background task finished and the agent took it up again.
-            out += self._start(ts, mid, self._task or "Work continued with no new prompt")
+            out += self._start(ts, mid, "Work continued with no new prompt")
         for b in content:
             if not isinstance(b, dict) or b.get("type") not in ("text", "tool_use"):
                 continue            # thinking is not a step

@@ -46,6 +46,17 @@ def step(t, tool_id, name, reply, **args):
     return said(t, f"m{t}", use(tool_id, name, **args)), reply
 
 
+def test_work_taken_up_again_after_a_wait_is_the_same_task(shop):
+    code = str(shop.folder / "total.py")
+    shop(*step(2, "a", "Edit", answer(3, "a", patch=["-x = 1", "+x = 2"], path=code), file_path=code),
+         said(4, "m4", {"type": "text", "text": "The tests run in the background."}, stop="end_turn"),
+         rec("user", 5, message={"role": "user", "content": "<task-notification>finished</task-notification>"}, origin={"kind": "task"}))
+    c, events = shop(*step(6, "b", "Bash", answer(7, "b", "9 passed"), command="pytest -q"))
+    assert (c["verdict"], c["files"], len(tasks(events))) == ("Checks passed", ["total.py"], 1)
+    c, events = shop(rec("user", 8, message={"role": "user", "content": "Now the tax"}, origin={"kind": "human"}))
+    assert (c["asked"], c["files"], len(tasks(events))) == ("Now the tax", [], 2)
+
+
 def test_a_pass_is_only_told_as_one_when_it_covers_the_work(shop):
     code, tests = str(shop.folder / "total.py"), str(shop.folder / "tests/test_total.py")
     c, _ = shop(*step(2, "a", "Edit", answer(3, "a", patch=["-x = 1", "+x = 2"], path=code), file_path=code))
