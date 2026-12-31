@@ -310,7 +310,8 @@ def test_another_calls_answer_does_not_close_an_open_question():
     ({"test_file": "tests/test_login.py"}, False), ({"test_name": "a.py::test_x"}, False), ({"command": "pytest -m smoke"}, False),
     ({"command": ["pytest", "tests/test_login.py"]}, False), ({"cmd": ["pytest", "-k", "login"]}, False), ({"args": "-k login"}, False),
     ({"args": "tests/test_login.py -q"}, False), ({"argv": ["-k", "login"]}, False), ({"args": "-q"}, True), ({"command": ["pytest", "-q"]}, True),
-    ({"command": "./run_tests.sh tests/test_login.py"}, False), ({"test_path": "tests/unit"}, False), ({"command": "./run_tests.sh"}, True), ({"command": "python -u run_tests.py"}, True), ({"command": "python -u run.py tests/test_a.py"}, False),
+    ({"command": "./run_tests.sh tests/test_login.py"}, False), ({"test_path": "tests/unit"}, False), ({"command": "./run_tests.sh"}, True), ({"command": "python -u run_tests.py"}, True), ({"command": "CI=1 python run_tests.py"}, True), ({"command": "./run_tests.sh -k login"}, False),
+    ({"config_file": "vitest.config.ts"}, True), ({"command": "python -u run.py tests/test_a.py"}, False),
     ({"command": "python manage.py test"}, True), ({"name": "all tests"}, True),
     ({"config": "jest.config.js"}, True), ({"path": "./tests/"}, True)])
 def test_a_test_tool_told_what_to_run_is_a_part(args, whole):
@@ -333,3 +334,9 @@ def test_a_guess_at_the_file_name_stays_out_when_it_could_be_wrong():
     c = _task(*_ran("run_tests"), *_ran("edit_file", old="README.md", new="GUIDE.md", where="src/a.py"))
     assert c["level"] == "warn"
     assert "ann@" not in repr(_task(*_ran("create_ticket", assignee="ann@example.com"), *_ran("run_tests")))
+
+
+@pytest.mark.parametrize("tool, args", [("update_record", {"name": "api.example.com"}), ("write_todos", {"todos": ["a"]}), ("update_profile", {"theme": "editor.dark"})])
+def test_a_tool_that_changes_no_file_leaves_a_good_card_good(tool, args):
+    c = _task(*_ran("edit_file", path="a.py"), *_ran("run_tests"), *_ran(tool, **args))
+    assert c["level"] == "good"
