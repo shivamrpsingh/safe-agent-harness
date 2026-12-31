@@ -279,8 +279,8 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
         if aside(where):
             if not folder or not re.search(rf"(?:^|\s){re.escape(folder)}(?:/|\s|$)", only):
-                if c.get("tests"):
-                    elsewhere[where] = (state, began)
+                if c.get("tests") and (state == "failed" or state == "passed" and not c.get("part") or where not in elsewhere):
+                    elsewhere[where] = (state, began)       # a part that passes there does not take back a failure
                 return
             where = folder              # cd /tmp && pytest /the/project/tests
         row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "bad": -1, "failed": set(), "beside": False, "broke": False})
@@ -354,7 +354,7 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
                 checked(c, str(c.get("state") or ""), began)
             if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
-                of_tests = "test" in tool.lower()
+                of_tests = bool(re.search("jest|test", tool, re.IGNORECASE))
                 one = _chosen(args, folder) if of_tests else ""
                 checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
                         "" if broke else str(e["check"]) if ok and "check" in e else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)

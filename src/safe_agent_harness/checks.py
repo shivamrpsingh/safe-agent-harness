@@ -66,12 +66,13 @@ IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b", re.IGNORECASE | re.MULTILINE)
 TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b", re.IGNORECASE | re.MULTILINE)
+COLOUR = re.compile(r"\x1b\[[\d;]*[A-Za-z]")
 # How a test program words its own result. Beside a clean total, other lines about failures are a log, a commit or a name.
 TOTAL_LINE = re.compile(r"(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ \t,]+(?:tests?|specs?|suites?|checks?|cases?|examples?|runs?|assertions?|passed|passing|fail(?:ed|ing|ures?)?|errors?|errored|skipped|problems?|crashed|broken|interrupted|timed out|flaky|deselected|x?failed)\b"
                         r"|\d+[ \t]*(?:/|of)[ \t]*\d|(?:tests?|specs?|suites?|files|summary|total|results?|found|ran|executed|cancelled|fail(?:ed|ures?)?|errors?)\b)", re.IGNORECASE)
 SURE = re.compile(r"[ \t]*(?:(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS)|.*\bthreshold\b", re.IGNORECASE)
 # How a build says that it broke.
-BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |^\*\*\* .*\bError [1-9]"
+BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |^(?:\S*make\S*: )?\*\*\* .*\bError [1-9]"
                    r"|\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
@@ -99,8 +100,8 @@ BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error|red(?=\W*\Z))\b(?![
 GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
                          r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
 # A tool of your own that is a check: run_tests, npm_test, lint, build_project. Not verify_customer, build_report or book_test_drive.
-CHECK_TOOL = re.compile(r"(?:^|__)(?:(?:run|execute|exec|do|npm|yarn|pnpm|go|cargo|make|all|the|unit|e2e|integration|project|smoke|regression|backend|frontend|api|web|ui)_?)*"
-                        r"(?:tests?|pytest|jest|vitest|lint(?:er)?|type_?check(?:er)?|build|verify|checks?)(?:_?(?:suites?|runner|run|all|code|project|app|repo|files?|changes?|unit|e2e))*$", re.IGNORECASE)
+CHECK_TOOL = re.compile(r"(?:^|__)(?:(?:run|execute|exec|do|npm|yarn|pnpm|go|cargo|make|all|the|unit|e2e|integration|project|smoke|regression|backend|frontend|api|web|ui)[_-]?)*"
+                        r"(?:tests?|pytest|jest|vitest|lint(?:er)?|type[_-]?check(?:er)?|build|verify|checks?)(?:[_-]?(?:suites?|runner|run|all|code|project|app|repo|files?|changes?|unit|e2e))*$", re.IGNORECASE)
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
 BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
@@ -443,9 +444,10 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
         maybe_some = " ".join(doubt) if tests and not only else ""
         out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or maybe_some or IN_TESTS.search(folder + "/")),
                     "only": (only or maybe_some)[:120], **({"doubt": True} if maybe_some else {}), "_out": p.out, "_after": after, "_own": own and not ignores, "_sifted": sifted, "_tail": tail, "_next": line[n + 1].words[:1] if after[0] == "&&" and n + 1 < len(line) else [], "_soft": "--if-present" in words,
-                    "_asks": n + 1 < len(line) and (after[0] == ";" and any("$?" in w for w in line[n + 1].words) or bool(piped) and len(line) > n + len(piped) + 1
-                                                    and any(re.search(r"PIPESTATUS\[0\]|pipestatus\[1\]", w) for w in line[n + len(piped) + 1].words)),
-                    "_fixes": any(FIXES.match(w) for w in words), "_at": n})
+                    "_fixes": any(FIXES.match(w) for w in words), "_at": n,
+                    # the command after it, and the last one, prints how it ended: npm run build; echo "exit: $?"
+                    "_asks": len(line) == n + len(piped) + 2 and line[-2].after == ";" and line[-1].words[:1] in (["echo"], ["printf"])
+                             and bool(re.search(r"PIPESTATUS\[0\]|pipestatus\[1\]" if piped else r"\$\?", " ".join(line[-1].words)))})
     return out
 
 
@@ -476,14 +478,14 @@ def _text(block: dict) -> str:
     content = block.get("content")
     if isinstance(content, list):
         content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
-    return str(content or "")
+    return COLOUR.sub("", str(content or ""))
 
 
 def said(text: str, status: str | None = None, cut: bool = False) -> str:
     """How a check of your own came out: "passed", "failed", or "" when what it returned does not say. A
     function that returns is not a test that passed: many return "2 failed" or an exit code. `status` is
     the word of a ToolResult, and `cut` says that the text is not all of it."""
-    text = GOOD_LINE.sub("", text.replace("\\n", "\n"))      # inside JSON a new line is two signs
+    text = GOOD_LINE.sub("", COLOUR.sub("", text).replace("\\n", "\n"))      # inside JSON a new line is two signs
     passed = PASSED.search(text) or GO_PASSED.search(text)
     counts = [(int(m[1] or m[3]), int(m[2] or m[4])) for m in COUNTS.finditer(text)]
     totals, done, left = ([int(n) for n in re.findall(rf"\b(?:{word})[\"']?\s*[:=]\s*(\d{{1,7}})\b(?![ \t]+(?:passed|failed|skipped)\b(?!\s*[=:]))", text)]
@@ -531,7 +533,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     if of_tests and len(of_tests) < len(found):           # a lint beside the tests does not answer for them
         other_bad = FAILED.search(TESTS_FAILED.sub("", plain))
     else:
-        other_bad = bad or not of_tests and BROKE.search(text)
+        other_bad = bad or not of_tests and BROKE.search(re.sub(r"^[>$] .*$", "", text, flags=re.MULTILINE))       # not the script that npm shows first
     out = []
     for c in found:
         go = c["name"].startswith("go ")
@@ -543,11 +545,11 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             passed_words = None         # the last package passed, and what the ones above it said is cut off
         alone = len(of_tests) == 1 if c["tests"] else len(found) == 1       # whose words they are is known
         beside = False
-        exit_told = re.search(r"(?<!\d)(\d{1,3})\D{0,3}\Z", text) if c["_asks"] and len(found) == 1 and not c["tests"] else None
+        exit_told = re.search(r"(?:^|[ \t=:])(\d{1,3})[ \t\"'.]*\s*\Z", text, re.MULTILINE) if c["_asks"] and len(found) == 1 and not c["tests"] else None
         if unknown:
             state = ""
-        elif not c["tests"] and not c["_soft"] and first and any(
-                o["tests"] and o["_at"] > c["_at"] and all(a == "&&" for a in c["_after"][:o["_at"] - c["_at"]]) for o in found):
+        elif not c["tests"] and not c["_soft"] and first and all(o["_at"] > c["_at"] for o in of_tests) and any(
+                all(a == "&&" for a in c["_after"][:o["_at"] - c["_at"]]) for o in of_tests):
             state = "passed"            # lint && tests: the tests ran, so the lint before them ended well
         elif exit_told:
             state = "failed" if int(exit_told[1]) else "passed"

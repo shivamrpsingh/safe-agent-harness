@@ -811,6 +811,12 @@ JEST = "Test Suites: 3 passed, 3 total\nTests:       20 passed, 20 total\n"
     ("npx tsc --noEmit; echo \"exit: $?\"", "exit: 2", "failed"),
     ("npm run lint && npm test 2>&1 | tail", JEST, "passed"),
     ("npm run lint; npm test 2>&1 | tail", JEST, ""),
+    ("npm run build; exit $?", "\u2713 built in 1.42s", ""),
+    ("npm run lint; echo $?; git status --porcelain | wc -l", "1\n0", ""),
+    ("npm run build 2>&1 | tail -3; echo ${PIPESTATUS[0]}", "done in 3s\n1", "failed"),
+    ("npm run build | tail -20", "> shop@1.0.0 build\n> tsc -p . || exit 1\n", ""),
+    ("make build 2>&1 | tail -5", "make: *** [Makefile:2: build] Error 1", "failed"),
+    ("npx mocha --color | tail -20", "\x1b[32m  5 passing\x1b[0m\n\x1b[31m  1 failing\x1b[0m", "failed"),
 ])
 def test_only_the_words_of_the_program_decide(command, text, state):
     assert one(command, text) == state
@@ -827,6 +833,11 @@ def cart(*steps):
     return card(events + [{"event": "run_end", "trace_id": "r", "ts": t + 1, "status": "ok"}], "r")
 
 
+def test_a_lint_that_failed_is_not_saved_by_tests_that_ran_before_it():
+    rows = judged(checks("pytest tests/unit; ruff check . && pytest tests/e2e"), {"content": "5 passed in 0.2s\nFound 1 error.", "is_error": True})
+    assert [r["state"] for r in rows if r["name"] == "ruff check"] != ["passed"]
+
+
 def test_an_old_failure_is_settled_or_told_as_old():
     bad, good = ("error: could not compile\n1 failed", True), JEST
     for first, then in (("cargo check", "cargo test"), ("mvn test", "mvn verify"), ("./gradlew test", "./gradlew build"), ("npx tsc --noEmit", "npm run typecheck && npm test")):
@@ -836,11 +847,12 @@ def test_an_old_failure_is_settled_or_told_as_old():
     assert cart(("npm test", *bad))["verdict"] == "Checks failed" and cart(("mvn verify", *bad), None, ("mvn test", good))["level"] == "warn"
     assert cart(("npm test", good), ("npx tsc --noEmit | tail", ""))["verdict"] == "Tests passed, but another result was not shown"
     assert cart(("npm test", good), ("cd /tmp/copy && npm test", "2 failed", True))["open"] == ["The last tests in a temporary folder failed: /tmp/copy"]
+    assert cart(("npm test", good), ("cd /tmp/copy && npm test", "2 failed", True), ("cd /tmp/copy && npx jest a.test.js", JEST))["level"] == "warn"
 
 
 def test_a_tool_of_the_business_is_not_a_test():
     from safe_agent_harness.checks import CHECK_TOOL
-    for name in ("run_tests", "test", "pytest", "runTests", "mcp__ide__run_unit_tests", "npm_test", "lint", "typecheck", "type_check", "build", "build_project", "verify", "test_runner", "backend_tests"):
+    for name in ("run_tests", "test", "pytest", "runTests", "mcp__ide__run_unit_tests", "npm_test", "lint", "typecheck", "type_check", "build", "build_project", "verify", "test_runner", "backend_tests", "run-tests", "type-check", "mcp__ci__run-tests", "run_jest"):
         assert CHECK_TOOL.search(name), name
     for name in ("verify_customer", "build_report", "build_invoice", "book_test_drive", "order_blood_test", "latest", "check_balance", "verify_address"):
         assert not CHECK_TOOL.search(name), name
