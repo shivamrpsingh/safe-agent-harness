@@ -17,7 +17,12 @@ from pydantic import BaseModel, ValidationError
 
 
 class OutputRejected(Exception):
-    """Raised by an output validator to block a response."""
+    """The answer must not go out. `fixable` when another try could put it right: a wrong
+    format is, a leaked secret is not."""
+
+    def __init__(self, message: str, fixable: bool = False):
+        super().__init__(message)
+        self.fixable = fixable
 
 
 # ---------------------------------------------------------------- P5
@@ -135,8 +140,12 @@ class OutputValidator:
         if self.schema is not None:
             try:
                 self.schema.model_validate(json.loads(text))
-            except (json.JSONDecodeError, ValidationError) as e:
-                raise OutputRejected(f"schema check failed: {e}") from e
+            except json.JSONDecodeError as e:
+                raise OutputRejected(f"schema check failed: not JSON: {e}", fixable=True) from e
+            except ValidationError as e:        # where and why, without repeating the values
+                wrong = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'the answer'}: {x['msg']}"
+                                  for x in e.errors(include_url=False)[:10])
+                raise OutputRejected(f"schema check failed: {wrong}", fixable=True) from e
         if self.redact_kinds != []:
             text, _ = redact(text, self.redact_kinds)
         return text

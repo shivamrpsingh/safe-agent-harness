@@ -115,7 +115,7 @@ On rejection the harness degrades with "failed a safety check".
 **API:** `Tracer(sink=callable)` — default goes to Python logging (`safe_agent_harness` logger).
 `MemorySink` for tests. `FailureLog(path="failures.jsonl")` for the feedback loop.
 Events: `run_start`, `run_resumed`, `model_step`, `tool_call`, `tool_result`, `tool_failed`, `tool_fallback`,
-`args_rejected`, `idempotency_rejected`, `approval_requested`, `approval_granted`, `approval_denied`,
+`args_rejected`, `idempotency_rejected`, `tool_blocked`, `approval_requested`, `approval_granted`, `approval_denied`,
 `tool_submitted`, `reconciled`, `outcome_unknown`, `injection_suspected`, `stalled`,
 `verification_passed`, `verification_failed`, `model_failed`, `degraded`, `run_end`.
 Every event is redacted (emails, card numbers, keys) before it reaches the sink; pass

@@ -27,6 +27,7 @@ SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\
 ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
 
 EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
+ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
@@ -229,6 +230,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     files: dict[str, float] = {}            # a changed file -> when it was last changed, as a place in `mine`
     checks: dict[tuple[str, str], dict] = {}        # a check in a folder -> how it stands
     waiting: dict[Any, list[tuple[int, dict]]] = {}     # calls with no answer yet
+    asking: dict[str, tuple[str, str]] = {}     # an agent -> the tool a person has not answered for, in words
+    unnamed, flagged = 0, []                    # changes whose file was not recorded; pages that gave orders
     sent: list[str] = []
     models: list[str] = []
     ended: dict[str, dict | None] = dict.fromkeys(family)
@@ -261,6 +264,13 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 
     for i, e in enumerate(mine):
         kind = e["event"]
+        if kind == "approval_requested":
+            asking[e["trace_id"]] = str(e.get("tool")), str(e.get("undo") or "")
+        elif kind in ("approval_granted", "approval_denied", "model_step", "run_end") or \
+                kind.startswith("tool_") and asking.get(e["trace_id"], ("",))[0] == str(e.get("tool")):
+            asking.pop(e["trace_id"], None)
+        if kind == "injection_suspected":
+            flagged.append(str(e.get("tool")))
         if kind == "run_end":
             ended[e["trace_id"]] = e
         elif kind == "run_resumed":
@@ -287,14 +297,18 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
-                changed(args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("file"), i)
+                path = args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("file")
+                changed(path, i)
+                unnamed += not path and not e.get("files")
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
                 checked(c, str(c.get("state") or ""), began)
             if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
-                checked({"name": tool.replace("_", " "), "tests": "test" in tool.lower()}, "" if broke else "passed" if ok else "failed", began, broke)
+                # a path to one file or one test, as in `pytest tests/test_login.py`: only a part
+                one = next((v for v in map(str, args.values()) if ONE_TEST.search(v)), "")
+                checked({"name": tool.replace("_", " "), "tests": "test" in tool.lower(), "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -338,7 +352,16 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     else:
         level, verdict = "good", "Checks passed" if states == {"passed"} else "Tests passed"
 
-    still = [*weaker]
+    if unnamed and level == "good":
+        level, verdict = "warn", "Passed, but not every changed file is known"
+    if asking and level != "bad":
+        level, verdict = "warn", "Waiting for your answer"
+    names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}
+    still = [f"{names.get(rid, 'An agent')} asks to run {tool.replace('_', ' ')}" + (f". To undo it later: {undo}" if undo else "") for rid, (tool, undo) in asking.items()]
+    still += weaker
+    if unnamed:
+        still.append(f"{_n(unnamed, 'change')} whose file name was not recorded")
+    still += [f"What {tool.replace('_', ' ')} read contained orders for the agent. It was passed on marked as data" for tool in dict.fromkeys(flagged)]
     if of_tests == {"passed"} and missed:
         still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
     if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):

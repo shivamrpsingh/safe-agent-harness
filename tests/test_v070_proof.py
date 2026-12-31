@@ -259,3 +259,37 @@ def test_only_a_command_that_sends_or_deletes_is_told_as_one():
         assert outward(command), command
     for command in ("cat > a.py <<'EOF'\nrm -rf x\ngit push\nEOF", "git commit -m 'deploy; git push'", "grep -rn deploy src", "gh release list", "cat deploy.md", "python -c 'print(\"git push\")'", "pytest -k deploy"):
         assert not outward(command), command
+
+
+def e(ts, run, event, **more):
+    return {"ts": ts, "trace_id": run, "event": event, **more}
+
+
+def _task(*steps, end=True):
+    made = [e(0, "a", "run_start", agent="releaser", task="release it")]
+    made += [e(i + 1, "a", kind, **data) for i, (kind, data) in enumerate(steps)]
+    return card([*made, *([e(99, "a", "run_end", status="ok", answer="done")] if end else [])], "a")
+
+
+def _ran(tool, **args):
+    return [("tool_call", {"tool": tool, "args": args}), ("tool_result", {"tool": tool, "status": "ok"})]
+
+
+def test_an_open_question_is_the_first_thing_the_card_says():
+    asked = ("approval_requested", {"tool": "deploy", "undo": "deploy the previous build"})
+    c = _task(*_ran("run_tests"), asked, end=False)
+    assert (c["verdict"], c["level"]) == ("Waiting for your answer", "warn")
+    assert c["open"][0] == "releaser asks to run deploy. To undo it later: deploy the previous build"
+    assert "asks to run deploy" in c["markdown"]
+    assert _task(*_ran("run_tests"), asked, ("approval_denied", {"tool": "deploy"}))["level"] == "good"
+
+
+def test_your_own_test_tool_on_one_file_is_only_a_part():
+    assert _task(*_ran("run_tests", path="tests/test_login.py"))["verdict"] == "Only part of the tests passed"
+    assert _task(*_ran("run_tests", path="tests/"))["level"] == "good"
+
+
+def test_a_change_with_no_file_name_and_a_page_with_orders_are_said():
+    c = _task(*_ran("edit_file"), *_ran("run_tests"), ("injection_suspected", {"tool": "read_page"}))
+    assert c["level"] == "warn" and "1 change whose file name was not recorded" in c["open"]
+    assert any("read page read contained orders" in x for x in c["open"])

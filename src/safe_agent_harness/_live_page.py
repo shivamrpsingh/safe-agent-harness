@@ -487,6 +487,11 @@ function reduce(r, e) {
     case "env_blocked":
       row(r, e, "bad", "Blocked: " + t + " is not available in " + e.env, "The tool did not run.");
       move(r, e, t, "blocked", "Not available in " + e.env); at(r, "gate", "Blocked"); break;
+    case "tool_blocked":
+      row(r, e, "bad", "Blocked by a rule: " + t, e.reason);
+      move(r, e, t, "blocked", e.reason); at(r, "gate", "Blocked"); break;
+    case "after_tool_error":
+      row(r, e, "warn", "The result of " + t + " was used as it came", e.error); break;
     case "preflight_failed":
       row(r, e, "bad", "The agent's own audit found blocking problems", (e.findings || []).join(", ")); break;
     case "run_error":
@@ -1070,7 +1075,7 @@ function hopsOf(r, e, st, mine) {
       st.checked = !(e.tool_calls || []).length;
       return st.checked ? [...hops, ["loop:model>checks"]] : hops;    // an answer goes to the checks
     }
-    case "approval_denied": case "args_rejected": case "idempotency_rejected": case "unknown_tool":
+    case "approval_denied": case "args_rejected": case "idempotency_rejected": case "unknown_tool": case "tool_blocked":
       return mine ? [["loop:model>gate"], ["loop:model>gate", true]] : [];
     case "tool_call": return mine ? [["loop:model>gate"], ["loop:gate>tool"], ["loop>t:" + e.tool]] : [];
     case "tool_result": case "tool_failed":

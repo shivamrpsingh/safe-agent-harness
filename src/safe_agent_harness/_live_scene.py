@@ -209,7 +209,7 @@ const ICON = {
 // Which drawing each event of the harness gets. The self-check fails when a kind is missing.
 const KIND = {
   run_start: "start", run_resumed: "start", model_step: "model", model_failed: "alert", model_fallback: "swap",
-  model_routed: "up", route_error: "alert", model_skipped: "swap", tool_skipped: "stop", env_blocked: "stop",
+  model_routed: "up", route_error: "alert", model_skipped: "swap", tool_skipped: "stop", env_blocked: "stop", tool_blocked: "gate", after_tool_error: "alert",
   preflight_failed: "stop", run_error: "alert", monitor_error: "alert", eval: "check", correction_suggested: "fix",
   correction_applied: "fix", correction_rejected: "fix", decision_requested: "wait", decision_made: "gate",
   args_rejected: "gate", idempotency_rejected: "gate", approval_requested: "wait", approval_granted: "gate",
@@ -232,10 +232,10 @@ const FLOW = [
   ["ask", "Asked", "start", ["run_start", "run_resumed"]],
   ["model", "Model", "model", ["model_step", "model_failed", "model_fallback", "model_routed", "route_error", "model_skipped", "degraded"]],
   ["gate", "Gate", "gate", ["approval_requested", "approval_granted", "approval_denied", "approver_error", "args_rejected",
-                            "idempotency_rejected", "unknown_tool", "decision_requested", "decision_made", "env_blocked",
+                            "idempotency_rejected", "unknown_tool", "decision_requested", "decision_made", "env_blocked", "tool_blocked",
                             "preflight_failed"]],
   ["tools", "Tools", "read", ["tool_submitted", "tool_call", "tool_skipped", "tool_result", "tool_failed", "tool_fallback", "reconciled",
-                              "reconcile_error", "outcome_unknown", "injection_suspected"]],
+                              "reconcile_error", "outcome_unknown", "injection_suspected", "after_tool_error"]],
   ["checks", "Checks", "check", ["eval", "verification_failed", "verification_passed", "monitor_error", "stalled",
                                  "output_redacted", "output_blocked",
                                  "correction_suggested", "correction_applied", "correction_rejected"]],
@@ -244,7 +244,7 @@ const FLOW = [
 const stageOf = (ev) => (FLOW.find((f) => f[3].includes(ev)) || FLOW[1])[0];
 // The events the counts below already speak for. Trouble of any other kind is told in its own words.
 const COUNTED = new Set(["tool_failed", "tool_result", "tool_skipped", "outcome_unknown", "approval_requested", "approval_denied",
-                         "args_rejected", "idempotency_rejected", "unknown_tool", "eval", "model_fallback", "model_routed",
+                         "args_rejected", "idempotency_rejected", "unknown_tool", "tool_blocked", "eval", "model_fallback", "model_routed",
                          "decision_requested", "correction_suggested", "correction_applied", "correction_rejected"]);
 function tally(r) {                        // what happened in a run, counted from its own recorded events
   const ev = (...names) => r.events.filter((e) => names.includes(e.event)).length;
@@ -263,7 +263,7 @@ function tally(r) {                        // what happened in a run, counted fr
            retried: r.events.some((e) => e.event === "verification_failed" && e.retrying),
            unknown: new Set(r.events.filter((e) => e.event === "outcome_unknown").map((e) => e.key || e.tool)).size,
            approved: ev("approval_granted"),
-           refused: ev("approval_denied", "args_rejected", "idempotency_rejected", "unknown_tool"),
+           refused: ev("approval_denied", "args_rejected", "idempotency_rejected", "unknown_tool", "tool_blocked"),
            passed, flagged: r.evals.length - passed, fixed: ev("correction_applied"),
            backup: ev("model_fallback"),      // only this means a backup answered; a model passed over answered nothing
            moved: r.events.filter((e) => e.event === "model_routed" && e.direction === "up").length };

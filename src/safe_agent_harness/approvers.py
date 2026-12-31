@@ -12,7 +12,7 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
-Approver = Callable[..., bool]
+Approver = Callable[..., "bool | str"]
 
 
 class ApprovalRequest(BaseModel):
@@ -40,15 +40,15 @@ def accepts_request(fn: Callable) -> bool:
     return len(positional) >= 3
 
 
-def ask(approver: Callable, tool: str, args: dict, request: ApprovalRequest | None) -> bool:
+def ask(approver: Callable, tool: str, args: dict, request: ApprovalRequest | None) -> bool | str:
     """Call an approver with or without the request, whichever it accepts.
 
-    Only `True` approves. A string, a number, or the coroutine of an `async def` approver
-    is a no, so a mistake in an approver cannot run an irreversible action.
+    Only `True` approves. A string is a no that says why, and the agent is told. Anything
+    else, such as a number or the coroutine of an `async def` approver, is a plain no, so a
+    mistake in an approver cannot run an irreversible action.
     """
-    if accepts_request(approver):
-        return approver(tool, args, request) is True
-    return approver(tool, args) is True
+    said = approver(tool, args, request) if accepts_request(approver) else approver(tool, args)
+    return said if said is True or isinstance(said, str) else False
 
 
 def deny_all(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
@@ -85,7 +85,7 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
 
     Example: policy_approver({"refund": lambda a: a["amount"] <= 50}, escalate=cli_approver)
     """
-    def approve(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
+    def approve(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool | str:
         rule = rules.get(tool)
         try:
             if rule and rule(args):
