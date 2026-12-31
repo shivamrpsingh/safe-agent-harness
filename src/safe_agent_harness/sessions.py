@@ -110,8 +110,8 @@ def _written(folder: str, tops: dict[str, str], wait: float = 2.0) -> list[tuple
     Only the list of names is asked of git. `status` and `log` would run programs named in the repository's own settings."""
     def git(*args: str) -> str:
         return subprocess.run(["git", "-c", "core.fsmonitor=false", *args], capture_output=True, encoding="utf-8", errors="replace",
-                              timeout=wait, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
-    found = []
+                              timeout=max(.01, until - time.monotonic()), check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+    found, until = [], time.monotonic() + wait
     try:
         if folder not in tops:
             tops[folder] = git("-C", folder, "rev-parse", "--show-toplevel").strip()
@@ -294,7 +294,7 @@ class Session:
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                         # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
-                        gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(re.sub(r"[^\w./\\-]", "x", n))
+                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
