@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .core import UNFINISHED, FailureLog, Harness, MemorySink, Tracer
+from .core import FailureLog, Harness, MemorySink, Tracer, unfinished
 from .models import FakeModel
 
 
@@ -354,7 +354,7 @@ class Judge:
         out = self.model.step(self.system, [{"role": "user", "content": f"<run>{record}</run>"}], [])
         cost = {"tokens": int(out.get("tokens") or 0), "dollars": float(out.get("dollars") or 0),
                 "judge": self.version}
-        if out.get("stop") in UNFINISHED:
+        if unfinished(out.get("stop")):
             return Verdict(passed=False, undecided=True, about=self.about, **cost, reasons=[
                 f"the judge's reply was not whole ({out['stop']}): give it a higher max_tokens"])
         text = out.get("text") or ""

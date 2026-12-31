@@ -67,20 +67,28 @@ def allow_all(tool: str, args: dict, request: ApprovalRequest | None = None) -> 
     return True
 
 
+def _line(text: str) -> str:
+    """One short line: what a task or a tool says must not move the cursor or look like the question."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+    return line if len(line) <= 500 else line[:500] + "..."
+
+
 def cli_approver(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool:
-    """Ask in the terminal. Anything but 'y' denies."""
-    lines = [f"\nApprove {tool}({args})?"]
+    """Ask in the terminal. Anything but 'y' denies. What will run is shown last, next to the answer."""
+    lines = [""]
     if request is not None:
         if request.task:
-            lines.append(f"  Task:         {request.task}")
+            lines.append(f"  Task:         {_line(request.task)}")
         if request.description:
-            lines.append(f"  What it does: {request.description}")
+            lines.append(f"  What it does: {_line(request.description)}")
         for step in request.recent:
-            lines.append(f"  Earlier step: {step}")
+            lines.append(f"  Earlier step: {_line(step)}")
         if request.untrusted:
             lines.append("  Careful:      the agent has read text from outside, which may have "
                          "asked for this")
-        lines.append(f"  Undo:         {request.undo or 'not stated'}")
+        lines.append(f"  Undo:         {_line(request.undo or 'not stated')}")
+    shown = "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(args))      # all of it, however long
+    lines.append(f"Approve {tool}({shown})?")
     try:
         answer = input("\n".join(lines) + "\n[y/N] ")
     except EOFError:
@@ -111,8 +119,11 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
             said = rule(args) if rule else False
             if said and isinstance(said, str):      # words are a no, as they are from an approver
                 why = f"the approval rule for {tool} returned text, and only True approves: {said}"
-            elif said:
+            elif said is True:
                 return True
+            elif said:                      # an `async def` rule, or a result such as (False, "why")
+                why = f"the approval rule for {tool} returned a {type(said).__name__}, and only True approves"
+                getattr(said, "close", bool)()      # a coroutine that nobody will run
         except NotTaken as e:
             # after a person's no, do not suggest a way round it
             why = str(e) if escalate is deny_all else str(e).split(". Send")[0]

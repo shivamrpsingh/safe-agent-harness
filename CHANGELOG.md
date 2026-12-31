@@ -101,6 +101,16 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **The approver sees what will run**, defaults and hidden fields included, under each field's name and its alias. Before, a rule such as `amount <= 50` could approve a call whose missing amount became 900.
 - **Rules and approvers see every name the model sent, and whether the tool takes it.** The harness finds out by checking the call again without it. A name that counts, such as `amount_cents` for a tool that turns it into `amount`, shows the value that was sent. One that changes nothing is labelled so, and a rule that decides by it raises: the call is refused or a person is asked, and the model is told which name to leave out.
 - **To change in your approval rules.** A rule now gets every argument, so an optional one that was not sent arrives as its default, often `None`: write `(a.get("discount") or 0) <= 10`, not `a.get("discount", 0) <= 10`, and do not test for a missing name. Dates, durations and addresses arrive as text. A rule that breaks still asks a person, and the agent and the trace are now told what broke. A web address gets a final slash. A rule that returns text no longer approves, so end `a["amount"] <= 50 and a["ticket"]` with `bool(...)`.
+- **Only `True` approves.** A rule that returned `(False, "over 50")`, a dict, or an `async def` rule used to approve everything. End a rule that returns a match or a number with `bool(...)`.
+- **One idempotency key acts once, also from two threads.** Before, both could pay while the first waited for approval.
+- **An argument sent under two of its names is refused.** With `extra="allow"`, the approver could see one amount and the tool pass on the other.
+- **The question in the terminal cannot be faked.** Control characters and line breaks in a task or a tool's words are taken out, and what will run is shown last.
+- **`resume` repeats no call that ran**, also after a stop at a limit, and what was spent is kept. A run that stopped at its limit stops there again.
+- **Waits at the same moment are taken off the clock once**, so helpers cannot stretch the lead's time limit.
+- **A reply counts as whole only when the provider says so.** `error`, `abort`, `failed`, `cancelled` and words nobody knows end the run as `truncated`. If your own client returns a `stop`, use one of the words in `core.WHOLE`.
+- **`model_hosts` reads the address inside a client you pass in.** An `OllamaClient(client=...)` whose address cannot be read needs `host=`.
+- **A green proof card needs proof.** A test tool of your own that returns "2 failed" or an exit code is no longer a pass, and one whose result does not say is "not shown". A test command with an option that is not known to be harmless reads "maybe not all the tests".
+- **The kill switch also stops an action that was approved after it was set.**
 - **`trace lite` keeps arguments out of the open points too.** `run_end` names the tool and what kind of point is open; the result your code gets is unchanged.
 - **To change in your own classes.** A `RateLimiter` gets the user id as text. A conversation is kept under `SessionMemory.key(user_id, session_id)`.
 - **A run stopped by the cost of an action says that the action happened.** Before, it said "nothing yet".

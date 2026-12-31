@@ -147,6 +147,7 @@ is no code for them here.
 
 ```python
 def tests_first(tool, args, view):              # 1.4: no deploy before the tests passed
+    # `ok` is what run_tests says: let it return ToolResult(status="failed") when a test fails
     passed = any(c["tool"] == "run_tests" and c["ok"] for c in view["calls"])
     return None if tool != "deploy" or passed else "run the tests first"
 

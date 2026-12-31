@@ -357,7 +357,9 @@ class OpenAIClient:
             kwargs["reasoning"] = {"effort": self.effort}
         resp = self.client.responses.create(**{**kwargs, **self.params})
         items = [_as_dict(item) for item in _field(resp, "output") or []]
-        why = _field(_field(resp, "incomplete_details"), "reason")
+        why, status = _field(_field(resp, "incomplete_details"), "reason"), _field(resp, "status")
+        if not why and status not in (None, "completed"):       # failed, cancelled, or incomplete without a reason
+            why = str(status)
         text, calls = "", []
         for item in items:
             if item.get("type") == "function_call":
@@ -412,9 +414,11 @@ class OllamaClient:
 
     api = "ollama"
 
-    def __init__(self, model: str, client: Any = None, host: str = "http://127.0.0.1:11434",
+    def __init__(self, model: str, client: Any = None, host: str | None = None,
                  dollars_per_minute: float = 0.0, options: dict | None = None):
-        self.name, self.client, self.host = model, client, host
+        # a client that is passed in has an address of its own, so none is assumed for it
+        self.name, self.client = model, client
+        self.host = host or (None if client is not None else "http://127.0.0.1:11434")
         self.dollars_per_minute, self.options = dollars_per_minute, options
 
     def _messages(self, system: str, messages: list[dict]) -> list[dict]:

@@ -12,7 +12,8 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import SCRIPTS, checks as in_command, edited, paths_removed
+from .checks import (FAILED, GO_PASSED, GOOD_LINE, NONE_RAN, PASSED, SCRIPTS, checks as in_command, edited,
+                     paths_removed)
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -260,7 +261,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         elif state != "passed":
             row.update(whole=-1, part=-1)
         elif c.get("part"):                 # a part that passes takes back only its own failure
-            row["part"] = began
+            row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
         else:
             row["whole"] = began
@@ -324,7 +325,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
                 of_tests = "test" in tool.lower()
                 one = _chosen(args, folder) if of_tests else ""
-                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
+                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
+                        "" if broke else _said(e) if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -339,7 +341,9 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         if state == "passed" and c["tests"]:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
-                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else SAYS[state]})
+                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
+                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state],
+                     "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
     of_tests = {r["state"] for r in rows if r["tests"]}
     if "passed" in of_tests:                # a tool that broke and was replaced by one that worked
@@ -360,7 +364,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     elif "stale" in of_tests:
         verdict = "Changed since the tests passed"
     elif "part" in of_tests:
-        verdict = "Only part of the tests passed"
+        verdict = "Passed, but maybe not all the tests" if all(r["doubt"] for r in rows if r["tests"] and r["state"] == "part") else "Only part of the tests passed"
     elif weaker:
         verdict = "Passed, but the tests were changed"
     elif missed:
@@ -399,6 +403,26 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 SAYS = {"passed": "passed", "failed": "failed", "part": "passed, but only part of the tests ran",
         "stale": "passed, then files changed again", "unknown": "ran, result not shown"}
 MARK = {"passed": "✅", "failed": "❌", "part": "⚠️", "stale": "⚠️", "unknown": "❔"}
+
+
+def _said(e: dict) -> str:
+    """How a check of your own came out: "passed", "failed", or "" when its result does not say. A
+    function that returns is not a test that passed: many return "2 failed" or an exit code."""
+    text = GOOD_LINE.sub("", str(e.get("result") or ""))
+    if FAILED.search(text) or BAD_RESULT.search(text):
+        return "failed"
+    if e.get("status") == "ok":             # it returned a ToolResult: the tool's own word
+        return "passed"
+    if e.get("cut") or NONE_RAN.search(text) and not PASSED.search(text):
+        return ""                           # what was cut off may be the worse half
+    return "passed" if PASSED.search(text) or GO_PASSED.search(text) or GOOD_RESULT.search(text) else ""
+
+
+# What a tool returns instead of the words of a test program.
+BAD_RESULT = re.compile(r"[\"']?\b(?:exit_?(?:code|status)|return_?code|exit code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false"
+                        r"|\A\W*(?:false|failed|failure|error)\b(?!\s*[:=]\s*0)|^\w*Error\b", re.IGNORECASE | re.MULTILINE)
+GOOD_RESULT = re.compile(r"[\"']?\b(?:exit_?(?:code|status)|return_?code|exit code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*true"
+                         r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
 
 
 def _chosen(args: dict, folder: str) -> str:

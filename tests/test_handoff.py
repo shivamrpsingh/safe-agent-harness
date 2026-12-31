@@ -38,7 +38,7 @@ def make(models=None, tools=(look, refund), **kw):
 def test_every_model_stays_inside_the_boundary():
     eu, us = at(f"https://{EU}/"), at("https://api.anthropic.com")
     make([eu, at(f"https://{EU}/", "eu.anthropic.claude-sonnet-5-6")], model_hosts=[EU])
-    make([OllamaClient("q", client=object()), OpenAIClient("g", client=NS(base_url="https://eu.api.openai.com/v1"))],
+    make([OllamaClient("q"), OpenAIClient("g", client=NS(base_url="https://eu.api.openai.com/v1"))],
          model_hosts=["127.0.0.1", "openai.com"])           # a listed name covers its subdomains
     for wrong, said in (({"models": [eu, us]}, "api.anthropic.com"),
                         ({"models": [eu], "verifier": Judge(us)}, "api.anthropic.com"),

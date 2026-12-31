@@ -140,7 +140,8 @@ one, keeps the work so far, and reports `stop_reason == "budget"`.
 
 Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
 the agent says what happened and returns a trace ID instead of inventing a result. A
-refund sent twice with the same `idempotency_key` runs once.
+refund sent twice with the same `idempotency_key` runs once, also from two threads of one agent. Two
+processes do not know of each other: hand the key to the payment service as well.
 
 For a long task, save progress and get a structured result:
 

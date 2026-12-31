@@ -50,8 +50,10 @@ _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets",
 
 def _waited(since: float) -> None:
     """Time spent waiting for a person is taken off the clock of this run and of every run that called it."""
-    for budget in _OPEN.get():
-        budget.waited(since)
+    with _CHARGING:                             # helpers may wait in several threads
+        for budget in _OPEN.get():
+            budget.waited(since)
+
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
 
@@ -383,6 +385,12 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
         model = isinstance(value, BaseModel)
         known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
         worked_out = getattr(getattr(kind, "__pydantic_decorators__", None), "computed_fields", {})
+        taken = {*known, *worked_out, *(p[0] for f in known.values() for p in _names(f) if len(p) == 1),
+                 *(f.serialization_alias for f in known.values())}
+        for name in (value.model_extra or {}) if model else ():
+            if name in taken:       # the tool can pass on either value, and only one can be shown
+                raise NotTaken(f"'{name}' names an argument that has another value or another name here. "
+                               "Send each argument once, under the name in the schema.")
         out = _will_run(value.model_extra or {}, plain, inside) if model else {}
         def read(n: str) -> Any:
             if model and n in value.__dict__:
@@ -498,6 +506,8 @@ class Budget:
     helper_dollars: float = 0.0
     helper_gpu_minutes: float = 0.0
 
+    _waits = ()                 # when it waited for a person, as (from, until); none overlap
+
     def charge(
         self,
         tokens: int = 0,
@@ -569,8 +579,12 @@ class Budget:
                 "max_dollars": None if self.max_dollars == math.inf else self.max_dollars}
 
     def waited(self, since: float) -> None:
-        """Take the time since `since` off the clock: waiting for a person is not the run's time."""
-        self.started += max(0.0, time.time() - since)
+        """Take the time since `since` off the clock: waiting for a person is not the run's time.
+        Helpers may wait at the same moment, and a second is taken off only once."""
+        now, before = time.time(), self._waits
+        both = [(a, b) for a, b in before if b > since]
+        self.started += max(0.0, now - since - sum(b - max(a, since) for a, b in both))
+        self._waits = [w for w in before if w not in both] + [(min([since, *(a for a, _ in both)]), now)]
 
 
 CostBudget = Budget
@@ -839,7 +853,7 @@ class ModelClient(Protocol):
         """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}
 
         Optional keys: "dollars", "gpu_minutes", and "stop", the reason the reply ended. A
-        reason in UNFINISHED means it is not a whole answer, so the harness does not act on it.
+        reason that is not in WHOLE means it may not be a whole answer, so the harness does not act on it.
 
         The history is kept in one form for every provider, so a run can move between them.
         A client that sets `api` (a short name for its wire format) gets that form: a turn
@@ -893,6 +907,17 @@ UNFINISHED = {
     "server_timeout": "was cut off by the provider's time limit",
     "schema_enforcement_failed": "never matched the schema it was asked for",
 }
+
+# The words providers use for a whole reply. Any other word means it is not known to be whole.
+WHOLE = {"", "end_turn", "stop", "stop_sequence", "tool_use", "tool_calls", "function_call", "completed", "complete",
+         "finished", "done", "eos"}
+
+
+def unfinished(stop: Any) -> str:
+    """Why this reply is not whole, or nothing. `stop` is what the model client returned."""
+    word = str(stop or "").rsplit(".", 1)[-1].lower().removeprefix("finish_reason_")
+    return "" if word in WHOLE else UNFINISHED.get(word, f"ended with '{str(stop)[:60]}', which does not say that it is whole")
+
 
 StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
                      "output_rejected", "verification_failed", "error",
@@ -1023,6 +1048,7 @@ class _Run:
     bad_calls: int = 0                   # calls in a row that were not valid
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
+    over: Exception | None = None        # the cost of the last call passed a limit
     told: str = ""                       # resume(note=), given once the step in flight is done
     scope: str = ""                      # where idempotency keys are remembered: the session, or a lead's
     asker: str = ""                      # who the work is for: the user, also inside a worker
@@ -1101,6 +1127,7 @@ class Harness:
         self.record = record                    # R3: a TaskRecord shown to the model each step
         self._seen: dict[str, set[str]] = defaultdict(set)         # confirmed keys
         self._submitted: dict[str, dict[str, dict]] = defaultdict(dict)  # sent, not confirmed
+        self._held: dict[tuple[str, str], _Run] = {}                # (scope, key): the run acting on it now
         if model_hosts is not None:             # O3: no model may send this work anywhere else
             from .audit import outside
             wrong = outside(self, [h.lower() for h in model_hosts])
@@ -1441,9 +1468,8 @@ class Harness:
         if t.dollars or t.gpu_minutes:
             try:
                 self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
-            except BudgetExceeded:              # the run stops here, and this did happen
-                run.done.append(f"{t.name} -> finished, and its cost reached the limit")
-                raise
+            except BudgetExceeded as e:         # this did happen, so it is written down before the run stops
+                run.over = e
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)
@@ -1453,10 +1479,29 @@ class Harness:
         keep = 2000 if self.tracer.detail == "full" else 300
         if took is not None:
             meta["took"] = took
+        if len(result) > keep:
+            meta["cut"] = True
         self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:keep], **meta)
         return result
 
     def _run_tool(self, run: _Run, name: str, raw_args: dict, _depth: int = 0) -> str:
+        """Run one call. An idempotency key is held from here until the answer, waiting for a
+        person included, so that a run in another thread cannot act on the same key meanwhile."""
+        t = self.tools.get(name)
+        key = isinstance(raw_args, dict) and t is not None and t.risk is Risk.IRREVERSIBLE \
+            and str(raw_args.get("idempotency_key") or "")
+        if not key or self._held.get((run.scope, key)) is run:      # its own: the backup of a tool that failed
+            return self._run_one(run, name, raw_args, _depth)
+        if self._held.setdefault((run.scope, key), run) is not run:
+            run.failed_result = True
+            self.tracer.event(run.trace_id, "idempotency_rejected", tool=name, reason="in use")
+            return "ERROR: another call with this idempotency_key is still going. This one did not run"
+        try:
+            return self._run_one(run, name, raw_args, _depth)
+        finally:
+            self._held.pop((run.scope, key), None)
+
+    def _run_one(self, run: _Run, name: str, raw_args: dict, _depth: int) -> str:
         trace_id, sid = run.trace_id, run.scope
         t = self.tools.get(name)
         run.failed_result = True                # until the tool has answered
@@ -1504,9 +1549,17 @@ class Harness:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key}, payload)
+            try:
+                shown = _will_run(args, plain=True)
+            except NotTaken as e:
+                self.tracer.event(trace_id, "args_rejected", tool=name, error=str(e)[:300])
+                return f"ERROR: invalid arguments: {e}"
+            denied = self._approve(run, t, {**shown, "idempotency_key": key}, payload)
             if denied is not None:
                 return denied
+            if _killed():                       # switched off while someone was deciding
+                self.tracer.event(trace_id, "tool_blocked", tool=name, reason="switched off")
+                return f"BLOCKED: the agent was switched off, so '{name}' did not run"
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
             self._submitted[sid][key] = {"tool": name, "args": raw_args}
@@ -1619,6 +1672,8 @@ class Harness:
         }
 
     def _persist(self, run: _Run) -> None:
+        if run.checkpoint is None:
+            return
         self._save(run.checkpoint, self._state(run, "running"))
 
     def _config(self) -> str:
@@ -1871,6 +1926,8 @@ class Harness:
         _SCOPE.set(run.scope)
         _OPEN.set((*_OPEN.get(), budget))
         try:
+            if resumed:                     # a run that stopped at a limit does not get one more call
+                self._charge(run, count_step=False)
             while True:
                 if run.calls is None:
                     if _killed():           # also stops a run already going
@@ -1885,11 +1942,10 @@ class Harness:
                                       **{k: out[k] for k in ("served", "usage") if out.get(k)},
                                       tool_calls=[c["name"] for c in out["tool_calls"]],
                                       planned=[self._plan(c) for c in out["tool_calls"]])
-                    if out.get("stop") in UNFINISHED:       # half a reply: run none of it
+                    if cut := unfinished(out.get("stop")):      # half a reply: run none of it
                         self.failures.record(trace_id, "model", f"unfinished reply: {out['stop']}",
                                              {"model": model_name}, task=task)
-                        return self._stop(run, "truncated", "the model's reply "
-                                          + UNFINISHED[out["stop"]])
+                        return self._stop(run, "truncated", "the model's reply " + cut)
                     if not out["tool_calls"] and not (out.get("text") or "").strip():
                         self.failures.record(trace_id, "model", "empty reply",
                                              {"model": model_name}, task=task)
@@ -1913,6 +1969,9 @@ class Harness:
                     run.done.append(f"{call['name']} -> {said}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res, "is_error": run.failed_result})
+                    self._persist(run)          # a call that ran is not run again by `resume`
+                    if run.over:
+                        raise run.over
                     wrong = run.failed_result and res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
                     run.bad_calls = run.bad_calls + 1 if wrong else 0
                     if run.bad_calls >= 2:
@@ -1929,6 +1988,10 @@ class Harness:
 
         except BudgetExceeded as e:
             self.failures.record(trace_id, "budget", str(e), {"task": task}, task=task)
+            try:
+                self._persist(run)          # with what it spent
+            except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped
+                self.tracer.event(trace_id, "run_error", error=f"{type(wrong).__name__}: {wrong}")
             return self._stop(run, "budget", str(e))
         except Stalled as e:
             self.failures.record(trace_id, "stall", str(e), {"task": task}, task=task)

@@ -244,7 +244,7 @@ class Session:
                     record = e.get("toolUseResult") if len(results) == 1 and isinstance(e.get("toolUseResult"), dict) else {}   # it is for the one call
                     found = checks(command, given)
                     if found:
-                        rows = judged(found, b, bool(record.get("backgroundTaskId")))
+                        rows = judged(found, b, bool(record.get("backgroundTaskId") or record.get("interrupted")))
                         done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
                     elif command and doubtful(b):
                         done["doubt"] = True

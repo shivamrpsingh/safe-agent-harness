@@ -42,7 +42,10 @@ RANK = {Risk.READ: 0, Risk.WRITE: 1, Risk.IRREVERSIBLE: 2}
 
 def hosts(model: Any) -> list[str]:
     """The address a model client sends its requests to, when it can be read."""
-    urls = (getattr(getattr(model, "client", None), "base_url", None), getattr(model, "host", None))
+    client = getattr(model, "client", None)
+    # `_client` is the HTTP client inside a provider's own one, which is where Ollama keeps the address
+    urls = (getattr(client, "base_url", None), getattr(getattr(client, "_client", None), "base_url", None),
+            getattr(model, "host", None))
     names = [urlsplit(str(u) if "://" in str(u) else f"//{u}").hostname for u in urls if u]
     return list(dict.fromkeys(n for n in names if n))
 
