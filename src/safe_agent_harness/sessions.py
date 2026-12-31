@@ -53,7 +53,9 @@ MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
-# A folder that is made again, not written: deleting it changes nothing that was tested.
+# Where source stands, and a folder that is made again, not written: deleting that one changes nothing that was tested.
+# shortcut: known by its name. A folder of source with another name is told only for `git rm`; ask git what it tracks when that is not enough.
+SOURCE = re.compile(r"(?:^|/)(?:src|lib|libs|apps?|packages|pkg|internal|cmd|crates|modules|components|pages|routes|api|server|client|backend|frontend|migrations|tests?|specs?|__tests__)(?:/|$)", re.IGNORECASE)
 BUILT = re.compile(r"\$|(?:^|/)(?:\.(?!\.?(?:/|$))[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
@@ -297,8 +299,9 @@ class Session:
                         done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
-                        folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
-                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n.removeprefix(where + "/")))
+                        folders = re.search(r"(\bgit\s+)?\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
+                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1]
+                                     and (folders[1] or SOURCE.search(n.removeprefix(where + "/")) and not BUILT.search(n.removeprefix(where + "/"))))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
