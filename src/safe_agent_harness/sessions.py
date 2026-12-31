@@ -72,8 +72,8 @@ SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|(?<=[?&])(?:sig|signature|code|sas|key|auth)=[^\s&\"']+|\bhttps://(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[^\s\"']+"
                     r"|(?<![\w-])[\w-]*key[\w-]*=\S+"
                     r"|\b(?:mysql\w*|mariadb[\w-]*)\b[^|;&]{0,200}?\s(?-i:-p)(?!\d+:\d+(?:\s|$))[^\s-]\S*|\bdocker\s+login\b[^|;&]{0,200}?\s-p[ =]?\S+"
-                    r"|\bredis-cli\b[^|;&]{0,200}?\s(?-i:-a)\s+(?:\"[^\"]*\"|'[^']*'|\S)\S*|\bsshpass\s+-p\s*(?:\"[^\"]*\"|'[^']*'|\S)\S*|\bbot\d{6,}:[\w-]{30,}"
-                    r"|\baws\b[^|;&]{0,80}?\sconfigure\s+set\s+(?:--[^\s=]+(?:=\S+|\s+\S+)?\s+)*?(?!-)\S*(?:secret|token|key)\S*\s+\S+"
+                    r"|\bredis-cli\b[^|;&]{0,200}?\s(?-i:-a)\s+(?:\"[^\"]*\"|'[^']*'|\\.|\S)(?:\"[^\";&|]*\"|'[^';&|]*'|\\.|\S)*|\bsshpass\s+-p\s*(?:\"[^\"]*\"|'[^']*'|\\.|\S)(?:\"[^\";&|]*\"|'[^';&|]*'|\\.|\S)*|\bbot\d{6,}:[\w-]{30,}"
+                    r"|\baws\b[^|;&]{0,80}?\sconfigure\s+set\s+(?:--[^\s=]+(?:=\S+|\s+(?!-)\S+)?\s+){0,9}?(?!-)\S*(?:secret|token|key)\S*\s+\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
 

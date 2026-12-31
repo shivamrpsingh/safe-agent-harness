@@ -1009,8 +1009,11 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
                          ("call +91 98765 43210", "43210"), ("GOCSPX-abcdefghij_klmnopqrstu", "klmno"), ("npm_" + "a1" * 18, "a1a1"), ("SG.abcdefghijklmnop12.abcdefghijklmnop12", "mnop")):
         assert hidden not in _clean(text, 200), text
     assert "98765" not in redact(json.dumps("Call:\n+91 98765 43210"))[0] and "9876" not in redact("+919876543210")[0] and "123456" not in redact("Call +447911 123456")[0]
-    for text in ("redis-cli -h db -a hunter2 ping", "sshpass -p hunter2 ssh a@b", "sshpass -phunter2 ssh a@b", "aws configure set aws_secret_access_key hunter2", "aws --profile x configure set --profile monkey aws_secret_access_key hunter2", "sshpass -p 'it'\\''s-hunter2' ssh a@b", "aws configure set --profile=token-x --debug aws_secret_access_key hunter2", 'redis-cli -a "abc"hunter2 ping', "sshpass -p 'two hunter2' ssh a@b", 'redis-cli -a "two hunter2" ping', "https://api.telegram.org/bot123456789:hunter2" + "A" * 30):
+    for text in ("redis-cli -h db -a hunter2 ping", "sshpass -p hunter2 ssh a@b", "sshpass -phunter2 ssh a@b", "aws configure set aws_secret_access_key hunter2", "aws --profile x configure set --profile monkey aws_secret_access_key hunter2", "sshpass -p 'it'\\''s hunter2' ssh a@b", 'redis-cli -a abc"def hunter2" ping', "sshpass -p my\\ hunter2 ssh a@b", "aws configure set --profile=token-x --debug aws_secret_access_key hunter2", 'redis-cli -a "abc"hunter2 ping', "sshpass -p 'two hunter2' ssh a@b", 'redis-cli -a "two hunter2" ping', "https://api.telegram.org/bot123456789:hunter2" + "A" * 30):
         assert "hunter2" not in _clean(text, 200), text
+    began = time.monotonic()
+    _clean("aws configure set " + "--x " * 60 + "region", 99)
+    assert time.monotonic() - began < 1
     assert _clean('ssh h "redis-cli -a pw"; rm -rf "/data"', 99).endswith('rm -rf "/data"')
     assert _clean("redis-cli -h db ping", 99) == "redis-cli -h db ping" and _clean("aws configure set region eu-west-1", 99) == "aws configure set region eu-west-1"
     assert "12345" not in _clean("mysql -u root -p12345 shop", 99) and "3306" in _clean("mysql -h db -P3306 -u root", 99)
