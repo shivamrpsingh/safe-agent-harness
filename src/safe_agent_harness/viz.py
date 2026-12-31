@@ -542,8 +542,8 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
     """Send the agent's trace to `view` and add the checks. No page is served.
 
     `eval`: "lite" checks each run once, when it ends. "standard" also checks after each
-    tool step. "full" also asks the agent's first model to judge each step, which costs
-    tokens. `trace`: "lite" keeps arguments, results, and answers out of the events;
+    tool step. "full" also asks a model to judge each step, which costs tokens: the last in
+    the agent's list, because a model tends to favour its own work. `trace`: "lite" keeps arguments, results, and answers out of the events;
     "full" keeps more of each tool result. `checks` names what the free checks may flag.
     A monitor or reviewer the agent already has is kept. `checks` belongs to the view, so the
     last agent wired to a view sets it for all of them.
@@ -558,7 +558,7 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
         judge = None
         if eval == "full" and agent.models:
             from .evals import Judge
-            judge = Judge(agent.models[0], level="process")
+            judge = Judge(agent.models[-1], level="process")
 
         def monitor(run_view: dict):
             verdict = step_check(run_view)

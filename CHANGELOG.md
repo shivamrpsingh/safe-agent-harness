@@ -91,6 +91,13 @@ Any vendor's model, and moving between them:
 - Changed for a `monitor` or `verifier` that reads `view["messages"]`: an assistant turn with tool calls is now `{"role", "content": text, "tool_calls", "api", "raw"}`; before, `content` held the provider's raw blocks.
 - `RouteMemory` does not learn from a run that ended in an outage, the kill switch or a rate limit, or in which a backup model answered.
 
+Towards the skills in the public Claude Certified Architect – Professional guide:
+
+- **Compare two versions of an agent.** `compare_evals(old, new)` pairs the same cases and answers better, worse, not worse, or cannot tell. It gives no verdict on under 20 cases, on a scripted model, or when one side lost more answers.
+- **A suite says what it cannot see.** The summary names what no case measures, says when only a scripted model answered, and keeps outages apart from wrong answers. `max_cost=` and `max_seconds=` fail a case that is right but too dear or slow. `/sarathi-evals` now writes two suites: before, it offered a scripted suite for prompt changes, which such a suite cannot judge.
+- **A judge you can check.** `Judge` gives its reasons first, may say it cannot tell, does not reward length, and names a reply that was cut off. `judge_agreement` compares it with people. The audit points out a model that judges its own work, and `eval full` uses the last model in the list instead of the first.
+- **Traces show that an agent was changed**: `run_start` carries a short hash of its instructions, tools and models. A run that used none of its tools gets a note. `/sarathi-trace` works through the causes in order.
+
 ## 0.6.0
 
 The live view is rebuilt around a diagram of the work in layers, and three levels under it: all agents, one agent, one run.

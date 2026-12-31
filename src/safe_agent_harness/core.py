@@ -601,6 +601,8 @@ class Verdict(BaseModel):
     tokens: int = 0
     dollars: float = 0.0
     about: str = ""     # what the check is about: "task", "model", "system", or "sdlc"
+    undecided: bool = False     # the check could not tell; `passed` is False then
+    judge: str = ""     # which judge and wording said so, when a model did
 
 
 class Correction(BaseModel):
@@ -1204,6 +1206,13 @@ class Harness:
     def _persist(self, run: _Run) -> None:
         self._save(run.checkpoint, self._state(run, "running"))
 
+    def _config(self) -> str:
+        """A short hash of the instructions, tools and models, so that a trace shows whether
+        the agent was changed between two runs. A hash, so no private text gets out."""
+        said = json.dumps([self.system, self.tools.specs(), [m.name for m in self.models]],
+                          sort_keys=True, default=str)
+        return hashlib.sha256(said.encode()).hexdigest()[:8]
+
     # ------------------------------------------------------------ finishing
     def _verify(self, run: _Run, text: str) -> Verdict:
         view = {"task": run.task, "trace_id": run.trace_id, "done": list(run.done),
@@ -1220,7 +1229,8 @@ class Harness:
     def _evaluated(self, run: _Run, verdict: Verdict, where: str) -> None:
         self.tracer.event(run.trace_id, "eval", where=where, passed=verdict.passed,
                           score=verdict.score, reasons=verdict.reasons,
-                          about=verdict.about or "task", step=run.budget.steps)
+                          about=verdict.about or "task", step=run.budget.steps,
+                          **({"judge": verdict.judge} if verdict.judge else {}))
         if verdict.tokens or verdict.dollars:
             self._charge(run, verdict.tokens, dollars=verdict.dollars, count_step=False)
 
@@ -1423,7 +1433,7 @@ class Harness:
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
                               env=self.env, task=task[:200], parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
-                              **run.budget.limits())
+                              config=self._config(), **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
                 return self._stop(run, "disabled", "agent temporarily disabled")
             if self._ready():
