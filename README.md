@@ -43,10 +43,14 @@ anything that cannot be undone, sandboxed code, cost and loop limits, recovery a
 ```python
 from safe_agent_harness import Risk, tool
 
-@tool(risk=Risk.IRREVERSIBLE, undo="Finance can claw it back within 30 days.")
-def refund(order_id: str, amount: float):
-    """Refund an order."""
-    return payments.refund(order_id, amount)      # runs only after someone, or your policy, said yes
+@tool(risk=Risk.IRREVERSIBLE, undo="Deploy the previous build.")
+def deploy(version: str):
+    """Release one version to every user."""
+    return pipeline.release(version)              # runs only after someone, or your policy, said yes
+
+def tests_first(tool, args, view):                # and never before the tests passed
+    passed = any(c["tool"] == "run_tests" and c["ok"] for c in view["calls"])
+    return None if tool != "deploy" or passed else "run the tests first"
 ```
 
 `safe-agent-harness new "invoice helper"` writes a working agent with its tests, and needs no key.

@@ -66,9 +66,10 @@ retryable=)`.
 **2.3 Who gets which tool.** Give an agent the four or five tools of its role. If it often needs
 one small thing from another role, add a narrow tool for that one thing. Replace a general tool
 with a bounded one (`load_document` that checks its URL, not `fetch_url`). To make a step happen
-first, call it in your code, or offer only that tool. `tool_choice`: `auto` may answer in text,
-`any` must call some tool, a named tool must be that one. *Claude:* the newest models reject `any`
-and named with a 400; use `auto` with `strict` tools, or a schema on the answer.
+first, call it in your code, or offer only that tool. `tool_choice`: `auto` may answer in text;
+`any` guarantees a call and lets the model pick the tool; a named tool guarantees that one. Asking
+for a call in the prompt guarantees nothing. *Claude:* models from the 5.5 generation on reject
+`any` and named with a 400, so there use a schema on the answer; on earlier ones they are right.
 
 **2.4 MCP servers.** Shared with the team: `.mcp.json` in the repository, with secrets as
 `${NAME}`. Personal or a trial: user or local scope. Use an existing server for a common service
@@ -127,7 +128,9 @@ schema settles form.
 **4.3 Structured output.** Use a tool schema or the provider's structured output, not "reply in
 JSON". A schema stops malformed output, not wrong values. A fact the source may lack is nullable,
 or the model will invent it. Closed lists get `other` with a detail field, and `unclear`. Several
-document types: several schemas, and the model picks. State formats in the prompt too.
+document types: one tool per type and `tool_choice` `any` where the model takes it. A schema does
+not settle how a value is written: give the rule for each source style in the prompt (every date as
+YYYY-MM-DD, day first in these sources).
 
 **4.4 Checking and retrying.** Send back the source, the failed output and the exact error. That
 fixes form and arithmetic. It cannot supply a fact the source does not have: stop, and report it
@@ -137,7 +140,8 @@ source disagrees with itself. Record which pattern raised each finding, so dismi
 **4.5 Batches.** Half the price, no promise before 24 hours, and your own tools cannot run in the
 middle of a request. Good for overnight reports, wrong for anything a person waits on. Match
 results by `custom_id`, never by position. Resend only what failed, split if it was too long. Try
-the prompt on a sample first. Send often enough: deadline minus 24 hours minus handling time.
+the prompt on a sample first. A document can wait one whole gap before it is sent, so the longest
+gap is the deadline minus 24 hours minus handling: 30 hours with 2 for handling leaves 4.
 
 **4.6 Second reviewer.** The session that made the work defends it. Review in a new one that sees
 the work and the criteria, not the reasoning. Large change: per file, then across files, then
