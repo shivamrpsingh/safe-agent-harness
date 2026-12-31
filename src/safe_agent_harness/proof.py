@@ -27,7 +27,10 @@ SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\
 ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
 
 EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
-ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
+ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$|^-(?:k|t|-grep|-filter)\b")
+PICKS = re.compile(r"^(?:k|m|paths?|files?|tests?|names?|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
+WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
+NAMES_FILE = re.compile(r"edit|write|patch|file", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
@@ -266,8 +269,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         kind = e["event"]
         if kind == "approval_requested":
             asking[e["trace_id"]] = str(e.get("tool")), str(e.get("undo") or "")
-        elif kind in ("approval_granted", "approval_denied", "model_step", "run_end") or \
-                kind.startswith("tool_") and asking.get(e["trace_id"], ("",))[0] == str(e.get("tool")):
+        elif kind in ("approval_granted", "approval_denied", "run_end"):
             asking.pop(e["trace_id"], None)
         if kind == "injection_suspected":
             flagged.append(str(e.get("tool")))
@@ -285,6 +287,10 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             tests.add(e)
             asked = waiting.get((e["trace_id"], str(e.get("call_id") or "tool " + str(e.get("tool"))))) or [(i, {})]
             began, call = asked.pop(0)
+            if asking.get(e["trace_id"], ("",))[0] == str(e.get("tool")) and not any(
+                    calls and rid == e["trace_id"] and str(calls[0][1].get("tool")) == str(e.get("tool"))
+                    for (rid, _), calls in waiting.items()):
+                asking.pop(e["trace_id"], None)         # no call of that tool is open any more
             for name in _words(e.get("files")):
                 changed(name, began - .5 if e.get("early") else i)
             if e.get("moved"):
@@ -299,16 +305,16 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
                 path = args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("file")
                 changed(path, i)
-                unnamed += not path and not e.get("files")
+                unnamed += "args" not in call and not e.get("files") and bool(NAMES_FILE.search(tool))
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
                 checked(c, str(c.get("state") or ""), began)
             if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
-                # a path to one file or one test, as in `pytest tests/test_login.py`: only a part
-                one = next((v for v in map(str, args.values()) if ONE_TEST.search(v)), "")
-                checked({"name": tool.replace("_", " "), "tests": "test" in tool.lower(), "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
+                of_tests = "test" in tool.lower()
+                one = _chosen(args) if of_tests else ""
+                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -383,6 +389,21 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 SAYS = {"passed": "passed", "failed": "failed", "part": "passed, but only part of the tests ran",
         "stale": "passed, then files changed again", "unknown": "ran, result not shown"}
 MARK = {"passed": "✅", "failed": "❌", "part": "⚠️", "stale": "⚠️", "unknown": "❔"}
+
+
+def _chosen(args: dict) -> str:
+    """What a test tool was told to run, when that is less than everything. An argument that
+    picks tests counts, and so does a test file or a filter inside a command."""
+    for name, value in args.items():
+        words = [str(v) for v in value] if isinstance(value, list) else [str(value)] if isinstance(value, str) else []
+        for word in words:
+            if PICKS.match(name) and word.strip().strip("/").removeprefix("./") not in WHOLE:
+                return word
+            if re.fullmatch(r"c(?:ommand|md)|args?|argv", name, re.IGNORECASE):
+                part = next((w for w in word.split() if ONE_TEST.search(w)), "")
+                if part:
+                    return word
+    return ""
 
 
 def _code(text: Any) -> str:

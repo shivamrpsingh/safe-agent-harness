@@ -29,7 +29,7 @@ Closing gaps against the public Claude Certified Architect exam guide:
 - **Failures stay visible at the end.** A tool whose last call failed is listed in `unresolved`, even when the answer sounds complete.
 - **`resume(note=, fork_to=)`** tells a stopped or finished run what changed, or starts a second approach from the same point.
 - **An answer in the wrong format is sent back** with the exact error while `verify_retries` allows it. A leaked key never is. `Verdict(fixable=False)` stops retries that cannot help.
-- **An argument the tool does not have is refused.** Before, a misspelled one was dropped in silence and the call ran without it.
+- **An argument a typed function does not have is refused.** Before, a misspelled one was dropped in silence and the call ran without it.
 - **A judge reads what the tools returned**, not the first 60 characters. An approver can say why not by returning text. A recorded fact can hold its source and date.
 - **Evals by kind:** `EvalReport.by_tag()`, `run_evals(min_by_tag=)` and `stratified_sample()`, so one weak kind of case cannot hide in the average.
 - **The proof card says trouble first:** an open approval question, a test tool run on one file only, a change whose file name was not recorded, and a page that gave the agent orders.

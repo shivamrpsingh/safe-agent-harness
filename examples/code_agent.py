@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from safe_agent_harness import (FakeModel, Harness, Risk, Tool, ToolRegistry, ToolResult, Verdict,
-                                tool)
+                                finished_calls, tool)
 
 
 def failed(summary: str, category: str = "validation") -> ToolResult:
@@ -26,14 +26,16 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
 
     def inside(path: str) -> Path:
         full = (root / path).resolve()
-        if not full.is_relative_to(root) or ".git" in full.relative_to(root).parts:
-            raise PermissionError(f"{path} is outside the project")
+        if not full.is_relative_to(root) or any(
+                part.startswith(".") for part in full.relative_to(root).parts):
+            raise PermissionError(f"{path} is hidden or outside the project")
         return full
 
     def files(pattern: str = "**/*") -> list[Path]:
         if pattern.startswith("/") or ".." in pattern:
             raise PermissionError(f"{pattern} is outside the project")
-        return sorted(p for p in root.glob(pattern) if p.is_file() and not p.is_symlink()
+        return sorted(p for p in root.glob(pattern)
+                      if p.is_file() and p.resolve().is_relative_to(root)
                       and not any(part.startswith(".") for part in p.relative_to(root).parts))
 
     @tool
@@ -43,7 +45,7 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
         found = [str(p.relative_to(root)) for p in files(pattern)]
         return ToolResult(summary=f"{len(found)} files", data={"files": found[:most]})
 
-    @tool
+    @tool(untrusted_output=True)
     def search_code(text: str, pattern: str = "**/*") -> ToolResult:
         """Find where exact text, such as a function name, appears in the project's files.
         Returns file, line number and line. To find a file by its name, use find_files."""
@@ -82,7 +84,7 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
         file.write_text(text.replace(old, new), encoding="utf-8")
         return ToolResult(summary=f"changed {count} place{'s' * (count > 1)}", resource_id=path)
 
-    @tool
+    @tool(untrusted_output=True)
     def run_tests() -> ToolResult:
         """Run the project's test file and return the end of its output."""
         # -B: two edits within a second would leave Python running the old compiled file.
@@ -96,12 +98,10 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
 
 def tested(answer: str, view: dict) -> Verdict:
     """R6: the last edit is followed by a test run that passed. Not taken from the answer."""
-    done = [step.split(" -> ")[0] for step in view["done"]]
-    if "edit_file" not in done:
-        return Verdict(passed=True)
-    last_test = max((i for i, name in enumerate(done) if name == "run_tests"), default=-1)
-    edits = max(i for i, name in enumerate(done) if name == "edit_file")
-    if last_test > edits and '"status":"ok"' in view["done"][last_test]:
+    calls = finished_calls(view["messages"])
+    edits = [i for i, c in enumerate(calls) if c["tool"] == "edit_file" and c["ok"]]
+    passed = [i for i, c in enumerate(calls) if c["tool"] == "run_tests" and c["ok"]]
+    if not edits or passed and passed[-1] > edits[-1]:
         return Verdict(passed=True)
     return Verdict(passed=False, reasons=["the tests have not passed since the last edit"])
 

@@ -22,10 +22,11 @@ def findings_in(run: object) -> list[dict]:
         raise ValueError("the output is not one JSON object")
     if run.get("is_error") or run.get("subtype") != "success":
         raise ValueError(f"the review stopped early: {run.get('subtype')} {run.get('result', '')}"[:300])
-    found = (run.get("structured_output") or {}).get("findings")
+    output = run.get("structured_output")
+    found = output.get("findings") if isinstance(output, dict) else None
     if not isinstance(found, list) or not all(
             isinstance(f, dict) and FIELDS <= f.keys() and f["severity"] in ("blocking", "advice")
-            for f in found):
+            and all(isinstance(f[k], str) for k in FIELDS - {"line"}) for f in found):
         raise ValueError("the output has no findings in the agreed form")
     return found
 

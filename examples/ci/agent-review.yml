@@ -1,6 +1,10 @@
 # A coding agent reviews each pull request. Copy this folder to .github/agent-review/ and this
 # file to .github/workflows/. The agent can read and nothing else, both limits stop it, and a
 # review that did not finish fails the check instead of passing it.
+#
+# GitHub runs the copy of this file that is in the pull request, so its author could edit the
+# check away. To rule that out, make it a required workflow in an organization ruleset, or
+# require a code owner's review for .github/.
 name: agent review
 on: pull_request
 permissions:
@@ -9,9 +13,10 @@ jobs:
   review:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # A fork's pull request gets no secrets, so there is no review to run there.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
+      # Skipping the job would count as a pass, so a fork, which gets no secrets, fails here.
+      - if: github.event.pull_request.head.repo.full_name != github.repository
+        run: echo "::error::No agent review for a fork. A person reviews this one." && exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -21,7 +26,10 @@ jobs:
           git show "origin/$BASE:.github/agent-review/review-rules.md" > "$RUNNER_TEMP/rules.md"
           git show "origin/$BASE:.github/agent-review/findings.schema.json" > "$RUNNER_TEMP/schema.json"
           git show "origin/$BASE:.github/agent-review/check_findings.py" > "$RUNNER_TEMP/check.py"
-          git diff "origin/$BASE...HEAD" > pr.diff
+          # Outside the checkout, so a link in the pull request cannot stand in for it, and
+          # --text, so .gitattributes cannot hide code by calling it binary.
+          git diff --text --no-ext-diff --no-textconv "origin/$BASE...HEAD" > "$RUNNER_TEMP/pr.diff"
+          test -s "$RUNNER_TEMP/pr.diff"
         env:
           BASE: ${{ github.base_ref }}
       - run: npm install -g @anthropic-ai/claude-code
@@ -29,12 +37,12 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          claude --bare -p "Review pr.diff. Read the files it touches where you need context." \
+          claude --bare -p "Review the diff on standard input. Read the files it touches where you need context." \
             --append-system-prompt "$(cat "$RUNNER_TEMP/rules.md")" \
             --tools "Read" --allowedTools "Read" \
             --max-turns 20 --max-budget-usd 2 \
             --output-format json --json-schema "$(cat "$RUNNER_TEMP/schema.json")" \
-            > "$RUNNER_TEMP/run.json" || true
+            < "$RUNNER_TEMP/pr.diff" > "$RUNNER_TEMP/run.json" || true
       - run: python3 "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/run.json"
 # With Codex: `codex exec --sandbox read-only --output-schema schema.json`, and check its output
 # against the same schema. The rules file and the pass or fail rule stay the same.

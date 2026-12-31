@@ -57,7 +57,7 @@ def test_an_outage_still_uses_the_fallback_and_its_answer_is_not_an_error():
         raise TransientError("timed out")
 
     told, result, _ = ask([index, old_index], "index")
-    assert (told["content"], "is_error" in told, len(calls)) == ("3 callers", False, 3)
+    assert (told["content"], told["is_error"], len(calls)) == ("3 callers", False, 3)
     assert result.fallbacks == ["tool:index->old_index"]
 
 
@@ -73,7 +73,7 @@ def test_found_nothing_is_a_success_and_a_reported_failure_is_not():
         return ToolResult(status="failed", category="business", retryable=False,
                           summary="the branch is protected: open a pull request")
 
-    assert "is_error" not in ask([callers], "callers")[0]
+    assert ask([callers], "callers")[0]["is_error"] is False
     told = ask([push], "push")[0]
     assert told["is_error"] is True and '"category":"business","retryable":false' in told["content"]
 

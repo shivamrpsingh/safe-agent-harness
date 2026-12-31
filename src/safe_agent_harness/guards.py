@@ -145,7 +145,7 @@ class OutputValidator:
             except ValidationError as e:        # where and why, without repeating the values
                 wrong = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'the answer'}: {x['msg']}"
                                   for x in e.errors(include_url=False)[:10])
-                raise OutputRejected(f"schema check failed: {wrong}", fixable=True) from e
+                raise OutputRejected(redact(f"schema check failed: {wrong}")[0], fixable=True) from e
         if self.redact_kinds != []:
             text, _ = redact(text, self.redact_kinds)
         return text

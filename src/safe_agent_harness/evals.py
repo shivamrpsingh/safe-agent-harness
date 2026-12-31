@@ -211,9 +211,12 @@ JUDGE = ("You review the work of an AI agent. {level}\n{rubric}"
 def _evidence(messages: list[dict], keep: int = 1500) -> list[dict]:
     """Each call with what it was given and returned: a judge cannot check 60 characters."""
     from .core import finished_calls
-    return [{**c, "result": c["result"][:keep] + (
-        f" [... {len(c['result']) - keep} more characters]" if len(c["result"]) > keep else "")}
-        for c in finished_calls(messages)]
+    def cut(text: str) -> str:
+        if len(text) <= keep:
+            return text
+        end = "\n</tool_output>" if text.startswith("<tool_output ") else ""   # still marked as data
+        return f"{text[:keep]} [... {len(text) - keep} more characters]{end}"
+    return [{**c, "result": cut(c["result"])} for c in finished_calls(messages)]
 
 
 class Judge:

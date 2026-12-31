@@ -7,6 +7,7 @@ traces, and fails honestly.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import inspect
 import json
 import logging
@@ -33,6 +34,7 @@ log = logging.getLogger("safe_agent_harness")
 _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", default="")
 # The budgets of the runs that are open here, outermost first: a wait in one is a wait for all that called it.
 _CHARGING = threading.Lock()
+_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_scope", default="")
 _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets", default=())
 
 
@@ -299,6 +301,7 @@ class ToolResult(BaseModel):
 
 
 class _Work(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     task: str = Field(min_length=1, description=(
         "The whole work package: the goal, what is in and out of scope, what is already known, "
         "and what to return. The worker sees nothing else."))
@@ -432,9 +435,14 @@ class TransientError(Exception):
 
 
 def _access_refused(error: Exception) -> bool:
-    """The caller may not do this: PermissionError, or an HTTP 401 or 403 from any client."""
-    status = getattr(getattr(error, "response", None), "status_code", None)
-    return isinstance(error, PermissionError) or status in (401, 403)
+    """The caller may not do this: PermissionError, or an HTTP 401 or 403 in the forms the
+    usual clients raise it, also as the cause of another error."""
+    for e in (error, error.__cause__):
+        if isinstance(e, PermissionError) or any(
+                getattr(at, name, None) in (401, 403) for at in (e, getattr(e, "response", None))
+                for name in ("status_code", "status", "code")):
+            return True
+    return False
 
 
 class NotExecuted(Exception):
@@ -513,14 +521,16 @@ class ModelClient(Protocol):
 def finished_calls(messages: list[dict]) -> list[dict]:
     """Every tool call that has a result, in order: tool, args, ok, and the text it returned."""
     done = []
-    for m, after in zip(messages, messages[1:]):    # by turn: some servers reuse call ids
+    for m, after in zip(messages, messages[1:]):    # by place: some servers reuse call ids
         blocks = after.get("content") if m.get("tool_calls") else None
-        results = {b["tool_use_id"]: b for b in blocks if b.get("type") == "tool_result"} \
-            if isinstance(blocks, list) else {}
-        done += [{"tool": c["name"], "args": c.get("input"),
-                  "ok": not results[c["id"]].get("is_error"),
-                  "result": str(results[c["id"]]["content"])}
-                 for c in m.get("tool_calls") or [] if c["id"] in results]
+        for c, b in zip(m.get("tool_calls") or [],
+                        [b for b in blocks if b.get("type") == "tool_result"]
+                        if isinstance(blocks, list) else []):
+            text = str(b["content"])
+            failed = b.get("is_error")
+            if failed is None:          # saved before 0.7, when only the text said so
+                failed = text.startswith(("ERROR", "DENIED", "BLOCKED", "OUTCOME UNKNOWN"))
+            done.append({"tool": c["name"], "args": c.get("input"), "ok": not failed, "result": text})
     return done
 
 
@@ -673,6 +683,7 @@ class _Run:
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
     told: str = ""                       # resume(note=), given once the step in flight is done
+    scope: str = ""                      # where idempotency keys are remembered: the session, or a lead's
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -924,7 +935,7 @@ class Harness:
         Returns the result to give the model, or None when the action is confirmed not to
         have happened and is safe to run.
         """
-        sid = run.session_id
+        sid = run.scope
         if t.reconcile is not None:
             try:
                 found = t.reconcile(args)
@@ -963,8 +974,11 @@ class Harness:
                 run.fallbacks.append(note)
             run.failed_result = False
             takes = self.tools.get(t.fallback)      # the backup may take fewer arguments
-            if takes is not None and isinstance(raw_args, dict):
-                raw_args = {k: v for k, v in raw_args.items() if k in takes.args_model.model_fields}
+            if takes is not None and takes.args_model.model_config.get("extra") == "forbid":
+                known = {"idempotency_key"} | {n for name, f in takes.args_model.model_fields.items()
+                                               for n in (name, f.alias, f.validation_alias)
+                                               if isinstance(n, str)}
+                raw_args = {k: v for k, v in raw_args.items() if k in known}
             return self._run_tool(run, t.fallback, raw_args, depth + 1)
         said = str(error)
         if t.untrusted_output:  # P5: an error can quote the page or file it came from
@@ -981,7 +995,9 @@ class Harness:
 
     def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str) -> str:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
-        sid, meta = run.session_id, {}
+        sid, meta = run.scope, {}
+        run.failed_result = False
+        said = out                      # what happened is the tool's word; the hook tidies the text
         if self.after_tool is not None:
             try:
                 out = self.after_tool(t.name, raw_args, out)
@@ -989,22 +1005,25 @@ class Harness:
                 self.tracer.event(run.trace_id, "after_tool_error", tool=t.name,
                                   error=f"{type(e).__name__}: {e}")
         # A retry of the very same call settles what the earlier one left open.
-        label = f"{t.name} {json.dumps(raw_args, default=str)[:120]}: "
+        sent = json.dumps(raw_args, default=str, sort_keys=True)
+        if len(sent) > 120:             # shortened to read, and still told apart
+            sent = f"{sent[:110]}... #{hashlib.sha256(sent.encode()).hexdigest()[:6]}"
+        label = f"{t.name} {sent}: "
         run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
-        if isinstance(out, ToolResult):
-            for item in out.unresolved or []:
+        result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
+        facts = said if isinstance(said, ToolResult) else out
+        if isinstance(facts, ToolResult):
+            for item in facts.unresolved or []:
                 run.note(label + item)
-            result = out.model_dump_json(exclude_none=True)
-            meta = {k: v for k, v in (("status", out.status), ("resource_id", out.resource_id),
-                                      ("log_ref", out.log_ref)) if v is not None}
-            run.failed_result = out.status != "ok"
-            if out.status != "ok":      # the tool reports that the action did not happen
-                self.failures.record(run.trace_id, f"tool:{t.name}", out.summary or out.status,
+            meta = {k: v for k, v in (("status", facts.status), ("resource_id", facts.resource_id),
+                                      ("log_ref", facts.log_ref)) if v is not None}
+            run.failed_result = facts.status != "ok"
+            if facts.status != "ok":
+                self.failures.record(run.trace_id, f"tool:{t.name}", facts.summary or facts.status,
                                      raw_args, task=run.task)
-                self._submitted[sid].pop(key, None)
-                key = ""
-        else:
-            result = str(out)
+        if isinstance(said, ToolResult) and said.status != "ok":
+            self._submitted[sid].pop(key, None)     # the tool reports that it did not happen
+            key = ""
         if key:
             self._submitted[sid].pop(key, None)
             self._seen[sid].add(key)
@@ -1021,8 +1040,9 @@ class Harness:
         return result
 
     def _run_tool(self, run: _Run, name: str, raw_args: dict, _depth: int = 0) -> str:
-        trace_id, sid = run.trace_id, run.session_id
+        trace_id, sid = run.trace_id, run.scope
         t = self.tools.get(name)
+        run.failed_result = True                # until the tool has answered
         if t is None:
             self.tracer.event(trace_id, "unknown_tool", tool=str(name)[:80])
             return f"ERROR: unknown tool '{name}'"
@@ -1076,7 +1096,7 @@ class Harness:
         try:
             out = self._retry(lambda: t.fn(args))
         except NotExecuted as e:
-            self._mark(f"tool:{name}", _access_refused(e.__cause__ or e))
+            self._mark(f"tool:{name}", _access_refused(e))
             self._submitted[sid].pop(key, None)
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
@@ -1282,11 +1302,13 @@ class Harness:
         # A source that failed and was never read is a gap in the answer, whatever it says.
         # shortcut: by tool, so a later success with other arguments clears it; a tool that
         # needs more says so itself in ToolResult.unresolved.
+        gap = ": the last call did not succeed"
+        run.unresolved = [u for u in run.unresolved if not u.endswith(gap)]     # from before a note
         last = {c["tool"]: c for c in finished_calls(run.messages)}
         for name, call in last.items():
             if not call["ok"] and self.tools.get(name) and not any(
                     u.startswith((f"{name}:", f"{name} ")) for u in run.unresolved):
-                run.note(f"{name}: the last call did not succeed")
+                run.note(name + gap)
         self.memory.add(run.session_id, {"role": "user", "content": run.task})
         self.memory.add(run.session_id, {"role": "assistant", "content": text})
         self._end_event(run, "ok", "completed", text)
@@ -1328,22 +1350,24 @@ class Harness:
 
     # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
-                 checkpoint: Path | None, resumed: dict | None) -> RunResult:
+                 checkpoint: Path | None, resumed: dict | None, scope: str = "") -> RunResult:
         token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
+        scoped = _SCOPE.set(_SCOPE.get())
         opened = _OPEN.set(_OPEN.get())
         try:
-            return self._loop(user_id, session_id, task, checkpoint, resumed)
+            return self._loop(user_id, session_id, task, checkpoint, resumed, scope or session_id)
         finally:
             _CURRENT.reset(token)
+            _SCOPE.reset(scoped)
             _OPEN.reset(opened)
 
     def _loop(self, user_id: str, session_id: str, task: str,
-              checkpoint: Path | None, resumed: dict | None) -> RunResult:
+              checkpoint: Path | None, resumed: dict | None, scope: str) -> RunResult:
         parent = _CURRENT.get()
         if resumed:
             run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
-                       checkpoint)
+                       checkpoint, scope=scope)
             run.unresolved = list(resumed.get("unresolved") or [])
             run.fallbacks = list(resumed.get("fallbacks") or [])
             run.corrections = int(resumed.get("corrections") or 0)
@@ -1362,12 +1386,13 @@ class Harness:
             step = resumed.get("step")
             if step:        # a step was in flight when the run stopped: finish it first
                 run.calls, run.results = list(step["calls"]), list(step["results"])
-            self.tracer.event(run.trace_id, "run_resumed", agent=self.name, user=user_id,
-                              env=self.env, task=task[:200],
+            fork = resumed.get("forked_from")       # a copy is a task of its own in the trace
+            self.tracer.event(run.trace_id, "run_start" if fork else "run_resumed",
+                              agent=self.name, user=user_id, env=self.env, task=task[:200],
                               in_flight=bool(step), steps=run.budget.steps,
-                              **({"forked_from": resumed["forked_from"]}
-                                 if resumed.get("forked_from") else {}),
-                              **run.budget.limits())
+                              **({"forked_from": fork, "tools": [
+                                  {"name": t.name, "risk": t.risk.value} for t in self.tools]}
+                                 if fork else {}), **run.budget.limits())
             if os.getenv(KILL_SWITCH_ENV) == "1":
                 return self._stop(run, "disabled", "agent temporarily disabled")
             if self._ready():               # a checkpoint made elsewhere gets no pass
@@ -1377,7 +1402,7 @@ class Harness:
         else:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
                        self.memory.history(session_id) + [{"role": "user", "content": task}],
-                       self.new_budget(), [], checkpoint)
+                       self.new_budget(), [], checkpoint, scope=scope)
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
                               env=self.env, task=task[:200], parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
@@ -1393,6 +1418,7 @@ class Harness:
 
         trace_id, budget = run.trace_id, run.budget
         _CURRENT.set(trace_id)
+        _SCOPE.set(run.scope)
         _OPEN.set((*_OPEN.get(), budget))
         try:
             while True:
@@ -1433,21 +1459,20 @@ class Harness:
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
                     said = res.split("<tool_output ")[0].strip()[:60] or "finished"
                     run.done.append(f"{call['name']} -> {said}")
-                    failed = run.failed_result or res.startswith(("ERROR", "DENIED", "BLOCKED", "OUTCOME UNKNOWN"))
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
-                                        "content": res, **({"is_error": True} if failed else {})})
-                    wrong = res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
+                                        "content": res, "is_error": run.failed_result})
+                    wrong = run.failed_result and res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
                     run.bad_calls = run.bad_calls + 1 if wrong else 0
                     if run.bad_calls >= 2:
                         self._trouble(run, "two calls in a row were not valid")
                     self._check_stall(run, call, res)
                 run.messages.append({"role": "user", "content": run.results})
                 run.calls, run.results = None, []
+                if self.monitor is not None:
+                    self._monitor(run)
                 if run.told:
                     run.messages.append({"role": "user", "content": run.told})
                     run.told = ""
-                if self.monitor is not None:
-                    self._monitor(run)
                 self._persist(run)
 
         except BudgetExceeded as e:
@@ -1477,11 +1502,15 @@ class Harness:
 
         Each call is a fresh run that sees only the work package it is given. The lead gets
         the answer, or a failure that says why, and what is still open lands in the lead's
-        own `unresolved`. What it spends counts towards the lead's limits.
+        own `unresolved`. What it spends counts towards the lead's limits. The worker's own
+        approver decides on its irreversible tools, and a key it has used stays used for the
+        lead's whole session.
+        shortcut: those keys live in this process; a worker that must survive a crash in the
+        middle of an irreversible call needs its own `run(checkpoint=)`.
         """
         def work(a: _Work) -> ToolResult:
             fresh = uuid.uuid4().hex        # the lead's rate limit already let this work in
-            r = self.run(fresh, fresh, a.task, structured=True)
+            r = self._execute(fresh, fresh, a.task, None, None, scope=f"{_SCOPE.get()}/{name}")
             done = r.status == "ok"
             return ToolResult(status="ok" if done else "failed", summary=r.answer,
                               data={"stop_reason": r.stop_reason, "trace_id": r.trace_id,
@@ -1525,7 +1554,7 @@ class Harness:
                 state["messages"].append({"role": "assistant", "content": state.get("answer", "")})
                 state["task"] += f"\n\nThen: {note}"
             if state.get("step"):
-                state["told"] = note
+                state["told"] = "\n\n".join(filter(None, (state.get("told"), note)))
             else:
                 state["messages"].append({"role": "user", "content": note})
             state["status"] = "running"
@@ -1534,8 +1563,11 @@ class Harness:
             self._save(file, state)
         if state.get("status") == "ok":
             result = RunResult(answer=state.get("answer", ""), trace_id=state["trace_id"],
-                               steps=state["budget"]["steps"], cost=state["budget"]["dollars"],
-                               gpu_minutes=state["budget"]["gpu_minutes"], status="ok",
+                               steps=state["budget"]["steps"],
+                               cost=state["budget"]["dollars"]
+                               + state["budget"].get("helper_dollars", 0.0),
+                               gpu_minutes=state["budget"]["gpu_minutes"]
+                               + state["budget"].get("helper_gpu_minutes", 0.0), status="ok",
                                stop_reason=state.get("stop_reason") or "completed",
                                unresolved=state.get("unresolved") or [],
                                fallbacks=state.get("fallbacks") or [],

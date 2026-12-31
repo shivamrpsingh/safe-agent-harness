@@ -5,7 +5,7 @@
 
 Code marks the answers. Options are shuffled per question, so a letter pattern in the file
 cannot help. Without --notes the model gets the bare question. With --notes the same model
-runs inside a Harness, with the notes as its system prompt and a checked output schema.
+runs inside a Harness, with the notes added to its system prompt.
 Models are called through the `claude` command, so no API key is needed.
 """
 from __future__ import annotations

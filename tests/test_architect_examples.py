@@ -50,6 +50,26 @@ def test_no_path_leaves_the_project_and_nothing_found_is_not_an_error(use):
     assert "1 binary files not searched" in use("search_code", text="x = 1").summary
 
 
+def test_a_link_out_of_the_project_and_hidden_files_stay_shut(use, tmp_path, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret.txt").write_text("TOPSECRET")
+    (tmp_path / "link").symlink_to(outside)
+    assert use("search_code", text="TOPSECRET", pattern="link/*").data["matches"] == []
+    for path in (".env", ".GIT/config", "link/secret.txt"):
+        with pytest.raises(PermissionError):
+            use("read_file", path=path)
+    marked = {t.name for t in code.code_tools(tmp_path) if t.untrusted_output}
+    assert marked == {"search_code", "read_file", "run_tests"}
+
+
+def test_a_broken_caller_outside_the_change_is_reported():
+    ok = json.dumps({"findings": [], "interfaces": []})
+    found = json.dumps({"interfaces": [], "findings": [{"file": "api.py", "line": 4, "severity": "blocking",
+                                                        "claim": "old order", "evidence": "login(e, p)"}]})
+    report = team.review({"auth.py": "+1"}, lambda name: FakeModel([ok if name == "auth.py" else found]))
+    assert [f.file for f in report.findings] == ["api.py"]
+
+
 def test_an_untested_edit_is_sent_back(tmp_path):
     (tmp_path / "app.py").write_text("n = 1\n")
     (tmp_path / "test_app.py").write_text("from app import n\nassert n == 3\n")

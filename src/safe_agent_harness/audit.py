@@ -102,13 +102,16 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             "Split into agents only for a reason you can name: context, parallel work, or "
             "narrower permissions.")
 
+    bags = [set(t.description.lower().split()) for t in tools]
     for i, t in enumerate(tools):
         # R2 a model picks a tool by its description, so it must say enough to tell tools apart
         if len(t.description.split()) < 8:
             add(f"R2.thin-description:{t.name}", "advice",
                 f"{t.name} is described in under 8 words, and a model picks tools by description.",
                 "Say what it returns, what its arguments look like, and when to use another tool.")
-        for other in tools[i + 1:]:
+        for other, its in zip(tools[i + 1:], bags[i + 1:]):
+            if len(bags[i] & its) < 0.6 * max(len(bags[i]), len(its)):   # skip the slow look
+                continue
             if SequenceMatcher(None, t.description.lower(), other.description.lower()).ratio() > 0.8:
                 add(f"R2.similar-tools:{t.name},{other.name}", "advice",
                     f"{t.name} and {other.name} have nearly the same description.",

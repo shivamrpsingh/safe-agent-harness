@@ -1,6 +1,7 @@
 """The CI example fails closed: only a finished review with nothing blocking passes."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,8 @@ def test_only_a_finished_review_with_nothing_blocking_passes(tmp_path):
 
 
 @pytest.mark.parametrize("broken", [{"structured_output": None}, {"subtype": "error_max_turns"},
-                                    {"is_error": True}, {"structured_output": {"findings": [{}]}}])
+                                    {"is_error": True}, {"structured_output": {"findings": [{}]}}, {"structured_output": []},
+                                    {"structured_output": {"findings": [finding(problem=3)]}}])
 def test_a_review_that_did_not_happen_fails(tmp_path, broken):
     assert run(tmp_path, **broken) == 2
     (tmp_path / "empty.json").write_text("")
@@ -49,7 +51,8 @@ def test_a_known_finding_is_not_posted_again_but_still_blocks(tmp_path, capsys):
 
 def test_the_workflow_keeps_its_limits_and_cannot_write():
     text = (CI / "agent-review.yml").read_text()
-    for part in (" -p ", "--json-schema", "--max-turns", "--max-budget-usd", "timeout-minutes",
+    assert not re.search(r"^    if:", text, re.M)       # a skipped job counts as a pass
+    for part in (" -p ", "--text", '> "$RUNNER_TEMP/pr.diff"', "--json-schema", "--max-turns", "--max-budget-usd", "timeout-minutes",
                  'contents: read', '--tools "Read"', "origin/$BASE:"):
         assert part in text
     assert ": write" not in text

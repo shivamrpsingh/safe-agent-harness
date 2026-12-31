@@ -61,7 +61,8 @@ def install(root: Path, claude: bool, cursor: bool, agents: bool) -> list[str]:
         r = _append_once(root / "CLAUDE.md", (adapters / "CLAUDE.md.snippet").read_text())
         rules = root / ".claude" / "rules"
         rules.mkdir(parents=True, exist_ok=True)
-        (rules / f"{SKILL}.md").write_text((adapters / "claude-rule.md").read_text())
+        if not (rules / f"{SKILL}.md").exists():        # yours to edit once it is there
+            (rules / f"{SKILL}.md").write_text((adapters / "claude-rule.md").read_text())
         done += [f".claude/skills/{SKILL}/", f".claude/commands/ ({count})",
                  f".claude/rules/{SKILL}.md", f"CLAUDE.md ({r})"]
     if cursor:

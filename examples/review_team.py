@@ -69,9 +69,9 @@ def review(diffs: dict[str, str], make_model: Callable[[str], object]) -> Report
     found = [x for r in read.values() for x in r.findings]
     if whole.status == "ok":
         found += Findings.model_validate_json(whole.answer).findings
-    # One finding once, and only about files in scope. A single reader is enough to report it:
-    # asking for agreement would hide what only one of them saw.
-    unique = {(x.file, x.line, x.claim): x for x in found if x.file in diffs}
+    # One finding once. A single reader is enough to report it: asking for agreement would hide
+    # what only one of them saw. It may name a file that is not in the change, such as a caller.
+    unique = {(x.file, x.line, x.claim): x for x in found}
     return Report(findings=sorted(unique.values(), key=lambda x: (x.severity != "blocking", x.file)),
                   reviewed=sorted(read), not_reviewed=gaps, joined_up=whole.status == "ok")
 

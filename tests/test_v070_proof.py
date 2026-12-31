@@ -290,6 +290,23 @@ def test_your_own_test_tool_on_one_file_is_only_a_part():
 
 
 def test_a_change_with_no_file_name_and_a_page_with_orders_are_said():
-    c = _task(*_ran("edit_file"), *_ran("run_tests"), ("injection_suspected", {"tool": "read_page"}))
+    lite = [("tool_call", {"tool": "edit_file"}), ("tool_result", {"tool": "edit_file", "status": "ok"})]
+    c = _task(*lite, *_ran("run_tests"), ("injection_suspected", {"tool": "read_page"}))
     assert c["level"] == "warn" and "1 change whose file name was not recorded" in c["open"]
     assert any("read page read contained orders" in x for x in c["open"])
+    assert _task(*_ran("create_ticket", title="x"), *_ran("run_tests"))["level"] == "good"
+
+
+def test_another_calls_answer_does_not_close_an_open_question():
+    two = [("tool_call", {"tool": "Bash", "call_id": "1", "args": {}}), ("tool_call", {"tool": "Bash", "call_id": "2", "args": {}}),
+           ("approval_requested", {"tool": "Bash", "permission": True}), ("tool_result", {"tool": "Bash", "call_id": "1", "status": "ok"})]
+    assert _task(*two, end=False)["verdict"] == "Waiting for your answer"
+    assert _task(*two, ("tool_result", {"tool": "Bash", "call_id": "2", "status": "ok"}), end=False)["verdict"] != "Waiting for your answer"
+
+
+@pytest.mark.parametrize("args, whole", [
+    ({"files": ["tests/test_login.py"]}, False), ({"command": "pytest tests/test_login.py -q"}, False),
+    ({"path": "tests/unit"}, False), ({"k": "login"}, False), ({"command": "python -m pytest -q"}, True),
+    ({"config": "jest.config.js"}, True), ({"path": "./tests/"}, True)])
+def test_a_test_tool_told_what_to_run_is_a_part(args, whole):
+    assert (_task(*_ran("run_tests", **args))["level"] == "good") is whole
