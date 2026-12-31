@@ -302,6 +302,9 @@ ends with a `run_end` trace event carrying the same fields.
 - Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is
   listed in `RunResult.unresolved` for a person to check.
 - Raise `NotExecuted` from a tool when the action definitely did not happen. That frees the key.
+- A timeout is a timeout, raised or returned: `ToolResult(status="environment_failure")` from an irreversible
+  tool is settled in the same way. `status="failed"` means that it did not happen, such as a declined card.
+- A key counts for one user, in every conversation and for every helper agent, in one `Harness` object.
 - A different key for the same action is still a second action. Pass the key through to the
   external system so it can refuse the duplicate.
 - `max_seconds` counts active time. Time between a checkpoint and `resume()` does not count.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import random
@@ -138,7 +139,11 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
         try:
             run = h.run("eval-user", f"eval-{case.name}", case.task, structured=True)
             took = time.perf_counter() - started
-            ok = bool(case.check(run.answer, record))
+            said = case.check(run.answer, record)
+            if inspect.isawaitable(said):
+                getattr(said, "close", bool)()
+                raise TypeError("the check is async, so its answer was never read: make it a plain function")
+            ok = bool(said[0] if isinstance(said, tuple) and said else said)        # (False, "why") is a no
             lost, over = not ok and run.stop_reason == "error", []
             if max_cost is not None and run.cost > max_cost:
                 over.append(f"cost ${run.cost:.4f}, limit ${max_cost:.4f}")

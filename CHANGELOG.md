@@ -110,7 +110,18 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **A reply counts as whole only when the provider says so.** `error`, `abort`, `failed`, `cancelled` and words nobody knows end the run as `truncated`. If your own client returns a `stop`, use one of the words in `core.WHOLE`.
 - **`model_hosts` reads the address inside a client you pass in.** An `OllamaClient(client=...)` whose address cannot be read needs `host=`.
 - **A green proof card needs proof.** A test tool of your own that returns "2 failed" or an exit code is no longer a pass, and one whose result does not say is "not shown". A test command with an option that is not known to be harmless reads "maybe not all the tests".
-- **The kill switch also stops an action that was approved after it was set.**
+- **The kill switch also stops an action that was approved after it was set**, and the calls left in the same reply.
+- **An idempotency key counts for the user, not for one conversation.** Before, the same refund with the same key ran again in a second chat, and once more through a helper agent. An operator who acts for many customers under one user id needs keys that name the order.
+- **`resume` does not repeat a write that was going when the run was stopped.** It is reported as "may have happened".
+- **A timeout that a tool returns is treated like one that it raises.** `ToolResult(status="environment_failure")` from an irreversible tool no longer frees its key: `reconcile` is asked, or the outcome is reported as unknown. `status="failed"` still means that it did not happen, unless `reconcile` says otherwise.
+- **`run()` does not start over on a checkpoint that holds an open payment.** It ends as `error` and points to `resume()`.
+- **Private data is masked before a text is shortened**, so half an address is not left at the cut. Names of fields and card numbers sent as numbers are masked too. Ten digits that begin with 0 or 1, such as a timestamp, are no longer taken for a phone number.
+- **An answer with a `schema` stays valid JSON after masking.** If it cannot, it is sent back.
+- **What a helper spent counts before the next call of the same reply.** `max_steps=4` no longer pays for a fifth step.
+- **A trace sink or failure log that breaks no longer ends the run.** The loss is logged.
+- **An eval check that is `async` fails its case, and `(False, "why")` is a no.** Both used to pass.
+- **A sandbox that runs out of time removes its container.**
+- "8 of 10 passed", "2 timed out" and `./gradlew :app:test` no longer give a green card, and neither does a run that ended with something unresolved.
 - **`trace lite` keeps arguments out of the open points too.** `run_end` names the tool and what kind of point is open; the result your code gets is unchanged.
 - **To change in your own classes.** A `RateLimiter` gets the user id as text. A conversation is kept under `SessionMemory.key(user_id, session_id)`.
 - **A run stopped by the cost of an action says that the action happened.** Before, it said "nothing yet".

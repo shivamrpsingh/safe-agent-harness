@@ -99,7 +99,7 @@ PII_PATTERNS: dict[str, str] = {
     "email": r"[\w.+-]{1,64}@[\w-]+\.[\w.-]+",       # the limit keeps long unbroken text quick
     "us_ssn": r"\b\d{3}-\d{2}-\d{4}\b",
     "card": r"\b(?:\d[ -]?){13,16}\b",
-    "phone": r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)",
+    "phone": r"(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d{2}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)",
     "aws_key": r"\bAKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
     "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
@@ -157,5 +157,30 @@ class OutputValidator:
                                   for x in e.errors(include_url=False)[:10])
                 raise OutputRejected(redact(f"schema check failed: {wrong}")[0], fixable=True) from e
         if self.redact_kinds != []:
-            text, _ = redact(text, self.redact_kinds)
+            clean, _ = redact(text, self.redact_kinds)
+            if clean != text and self.schema is not None:       # value by value, so that it is still JSON
+                clean = json.dumps(self._masked(json.loads(text)), ensure_ascii=False)
+                try:
+                    self.schema.model_validate_json(clean)
+                except ValidationError as e:
+                    raise OutputRejected("private data stands where the schema does not allow it to be taken out", fixable=True) from e
+            text = clean
         return text
+
+    def _masked(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return redact(value, self.redact_kinds)[0]
+        if isinstance(value, dict):
+            return {redact(k, self.redact_kinds)[0]: self._masked(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._masked(v) for v in value]
+        # a number stays one, unless it is a card's: those begin with 2 to 6 and add up
+        if isinstance(value, int) and (self.redact_kinds is None or "card" in self.redact_kinds) and _is_card(str(value)):
+            return "[REDACTED:card]"
+        return value
+
+
+def _is_card(digits: str) -> bool:
+    """13 to 16 digits with the check digit that every card number has."""
+    twice = [sum(divmod(int(d) * 2, 10)) for d in digits[-2::-2]] if digits.isdigit() else []
+    return 13 <= len(digits) <= 16 and digits[0] in "23456" and (sum(twice) + sum(map(int, digits[-1::-2]))) % 10 == 0

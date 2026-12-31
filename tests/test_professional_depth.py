@@ -409,7 +409,7 @@ def test_a_worker_knows_that_its_lead_read_text_from_outside():
         seen.clear()
         payer = worker.as_tool("payer", "Pays.")
         given = {n: "Pay the bill." for n, f in payer.args_model.model_fields.items() if f.is_required()}
-        Harness([FakeModel([*first, ("payer", given), "done"])], ToolRegistry([page, payer])).run("u", str(want), "t")
+        Harness([FakeModel([*first, ("payer", given), "done"])], ToolRegistry([page, payer])).run(str(want), "s", "t")
         assert seen == [("rule", want), ("approver", want)]
 
 

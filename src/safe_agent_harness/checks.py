@@ -53,17 +53,18 @@ QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "dat
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|^(?:FAIL|FAILED|not ok)\b|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|^(?:FAIL|FAILED|not ok)\b|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
 GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ ).*$", re.MULTILINE)      # one test that passed: its name may hold any words
 PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
 GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
 SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
+COUNTS = re.compile(r"\b(\d{1,7})\s*(?:/|of|out of)\s*(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|pass|ok|succeeded)\b|\b(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|succeeded)\s+(?:out\s+)?of\s+(\d{1,7})\b", re.IGNORECASE)     # "8 of 10 passed"
 NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b", re.IGNORECASE)
 NOT_STARTED = re.compile(r"\bcommand not found\b|\bNo module named (?:pytest|unittest|tox|nox|mypy|ruff)\b|\bMissing script\b|\bNo such file or directory: '?(?:pytest|npm)", re.IGNORECASE)
 # What a tool of your own returns instead of the words of a test program.
-BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false"
+BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false|[\"'](?:code|status|rc)[\"']\s*:\s*-?(?!2\d\d\b)[1-9]"
                         r"|[\"'](?:failed|failures|errors?)[\"']\s*:\s*(?:[1-9]|true|[\[{]\s*[^\s\]}]|[\"'][^\"'])", re.IGNORECASE)
 BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error)\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
 GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
@@ -208,6 +209,7 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
         if name in SCRIPTS or name in BUILDERS:
             return _script(name, rest, some)
         if name in STARTERS or word.startswith("-") and started or started and (word.isdigit() or re.fullmatch(r"\d+[smh]|[A-Za-z_]\w*=.*", word, re.DOTALL)):
+            some = some or word.startswith(SETS)          # env PYTEST_ADDOPTS=... pytest
             started = True
             continue
         if started and (words[i - 1].startswith("--") or words[i - 1] in ("-W", "-X")):     # the value of a starter's own option: uv run --with x pytest
@@ -235,12 +237,13 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
         if name in SCRIPTS or name in ("make", "just", "rake", "mix", "deno") or name.startswith(("gradle", "mvn", "dotnet", "swift", "go", "cargo")):
             if not plain:
                 if name in ("make", "just", "gradle", "gradlew", "mvn", "mvnw") and i + 1 < len(rest):
+                    some = some or bool(GIVEN.match(w))   # make TESTS=one.py test
                     continue                              # make clean test, mvn clean verify
                 return None
             if name in ("go", "cargo", "dotnet", "swift") and plain[1] == "build":
                 return None
             tests = plain[1] in ("t", "test", "tests", "nextest") or name in ("mvn", "mvnw") and plain[1] == "verify" or name.startswith("gradle") and plain[1] in ("check", "build")
-            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or ":" in w.split(plain[1])[0].strip(":")
+            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or bool(w[:plain.start(1)].strip(":")) and (name.startswith("gradle") or ":" in w[:plain.start(1)].strip(":"))
             more = rest[i + 1:]
             if name in SCRIPTS:                           # npm test -w packages/a
                 own = more[:more.index("--")] if "--" in more else more
@@ -271,7 +274,7 @@ def _picked(name: str, rest: list[str]) -> tuple[list[str], list[str]]:
             valued = w in ("-o", "--override-ini")
             if NARROWS.search(after if valued else w):
                 out.append(f"{w} {after}" if valued else w)
-        elif name.startswith("cargo") and w in ("-p", "--bin", "--test") or name == "jest" and w == "-o" or PICKS.match(w) or GIVEN.match(w):
+        elif name.startswith("cargo") and re.match(r"-p|--(?:bin|test)$", w) or name == "jest" and w == "-o" or PICKS.match(w) or GIVEN.match(w):
             out.append(w)
         elif re.match(r"(?:-c|--config(?:-file)?)(?:=|$)", w) and not name.startswith(("go ", "cargo", "dotnet")):
             valued = "=" not in w
@@ -379,11 +382,15 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     the word of a ToolResult, and `cut` says that the text is not all of it."""
     text = GOOD_LINE.sub("", text)
     passed = PASSED.search(text) or GO_PASSED.search(text)
+    if counts := list(COUNTS.finditer(text)):       # the last one: those before it may be progress
+        m = counts[-1]
+        passed = int(m[1] or m[3]) >= int(m[2] or m[4])
+        cut = cut or not passed
     if FAILED.search(text) or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
         return "failed"
     if status == "ok":
         return "passed"
-    if cut or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
+    if cut or re.match(r"\(.*,\s*-?[1-9]\d*\)\Z|\(\s*-?[1-9]\d*\s*,", text, re.DOTALL) or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
         return ""                           # what was cut off may be the worse half
     return "passed" if passed or GOOD_RESULT.search(text) else ""
 

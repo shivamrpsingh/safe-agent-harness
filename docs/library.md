@@ -140,7 +140,9 @@ one, keeps the work so far, and reports `stop_reason == "budget"`.
 
 Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
 the agent says what happened and returns a trace ID instead of inventing a result. A
-refund sent twice with the same `idempotency_key` runs once, also from two threads of one agent. Two
+refund sent twice with the same `idempotency_key` runs once for that customer: in every
+conversation, from two threads, and when a helper agent sends it. The keys live in the `Harness`
+object, so make one and keep it; do not build a new one for each request. Two objects or two
 processes do not know of each other: hand the key to the payment service as well.
 
 For a long task, save progress and get a structured result:
@@ -320,6 +322,6 @@ you trace signals; they are not complete defenses. Real protection comes from le
 privilege (P3) and approvals (P4): an injected instruction can't do damage if the agent
 lacks the permission.
 
-Idempotency keys, session memory, rate limits, and breaker state live in the process. With
-more than one instance, read "Gaps that are still yours" in
+Idempotency keys, session memory, rate limits, and breaker state live in the `Harness` object. With
+more than one object or instance, read "Gaps that are still yours" in
 [docs/production.md](production.md) first.

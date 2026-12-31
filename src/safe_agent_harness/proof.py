@@ -373,6 +373,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 
     if unnamed and level == "good":
         level, verdict = "warn", "Passed, but not every changed file is known"
+    if level == "good" and end is not None and (end.get("unresolved") or end.get("status") != "ok"):
+        level, verdict = "warn", "Passed, but something else is still open"
     if asking and level != "bad":
         level, verdict = "warn", "Waiting for your answer"
     names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}
