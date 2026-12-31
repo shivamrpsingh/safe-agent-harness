@@ -265,7 +265,9 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
     guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
     switched = -1.0                         # when it last went to another branch
-    committed = put = -1.0                  # when edits were committed, and when they were left behind: stashed, or on the branch it went away from
+    committed = -1.0
+    stashed: dict[str, float] = {}          # edits that were put away, and those left on another branch, with when
+    left: dict[str, float] = {}
     elsewhere: dict[str, tuple[str, int]] = {}      # a temporary folder -> how the tests came out there, and when
 
     def aside(path: str) -> bool:
@@ -276,6 +278,8 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         path = _real(str(path or ""))
         if path and not aside(path):
             files[path] = at
+            stashed.pop(path, None)
+            left.pop(path, None)
 
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
@@ -341,13 +345,17 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
             when, edit = began - .5 if e.get("early") else i, max(files.values(), default=-1)
-            committed = when if e.get("put") == "committed" else committed
-            if e.get("put") == "back":
-                put = -1.0
-            elif e.get("put") == "stashed" and edit > -1:
-                put = when
-            elif e.get("switched", 0) % 2 and -1 < edit < committed:       # the next one may go back
-                put = -1.0 if put > edit else when
+            for step in _words(e.get("git")):
+                if step == "commit":
+                    committed = when
+                elif step == "stash":
+                    stashed |= {path: when for path, at in files.items() if at > committed}
+                elif step == "pop":
+                    stashed.clear()
+                elif step == "merge":       # a pull too: it may bring what was merged elsewhere
+                    left.clear()
+                elif step == "switch":      # shortcut: the second one is taken for the way back. Ask for the branch when that is not enough
+                    left = {} if left else {path: when for path, at in files.items() if at <= committed}
             if e.get("switched"):               # to another branch: what passed there, with no edit there, is not about the edits before it
                 passed = max((max(row["whole"], row["part"]) for row in checks.values()), default=-1)
                 here = bool(e.get("checks")) and not e.get("early")         # it checks first and switches then
@@ -395,7 +403,7 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         old = bool(c["failed"]) and last > c["bad"]          # it failed, and nobody ran it again after the change that followed
         state = "stale" if old else "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
             "stale" if max(c["whole"], c["part"]) >= 0 else "unknown"
-        without = state in ("passed", "part") and c["tests"] and max(c["whole"], c["part"]) > put > max(code.values(), default=put)
+        without = state in ("passed", "part") and c["tests"] and any(under(path, where) and max(c["whole"], c["part"]) > gone[path] for gone in (stashed, left) for path in code if path in gone)
         if without:
             state = "stale"
         if state == "passed" and c["tests"]:

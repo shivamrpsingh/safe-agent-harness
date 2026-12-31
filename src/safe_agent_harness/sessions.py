@@ -53,8 +53,9 @@ MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
-STOWS = re.compile(GIT + r"stash(?!\s+(?:pop|apply|list|show|drop|clear|create|store|branch)\b)")
-BRINGS = re.compile(GIT + r"(?:merge|pull|rebase|cherry-pick|am|apply|reset|revert|worktree|stash\s+(?:pop|apply))\b(?!-)")
+# What takes edits away and what brings them back.
+STEPS = re.compile(GIT + r"(?:(?P<commit>commit\b)|(?P<pop>stash\s+(?:pop|apply)\b)|(?P<stash>stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b))|(?P<merge>(?:merge|pull|rebase|cherry-pick|am)\b(?!-)))"
+                   r"|(?P<switch>" + SWITCHES.pattern + ")")
 # Where source stands, and a folder that is made again, not written: deleting that one changes nothing that was tested.
 # Known by its name. Of any other folder, git is asked whether it ever kept it.
 SOURCE = re.compile(r"(?:^|/)(?:src|lib|libs|apps?|packages|pkg|internal|cmd|crates|modules|components|pages|routes|api|server|client|backend|frontend|migrations|tests?|specs?|__tests__)(?:/|$)", re.IGNORECASE)
@@ -113,9 +114,12 @@ def _plain(command: str) -> str:
 
 def _kept(path: str, wait: float) -> bool:
     """Whether git ever kept this folder, which is gone now: it was source then, not something that is made again. `rev-list` runs no program of the repository's."""
+    there = os.path.dirname(path)
+    while not os.path.isdir(there) and there != os.path.dirname(there):
+        there = os.path.dirname(there)
     try:
-        return bool(subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", os.path.dirname(path), "rev-list", "-1", "HEAD", "--", "./" + os.path.basename(path)], capture_output=True, timeout=max(.01, wait),
-                                   check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout.strip())
+        return bool(subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", there, "rev-list", "-1", "HEAD", "--", "./" + os.path.relpath(path, there)], capture_output=True, timeout=max(.01, wait),
+                                   check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}).stdout.strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -314,7 +318,7 @@ class Session:
                         away = [n for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n))
                                      or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n.removeprefix(where + "/")))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
-                        gone = [_clean(os.path.join(where, n), 160) for n in away if CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or SOURCE.search(n.removeprefix(where + "/"))]
+                        gone = [_clean(os.path.normpath(os.path.join(where, n)), 160) for n in away if CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or SOURCE.search(n.removeprefix(where + "/"))]
                         if len(gone) < len(away) and ran:
                             done["_gone"] = [os.path.normpath(os.path.join(where, n)) for n in away[:20]]
                         if not gone and re.search(GIT + r"rm(?=\s)(?![^;&|\n]*\s(?:-\w*n\w*|--dry-run|--cached)(?![\w-]))", did):      # it says what it deleted, from the top of the repository
@@ -323,7 +327,7 @@ class Session:
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
                         done["switched"] = len(SWITCHES.findall(_plain(command)))
-                        done["put"] = "back" if BRINGS.search(did) else "stashed" if STOWS.search(did) else "committed" if re.search(GIT + r"commit\b", did) else ""       # where the edits went
+                        done["git"] = [m.lastgroup for m in STEPS.finditer(did)][:50]
                     if found and last_words(command):
                         done["early"] = True                    # what it changed, it changed before it checked
                     out.append(done)
