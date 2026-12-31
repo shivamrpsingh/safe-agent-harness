@@ -120,7 +120,7 @@ RED_OR_UNSURE = {
     "a file was deleted by a command that failed later": [("pytest -q", "9 passed"), ("rm src/cart.py && grep -r cart src", "", True)],
     "a page with brackets in its name was deleted after": [("pytest -q", "9 passed"), ("rm 'app/[id]/page.tsx'", "")],
     "a folder was deleted after": [("pytest -q", "9 passed"), ("rm -rf src/old", "")],
-    "a folder was deleted after, with git": [("pytest -q", "9 passed"), ("git rm -r cart", "rm 'cart/a.py'")],
+    "a folder was deleted after, with git": [("pytest -q", "9 passed"), ("rm -rf scratch && git -C . rm -r cart", "rm 'cart/a.py'")],
     "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {
@@ -144,7 +144,7 @@ GREEN = {
     "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
     "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True), ("grep -r cart src && rm *.py", "", True)],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
-    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
+    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("git rm -r --cached node_modules && rm -rf scratch", ""), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
 }
 

@@ -621,7 +621,9 @@ def paths_removed(command: str) -> list[str]:
     out = []
     for p in parts(command):
         words = _bare(p)[0]
-        words = words[1:] if words[:1] == ["git"] else words
+        git, words = words[:1] == ["git"], words[words[:1] == ["git"]:]
+        while git and words and words[0].startswith("-"):       # git -C folder rm
+            words = words[2 if words[0] in ("-C", "-c") else 1:]
         names = [w for w in words[1:] if not w.startswith("-")]
         if words[:1] == ["rm"]:
             out += names
