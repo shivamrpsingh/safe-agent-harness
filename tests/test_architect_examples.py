@@ -32,9 +32,16 @@ def use(tmp_path):
     return lambda name, **args: tools[name].fn(tools[name].args_model(**args))
 
 
+def test_an_agent_that_changed_nothing_is_not_verified(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1\n")
+    r = code.coding_agent(FakeModel(["All fixed."]), tmp_path).run("u", "s", "fix x", structured=True)
+    assert (r.verified, r.stop_reason, r.steps) == (False, "verification_failed", 2)
+
+
 def test_an_edit_changes_exactly_one_place_or_says_why_not(use, tmp_path):
     assert "appears 2 times" in use("edit_file", path="a.py", old="= 1", new="= 2").summary
     assert use("edit_file", path="a.py", old="", new="z").status == "failed"
+    assert "nothing would change" in use("edit_file", path="a.py", old="x = 1", new="x = 1").summary
     assert (tmp_path / "a.py").read_text() == "x = 1\ny = 1\n"
     assert use("edit_file", path="a.py", old="x = 1", new="x = 2").status == "ok"
     assert (tmp_path / "a.py").read_text() == "x = 2\ny = 1\n"

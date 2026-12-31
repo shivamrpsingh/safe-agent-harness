@@ -1119,6 +1119,7 @@ class _Run:
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
     over: Exception | None = None        # the cost of the last call passed a limit
+    at: int = -1                         # the call of this reply that was begun last
     began: bool = False                  # it was let in: from here on it is saved, also when it stops
     going: dict | None = None            # the write that was sent and has not answered yet
     told: str = ""                       # resume(note=), given once the step in flight is done
@@ -1816,6 +1817,10 @@ class Harness:
             reason += "; not confirmed: " + ", ".join(dict.fromkeys(left)) if left else ""
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
         run.unresolved = self._still_open(run)
+        for call in (run.calls or [])[max(len(run.results) + bool(run.going), run.at + 1):]:       # asked for in the same reply, and never begun
+            sent = isinstance(call["input"], dict) and str(call["input"].get("idempotency_key")) in run.keys.submitted      # before a crash: that one is unknown
+            if (t := self.tools.get(call["name"])) and t.risk is Risk.IRREVERSIBLE and not sent:
+                run.note(self._label(t.name, _keyless(call["input"])) + NOT_DONE)
         if run.began:                   # with what it spent and what it left open
             own, turn = _own(run.user_id, run.session_id), [("user", run.task), ("assistant", answer)]
             if [(m["role"], m["content"]) for m in self.memory.history(own)[-2:]] != turn:      # not again for a `resume` that got no further
@@ -2197,13 +2202,14 @@ class Harness:
                     run.messages.append({"role": "assistant", "content": out.get("text") or "",
                                          "tool_calls": out["tool_calls"], "api": out["api"],
                                          "raw": _plain(out.get("raw"))})
-                    run.calls, run.results = list(out["tool_calls"]), []
+                    run.calls, run.results, run.at = list(out["tool_calls"]), [], -1
 
                 while len(run.results) < len(run.calls):
                     call = run.calls[len(run.results)]
                     run.failed_result = False
                     if _killed():               # also between two calls of one reply
                         return self._stop(run, "disabled", "agent temporarily disabled")
+                    run.at = len(run.results)
                     res = self._was_going(run) if run.going else self._run_tool(run, call["name"], call["input"])
                     run.going = None
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
