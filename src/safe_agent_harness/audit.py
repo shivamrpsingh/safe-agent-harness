@@ -43,7 +43,7 @@ RANK = {Risk.READ: 0, Risk.WRITE: 1, Risk.IRREVERSIBLE: 2}
 def hosts(model: Any) -> list[str]:
     """The address a model client sends its requests to, when it can be read."""
     url = getattr(model, "host", None) or getattr(getattr(model, "client", None), "base_url", None)
-    name = urlsplit(str(url)).hostname if url else None
+    name = urlsplit(str(url) if "://" in str(url) else f"//{url}").hostname if url else None
     return [name] if name else []
 
 
@@ -53,7 +53,7 @@ def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[t
     Looks at the backups, at the model of a Judge, and at the worker agents. It proves the
     address, not where the provider then stores the data.
     """
-    out = []
+    out, allowed = [], {a.lower() for a in allowed}
     judges = [getattr(check, "model", None) for check in (harness.verifier, harness.monitor)]
     for m in [*harness.models, *(j for j in judges if j is not None)]:
         found, name = hosts(m), str(getattr(m, "name", "?"))
@@ -70,6 +70,12 @@ def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[t
         if t.worker is not None:
             out += outside(t.worker, allowed, f"{where}{t.name}/")
     return out
+
+
+def _ruled(harness: Harness, approver: Any) -> set[str]:
+    """The tools this approver decides about, in the agent and in workers that share it."""
+    names = {t.name for t in harness.tools} if harness.approver is approver else set()
+    return names.union(*(_ruled(t.worker, approver) for t in harness.tools if t.worker is not None))
 
 
 class Finding(BaseModel):
@@ -197,7 +203,7 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     if allow_all in (harness.approver, getattr(harness.approver, "escalate", None)):
         add("P4.allow-all", "blocking", "The approver approves every irreversible action.",
             "Use policy_approver with a human escalate=. allow_all is for tests only.")
-    known = {t.name for t in tools}
+    known = _ruled(harness, harness.approver)
     for name in getattr(harness.approver, "rules", None) or ():
         if name not in known:
             add(f"P4.rule-for-unknown-tool:{name}", "advice",
@@ -221,6 +227,8 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         if t.worker is None:
             continue
         for f in audit(t.worker).findings:
+            if f.id.startswith("P4.rule-for-unknown-tool") and t.worker.approver is harness.approver:
+                continue                    # one shared approver, already looked at above
             if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5"):
                 add(f"{f.id}@{t.name}", f.severity, f"In the worker {t.name}: {f.message}", f.fix)
 

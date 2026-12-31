@@ -732,6 +732,7 @@ class _Run:
     scope: str = ""                      # where idempotency keys are remembered: the session, or a lead's
     asker: str = ""                      # who the work is for: the user, also inside a worker
     system: str = ""                     # the system prompt, fixed when the run starts
+    notes: str = ""                      # the notes inside it
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -923,7 +924,9 @@ class Harness:
     def _model_step(self, run: _Run) -> tuple[dict, str]:
         # Fixed for the run: a prompt that changes on the way is paid for in full at every step,
         # and some models refuse to go on. What the agent notes now is already in its history.
-        system = run.system = run.system or self._system()
+        if not run.system:
+            run.notes, run.system = self._notes(), self._system()
+        system = run.system
         specs = [t.spec() for t in self.tools if self._allowed(t)]
         last: Any = "every model is paused after repeated failures"
         order = self._pick(run) if self.route is not None else self.models
@@ -1277,7 +1280,7 @@ class Harness:
             "user_id": run.user_id,
             "system": run.system,
             "instructions": self._instructions(),
-            "notes": self._notes(),
+            "notes": run.notes,
             "session_id": run.session_id,
             "task": run.task,
             "messages": run.messages,
@@ -1497,7 +1500,7 @@ class Harness:
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
                        checkpoint, scope=scope, asker=_ASKER.get())
             if resumed.get("instructions") == self._instructions():     # changed ones win
-                run.system = str(resumed.get("system") or "")
+                run.system, run.notes = str(resumed.get("system") or ""), str(resumed.get("notes") or "")
             run.unresolved = list(resumed.get("unresolved") or [])
             run.fallbacks = list(resumed.get("fallbacks") or [])
             run.corrections = int(resumed.get("corrections") or 0)
@@ -1685,9 +1688,9 @@ class Harness:
             state = {**state, "forked_from": state["trace_id"], "trace_id": uuid.uuid4().hex[:12]}
         # The prompt of a paused run stays as it was, so what others noted meanwhile is told.
         news, now = "", self._notes()
-        if (note or state.get("status") != "ok") and state.get("notes", now) != now \
+        if (note or state.get("status") != "ok") and state.get("system") and state.get("notes", now) != now \
                 and state.get("instructions") == self._instructions():
-            news = ("The notes kept for this work changed while it was paused. They now say:\n"
+            news = ("The notes kept for this work changed after it started. They now say:\n"
                     + (now or "(nothing)"))
             state["notes"] = now
         said = "\n\n".join(filter(None, (note, news)))

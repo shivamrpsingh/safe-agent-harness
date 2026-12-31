@@ -1,12 +1,14 @@
 """Where a model may send the work, a worker's own faults, and the page for the next team."""
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
-from safe_agent_harness import (AnthropicClient, FakeModel, Harness, Judge, OllamaClient, OpenAIClient, Risk,
+from safe_agent_harness import (AnthropicClient, Budget, FakeModel, Harness, Judge, OllamaClient, OpenAIClient, Risk,
                                 ToolRegistry, allow_all, policy_approver, tool)
+from safe_agent_harness.audit import outside
 from safe_agent_harness.cli import main
 from safe_agent_harness.handoff import END, OPEN, STOPS, page, problems
 
@@ -46,6 +48,8 @@ def test_every_model_stays_inside_the_boundary():
                         ({"models": [FakeModel([])]}, "does not say")):
         with pytest.raises(ValueError, match=said):
             make(**wrong, model_hosts=[EU])
+    for host in ("api.example.com", "https://API.Example.com/v1", "api.example.com:8443"):
+        assert outside(make([OllamaClient("q", client=object(), host=host)]), (a for a in ["b.com", "API.example.com"])) == []
     with pytest.raises(ValueError, match="list"):
         make([eu], model_hosts=EU)
 
@@ -55,6 +59,10 @@ def test_the_audit_looks_inside_a_worker_and_at_the_names_in_a_policy():
     assert [f.id for f in lead.audit().blocking] == ["P4.allow-all@helper"]
     typo = make(approver=policy_approver({"refnud": lambda a: True}))
     assert "P4.rule-for-unknown-tool:refnud" in [f.id for f in typo.audit().advice]
+    # one approver for the whole team: its rules apply to whoever has the tool
+    team = policy_approver({"refund": lambda a: True, "look": lambda a: True, "refnud": lambda a: True})
+    lead = make(tools=[refund, make(tools=[look], approver=team).as_tool("helper", "Helps.")], approver=team)
+    assert [f.id for f in lead.audit().advice if "unknown" in f.id] == ["P4.rule-for-unknown-tool:refnud"]
 
 
 def test_the_page_says_who_decides():
@@ -68,6 +76,18 @@ def test_the_page_says_who_decides():
     policy = make(approver=policy_approver({"refund": lambda a: False}, escalate=slack), before_tool=lambda *a: None)
     assert "a rule in code, then the approval rule, else `slack`" in row(policy, "refund")
     assert "a person must check" in row(policy, "refund") and "Ask finance" in row(policy, "refund")
+
+    @dataclass
+    class Desk:                             # has no hash
+        def __call__(self, tool, args, request):
+            return False
+    assert "`Desk`" in row(make(approver=Desk()), "refund")
+
+    @tool(risk=Risk.WRITE, fallback="look")
+    def note(q: str):
+        """Write a note about an order for the next colleague to read."""
+    assert "may have happened; `look` is used" in row(make(tools=[look, note]), "note")
+    assert "| 1,000,001 |" in page(make(budget=lambda: Budget(max_tokens=1_000_001)))
     said = page(make())
     assert "`small` answers" in said and "never promise" in said.lower() and all(f"`{s}`" in said for s in STOPS)
 
@@ -80,12 +100,14 @@ def test_the_page_keeps_what_people_wrote_and_notices_what_changed():
     now = make(tools=[look])
     assert "no longer matches" in problems(now, theirs)[0]
     again = page(now, theirs)
+    with pytest.raises(ValueError, match="no mark"):        # never thrown away
+        page(now, theirs.replace(END, ""))
     assert problems(now, again) == [] and "Ada, ada's team" in again and again.count(END) == 1
 
 
 def test_the_command_writes_checks_and_leaves_a_foreign_file_alone(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AGENT_ENV", "dev")          # the command sets it for the agent's file
-    agent, out = tmp_path / "desk.py", tmp_path / "HANDOFF.md"
+    agent, out = tmp_path / "desk.py", tmp_path / "docs" / "HANDOFF.md"
     key = "sk-ant-" + "a1" * 12
     agent.write_text(f"from safe_agent_harness import *\nagent = Harness([FakeModel(['x'])], ToolRegistry([]), system='Use {key}')\n")
     assert main(["handoff", str(agent), "-o", str(out), "--check"]) == 1       # there is no page yet

@@ -69,6 +69,13 @@ def test_two_versions_are_compared_case_by_case():
     assert compare_evals(_suite([1.0] * 60), _suite([1.0] * 60))["verdict"] == "not worse"
     few = compare_evals(_suite([1.0] * 40), _suite([1.0] * 40))     # 40 cases can miss one in 20
     assert few["verdict"] == "cannot tell" and few["range"][0] == -0.075
+    from safe_agent_harness.evals import EvalReport, EvalResult
+
+    def ten(passed):                                                # 20 cases, 10 runs each
+        return EvalReport([EvalResult(f"c{i}", k < p, "", [])
+                                                for i, p in enumerate(passed) for k in range(10)])
+    assert compare_evals(ten([10] * 20), ten([9] + [10] * 19))["verdict"] == "cannot tell"   # a small loss proves nothing
+    assert compare_evals(ten([5] * 20), ten([6] * 20))["verdict"] == "better"               # every case gained
     assert compare_evals(_suite(even, seed=1), _suite(even, seed=2))["verdict"] == "cannot tell"
     got = compare_evals(_suite([1.0] * 40), _suite([1.0] * 39 + [0.0]))
     assert got["worse_cases"] == ["case 39"]

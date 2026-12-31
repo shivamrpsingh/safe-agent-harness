@@ -48,9 +48,11 @@ PEOPLE = f"""
 
 
 def _who(fn: Any) -> str:
-    known = {deny_all: "nobody: it is refused", allow_all: "**nobody: it always goes through**",
-             cli_approver: "a person at the terminal"}
-    return known.get(fn) or f"`{getattr(fn, '__name__', type(fn).__name__)}`"
+    for known, says in ((deny_all, "nobody: it is refused"), (allow_all, "**nobody: it always goes through**"),
+                        (cli_approver, "a person at the terminal")):
+        if fn is known:
+            return says
+    return f"`{getattr(fn, '__name__', type(fn).__name__)}`"
 
 
 def decides(h: Harness, t: Tool) -> str:
@@ -85,8 +87,10 @@ def written(h: Harness) -> str:
 
     def down(t: Tool) -> str:
         if t.risk is Risk.WRITE:
-            return ("not repeated; " + (f"`{t.fallback}` only if it surely did not happen" if t.fallback
-                                        else "the agent is told it may have happened"))
+            other = h.tools.get(t.fallback) if t.fallback else None
+            return "not repeated; when no answer came back, the agent is told it may have happened" + (
+                "" if other is None else f"; `{t.fallback}` is used" if other.risk is Risk.READ
+                else f"; `{t.fallback}` only if it surely did not happen")
         if t.risk is Risk.IRREVERSIBLE:
             return ("the harness asks the other system whether it happened" if t.reconcile else
                     "**a person must check whether it happened**")
@@ -99,7 +103,7 @@ def written(h: Harness) -> str:
 
     limits = h.new_budget().limits() if isinstance(h.new_budget(), Budget) else {}
     out += ["## Limits of one run", ""]
-    out += _table(["Limit", "Value"], [[k.replace("max_", "").replace("_", " "), "none" if v is None else f"{v:g}"]
+    out += _table(["Limit", "Value"], [[k.replace("max_", "").replace("_", " "), "none" if v is None else f"{v:,.15g}"]
                                        for k, v in limits.items()])
     kept = [("Answers waiting for approval and keys already used", True),
             ("Conversations", type(h.memory) is SessionMemory), ("Rate limits", type(h.rate) is RateLimiter),
@@ -122,6 +126,8 @@ def written(h: Harness) -> str:
 def page(h: Harness, before: str = "") -> str:
     """The whole page. What people wrote below the mark in `before` is kept."""
     _, mark, theirs = before.partition(END)
+    if before.strip() and not mark:
+        raise ValueError("this page has no mark between the two halves, so what people wrote cannot be told apart")
     return written(h) + (theirs if mark else "\n" + PEOPLE)
 
 

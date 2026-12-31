@@ -180,8 +180,8 @@ def compare_evals(old: EvalReport, new: EvalReport, margin: float = 0.05) -> dic
         compare_evals(old, new)["verdict"]     # better, worse, not worse, or cannot tell
 
     Cases are paired by name, so what differs is the change and not the case. "Not worse"
-    means that a loss larger than `margin` is unlikely; when nothing changed at all, showing that
-    takes 3 / margin cases (60 for the usual 5%). The verdict is "cannot tell" when it
+    means that a loss larger than `margin` is unlikely; showing that takes at least 3 / margin
+    cases (60 for the usual 5%), or a gain that makes up for fewer. The verdict is "cannot tell" when it
     could be luck, with under 20 cases, when the cases differ, when one side lost more answers
     than the other, or when the model was scripted. Decide the number of runs before the
     first one, and keep `min_by_tag`: a better average can hide a kind of case that got worse.
@@ -204,10 +204,10 @@ def compare_evals(old: EvalReport, new: EvalReport, margin: float = 0.05) -> dic
     # shortcut: a normal range with a fixed width for 20 cases or more; use an exact test when
     # a decision hangs on a range that only just clears zero.
     low, high = gain - 2.1 * spread, gain + 2.1 * spread
-    # Seeing no loss in n cases still allows one in about 3 of n (the rule of three).
-    unseen = 3 / n if n else 1.0
-    if not any(g < 0 for g in gains):
-        low = min(low, gain - unseen) if gain - unseen <= 0 else low
+    # n cases can miss a loss that hits 3 in n of them (the rule of three), however steady the
+    # ones we saw. That does not weaken a gain already seen in the cases themselves.
+    if low <= 0 and n:
+        low = min(low, gain - 3 / n)
     why = ("a scripted model gives the same answer whatever you change" if old.scripted or new.scripted
            else "the two runs did not have the same cases" if set(a) != set(b)
            else f"{n} cases are too few: use at least 20" if n < 20

@@ -211,12 +211,31 @@ def test_the_system_prompt_does_not_change_during_a_run(tmp_path):
         Harness([again], ToolRegistry(record.tools()), record=record, system=system).resume(path, fork_to=tmp_path / f"{kept}.json",
                                                                                           note="go on")
         assert (again.seen[0][0] == state["system"]) is kept and again.seen[0][0].startswith(system)
-        assert "notes kept" not in again.seen[0][1]
+        assert ("notes kept" in again.seen[0][1]) is kept        # new instructions bring the new notes along
     # what somebody else noted while the run was paused is told, not written into the old prompt
     record.confirm("The sea is deep.")
     again = Spy(["done"])
     Harness([again], ToolRegistry(record.tools()), record=record, system="Work.").resume(path)
     assert again.seen[0][0] == state["system"] and "notes kept" in again.seen[0][1] and "The sea is deep." in again.seen[0][1]
+    # what the prompt holds is saved, not what the notes say by the time of the save
+    late = TaskRecord(tmp_path / "late.json")
+    late.confirm("Old.")
+
+    @tool
+    def jot(x: int):
+        """Another run notes something while this one is at work."""
+        late.confirm("New.")
+
+    @tool
+    def stop(x: int):
+        """The process dies."""
+        raise KeyboardInterrupt
+    tools = ToolRegistry([jot, stop])
+    with pytest.raises(KeyboardInterrupt):
+        Harness([Spy([("jot", {"x": 1}), ("stop", {"x": 1})])], tools, record=late).run("u", "s", "t", checkpoint=tmp_path / "late")
+    again = Spy(["done"])
+    Harness([again], tools, record=late).resume(tmp_path / "late")
+    assert "New." not in again.seen[0][0] and "New." in again.seen[0][1]
 
 
 def test_a_lite_trace_does_not_quote_what_a_retried_tool_was_given():

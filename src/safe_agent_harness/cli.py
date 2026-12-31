@@ -275,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if not a.check:
             before = handoff.page(agent, before)
+            out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(before, encoding="utf-8")
             print(f"wrote {out}")
         wrong = handoff.problems(agent, before)
