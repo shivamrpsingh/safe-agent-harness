@@ -119,7 +119,7 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
             said = rule(args) if rule else False
             if said and isinstance(said, str):      # words are a no, as they are from an approver
                 why = f"the approval rule for {tool} returned text, and only True approves: {said}"
-            elif said is True:
+            elif type(said).__name__ in ("bool", "bool_") and said:         # numpy has a True of its own
                 return True
             elif said:                      # an `async def` rule, or a result such as (False, "why")
                 why = f"the approval rule for {tool} returned a {type(said).__name__}, and only True approves"

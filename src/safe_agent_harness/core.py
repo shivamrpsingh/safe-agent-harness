@@ -910,7 +910,7 @@ UNFINISHED = {
 
 # The words providers use for a whole reply. Any other word means it is not known to be whole.
 WHOLE = {"", "end_turn", "stop", "stop_sequence", "tool_use", "tool_calls", "function_call", "completed", "complete",
-         "finished", "done", "eos"}
+         "finished", "done", "eos", "eos_token", "end_of_text", "tool_call", "success", "succeeded"}
 
 
 def unfinished(stop: Any) -> str:

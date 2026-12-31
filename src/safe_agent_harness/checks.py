@@ -19,7 +19,7 @@ BUILDERS = {"go", "cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "swift"
 STARTERS = {"npx", "bunx", "uvx", "pipx", "uv", "poetry", "pipenv", "hatch", "pdm", "rye", "time", "env", "command", "exec", "nice", "nohup",
             "timeout", "bundle", "coverage", "dotenv", "xvfb-run", "cross-env", "dlx", "run", "sudo", "stdbuf", "caffeinate"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
-LISTS = re.compile(r"--(?:version|help|collect-only|co|listTests|list|list-tests|fixtures|markers|showConfig|print-config|setup-plan|setup-only|cache-show|clear-?cache|init|dry-run|just-print|recon|no-run|notest)(?:=|$)|-h$|-V$", re.IGNORECASE)
+LISTS = re.compile(r"--(?:version|help|collect-only|co|listTests|list|list-tests|fixtures|markers|showConfig|print-config|setup-plan|setup-only|cache-show|clear-?[cC]ache|init|dry-run|just-print|recon|no-run|notest)(?:=|$)|-h$|-V$")
 # The same as one letter, which means something else to other tools.
 DRY = {"make": r"-\w*[nqt]\w*$", "tox": r"-(?:n|l|a)$", "nox": r"-l$", "go": r"-(?:c|n)$", "gradle": r"-m$", "gradlew": r"-m$", "dotnet": r"-t$"}
 # An option that picks some of the tests.
@@ -36,6 +36,7 @@ HOW = re.compile(r"-(?:[qvsxlbBdUSeE]+|r[A-Za-z]*|vv+|[nj](?:\d+|=?auto)|ntp|W\S
                  re.IGNORECASE)
 NARROWS = re.compile(r"(?:addopts|testpaths|norecursedirs|python_\w+|collect_\w+)\s*=", re.IGNORECASE)     # pytest settings that pick tests
 USUAL = re.compile(r"(?:\S*/)?(?:pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|\.?\w+(?:\.config)?\.[cm]?[jt]s(?:on)?|\.\w+rc(?:\.\w+)?|phpunit\.xml(?:\.dist)?)$")       # a settings file with its usual name
+BUILDS = re.compile(r"(?:NODE|RUST|RUSTDOC|CARGO|MAVEN|GRADLE|JAVA|JAVA_TOOL|JVM|SBT|C|CXX|CPP|LD|DOTNET)_?(?:OPTS|OPTIONS|FLAGS)=")      # how to build, not what to test
 SETS = ("PYTEST_ADDOPTS=", "GOFLAGS=")          # what the shell hands a test tool beside its words
 NOT_TESTS = re.compile(r"--ignore(?:-glob)?[= ]\S*(?:node_modules|venv|build|dist|\.git|\.tox)\b\S*")
 # An option followed by a value of its own, which is not a file to test.
@@ -61,6 +62,12 @@ GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
 SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
 NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b", re.IGNORECASE)
 NOT_STARTED = re.compile(r"\bcommand not found\b|\bNo module named (?:pytest|unittest|tox|nox|mypy|ruff)\b|\bMissing script\b|\bNo such file or directory: '?(?:pytest|npm)", re.IGNORECASE)
+# What a tool of your own returns instead of the words of a test program.
+BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false"
+                        r"|[\"'](?:failed|failures|errors?)[\"']\s*:\s*(?:[1-9]|true|[\[{]\s*[^\s\]}]|[\"'][^\"'])", re.IGNORECASE)
+BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error)\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
+GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
+                         r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
 BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
@@ -175,7 +182,7 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
     some = False
     while words and re.match(r"[A-Za-z_]\w*=", words[0]):
         some = some or words[0].startswith(SETS) or bool(GIVEN.match(words[0])) and any(
-            w.rsplit("/", 1)[-1] in SCRIPTS | BUILDERS for w in words) and not words[0].startswith("NODE_OPTIONS=")
+            w.rsplit("/", 1)[-1] in SCRIPTS | BUILDERS for w in words) and not BUILDS.match(words[0])
         words = words[1:]
     started = False
     for i, word in enumerate(words):
@@ -302,12 +309,12 @@ def _bare(p: Part) -> tuple[list[str], bool]:
     return words, cond
 
 
-def checks(command: str, where: str = "") -> list[dict]:
-    """The checks in a shell command, each with its folder, whether it runs tests, and what it was narrowed to."""
+def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
+    """The checks in a shell command, each with its folder, whether it runs tests, and what it was narrowed to.
+    `handed`: the shell already holds a setting that picks tests, such as an exported PYTEST_ADDOPTS."""
     out: list[dict] = []
     line = parts(command)
     stands: dict[tuple[int, ...], str] = {(): where}
-    handed = False                                        # an `export PYTEST_ADDOPTS=...` before the tests
     maybe: int | None = None                              # after ||: it runs only when what stands before it fails
     for n, p in enumerate(line):
         if n and line[n - 1].after == "||":
@@ -336,20 +343,21 @@ def checks(command: str, where: str = "") -> list[dict]:
         inside = _inner(words)
         if inside is not None:
             out += [{**c, "_own": c["_own"] and own, "_after": c["_after"][:-1] + [c["_after"][-1] or after[0], *after[1:]], "_out": c["_out"] or p.out,
-                     "_sifted": c["_sifted"] or sifted, "_at": n} for c in checks(inside, where)]
+                     "_sifted": c["_sifted"] or sifted, "_at": n} for c in checks(inside, where, handed or any(w.startswith(SETS) for w in words))]
             continue
         found = _program(words)
         if not found or any(LISTS.match(w) for w in words):
             continue
         name, tests, rest, some = found
-        if (dry := DRY.get(name.split()[0])) and any(re.match(dry, w) for w in words[1:]):
+        own_words = words[next(k for k, w in enumerate(words) if w.rsplit("/", 1)[-1].startswith(name.split()[0])) + 1:]        # not those of `nice -n 10` before it
+        if (dry := DRY.get(name.split()[0])) and any(re.match(dry, w) for w in own_words):
             continue
         some = some or handed
         folder = next((v for k, w in enumerate(words) for o in ("-C", "--prefix", "--dir", "--cwd", "--directory", "--root", "--rootDir")
                        if (v := words[k + 1] if w == o and k + 1 < len(words) else w[len(o) + 1:] if w.startswith(o + "=") else "")), "")
         folder = os.path.normpath(os.path.join(where, folder)) if folder else where
         picked, doubt = _picked(name, rest) if tests else ([], [])
-        ignores = name.startswith("make") and any(re.match(r"-\w*i\w*$|--ignore-errors$", w) for w in words[1:])
+        ignores = name.startswith("make") and any(re.match(r"-\w*i\w*$|--ignore-errors$", w) for w in own_words)
         only = " ".join([*picked, *(words if some and tests else ())])
         maybe_some = " ".join(doubt) if tests and not only else ""
         out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or maybe_some or IN_TESTS.search(folder + "/")),
@@ -363,6 +371,21 @@ def _text(block: dict) -> str:
     if isinstance(content, list):
         content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
     return str(content or "")
+
+
+def said(text: str, status: str | None = None, cut: bool = False) -> str:
+    """How a check of your own came out: "passed", "failed", or "" when what it returned does not say. A
+    function that returns is not a test that passed: many return "2 failed" or an exit code. `status` is
+    the word of a ToolResult, and `cut` says that the text is not all of it."""
+    text = GOOD_LINE.sub("", text)
+    passed = PASSED.search(text) or GO_PASSED.search(text)
+    if FAILED.search(text) or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
+        return "failed"
+    if status == "ok":
+        return "passed"
+    if cut or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
+        return ""                           # what was cut off may be the worse half
+    return "passed" if passed or GOOD_RESULT.search(text) else ""
 
 
 def judged(found: list[dict], block: dict, background: bool = False) -> list[dict]:
@@ -401,7 +424,8 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             state, beside = "failed", len(found) > 1 or len(c["_after"]) > 1
         else:
             state = ""
-        left = {"part": True, "only": c["only"] or "some were deselected"} if c["tests"] and state == "passed" and SOME_LEFT.search(text) else {}
+        left = {"part": True, "only": c["only"] or "some were deselected", "doubt": False} if c["tests"] and state == "passed" and SOME_LEFT.search(text) \
+            and (alone or c["name"] in ("pytest", "py.test")) else {}
         out.append({k: v for k, v in c.items() if k[0] != "_"} | left | {"state": state, "beside": beside})
     return out
 

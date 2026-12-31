@@ -12,8 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import (FAILED, GO_PASSED, GOOD_LINE, NONE_RAN, PASSED, SCRIPTS, checks as in_command, edited,
-                     paths_removed)
+from .checks import SCRIPTS, checks as in_command, edited, paths_removed, said
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -326,7 +325,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 of_tests = "test" in tool.lower()
                 one = _chosen(args, folder) if of_tests else ""
                 checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
-                        "" if broke else _said(e) if ok else "failed", began, broke)
+                        "" if broke else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -403,26 +402,6 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 SAYS = {"passed": "passed", "failed": "failed", "part": "passed, but only part of the tests ran",
         "stale": "passed, then files changed again", "unknown": "ran, result not shown"}
 MARK = {"passed": "✅", "failed": "❌", "part": "⚠️", "stale": "⚠️", "unknown": "❔"}
-
-
-def _said(e: dict) -> str:
-    """How a check of your own came out: "passed", "failed", or "" when its result does not say. A
-    function that returns is not a test that passed: many return "2 failed" or an exit code."""
-    text = GOOD_LINE.sub("", str(e.get("result") or ""))
-    if FAILED.search(text) or BAD_RESULT.search(text):
-        return "failed"
-    if e.get("status") == "ok":             # it returned a ToolResult: the tool's own word
-        return "passed"
-    if e.get("cut") or NONE_RAN.search(text) and not PASSED.search(text):
-        return ""                           # what was cut off may be the worse half
-    return "passed" if PASSED.search(text) or GO_PASSED.search(text) or GOOD_RESULT.search(text) else ""
-
-
-# What a tool returns instead of the words of a test program.
-BAD_RESULT = re.compile(r"[\"']?\b(?:exit_?(?:code|status)|return_?code|exit code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false"
-                        r"|\A\W*(?:false|failed|failure|error)\b(?!\s*[:=]\s*0)|^\w*Error\b", re.IGNORECASE | re.MULTILINE)
-GOOD_RESULT = re.compile(r"[\"']?\b(?:exit_?(?:code|status)|return_?code|exit code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*true"
-                         r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
 
 
 def _chosen(args: dict, folder: str) -> str:

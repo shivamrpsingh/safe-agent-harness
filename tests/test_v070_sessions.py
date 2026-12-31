@@ -404,3 +404,15 @@ def test_a_reminder_after_a_helpers_prompt_is_not_a_second_prompt(tmp_path, monk
     alerts.note(json.dumps({"transcript_path": "/s.jsonl", "agent_id": "a1", "tool_name": "Bash"}))
     alerts.note(json.dumps({"transcript_path": "/s.jsonl", "notification_type": "permission_prompt"}))
     assert [(key, tool) for key, (_, tool) in alerts.asked().items()] == [(("/s.jsonl", "a1"), "Bash")]
+
+
+def test_a_test_tool_whose_output_is_not_kept_is_not_a_pass():
+    from safe_agent_harness.proof import card
+    from safe_agent_harness.sessions import Session
+    s = Session(Path("s.jsonl"), {})
+    events = [e for line in (
+        rec("user", 1, message={"role": "user", "content": "Go"}),
+        said(2, "m1", use("a", "Edit", file_path="a.py", old_string="x", new_string="y")), result(3, "a"),
+        said(4, "m2", use("b", "mcp__ci__run_tests")), result(5, "b"),
+        said(6, "m3", {"type": "text", "text": "Ready."}, stop="end_turn")) for e in s.feed(line)]
+    assert card(events, events[0]["trace_id"])["verdict"] == "No check was seen"

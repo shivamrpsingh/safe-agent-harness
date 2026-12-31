@@ -11,7 +11,7 @@ from safe_agent_harness import (Budget, FakeModel, Harness, MemorySink, OllamaCl
                                 ToolRegistry, ToolResult, Tracer, allow_all, cli_approver, policy_approver)
 from safe_agent_harness.approvers import ApprovalRequest
 from safe_agent_harness.audit import hosts
-from safe_agent_harness.checks import checks, judged
+from safe_agent_harness.checks import checks, judged, said
 from safe_agent_harness.core import unfinished
 from safe_agent_harness.proof import card
 
@@ -104,7 +104,7 @@ def test_waits_at_the_same_moment_are_taken_off_once():
 
 def test_only_a_whole_reply_counts():
     assert not any(map(unfinished, (None, "", "stop", "end_turn", "tool_use", "tool_calls", "STOP", "FinishReason.STOP", "FINISH_REASON_STOP")))
-    assert all(map(unfinished, ("length", "error", "abort", "insufficient_system_resource", "failed", "cancelled", "SAFETY")))
+    assert all(map(unfinished, ("length", "error", "abort", "insufficient_system_resource", "failed", "cancelled", "SAFETY"))) and not any(map(unfinished, ("TOOL_CALL", "eos_token", "COMPLETE")))
     for status in ("failed", "cancelled", "incomplete", "completed"):
         reply = NS(status=status, output=[{"type": "message", "content": [{"type": "output_text", "text": "The total is 4,"}]}], incomplete_details=None, usage=None)
         client = OpenAIClient("g", client=NS(responses=NS(create=lambda **k: reply)), responses=True)
@@ -139,16 +139,25 @@ def test_a_test_command_is_whole_only_when_every_option_is_known():
     def out(command, text="12 passed in 0.3s"):
         return [(c["part"], c["state"], bool(c.get("doubt"))) for c in judged(checks(command), {"content": text})]
     whole = [(False, "passed", False)]
-    for c in ("pytest -q -x -n auto --tb=short", "pytest -rs --cov=src --durations 5 -p no:cacheprovider", "npx playwright test --workers=2 --reporter=line --output out", "npx vitest run --coverage",
+    for c in ("pytest -v", "go test -v ./...", "npx vitest run -v", "nice -n 10 make test", "sudo -n make test", 'RUSTFLAGS="-D warnings" cargo test', "MAVEN_OPTS=-Xmx2g mvn test", "pytest -q -x -n auto --tb=short", "pytest -rs --cov=src --durations 5 -p no:cacheprovider", "npx playwright test --workers=2 --reporter=line --output out", "npx vitest run --coverage",
               "go test -race -count=1 ./...", "cargo test --all --locked", "npm test", "make -j4 test", "pytest -c pyproject.toml", "node --test --test-concurrency=1", "NODE_OPTIONS=--max-old-space-size=4096 npm test"):
         assert out(c) == whole, c
-    for c in ('export PYTEST_ADDOPTS="-k cart"; pytest', "python -m unittest discover -s tests/unit", "pytest -s tests/unit", "pytest -o testpaths=tests/unit", "TEST=tests/unit make test"):
+    for c in ('export PYTEST_ADDOPTS="-k cart"; pytest', "export PYTEST_ADDOPTS='-k one' && bash -c 'pytest'",  "python -m unittest discover -s tests/unit", "pytest -s tests/unit", "pytest -o testpaths=tests/unit", "TEST=tests/unit make test"):
         assert out(c) == [(True, "passed", False)], c
     for c in ("npx ava --match=cart", "pytest --testmon", "mix test --stale", "pytest -c small.ini", "pytest --an-option-of-tomorrow"):
         assert out(c) == [(True, "passed", True)], c
     for c in ("make -n test", "make test --dry-run", "cargo test --no-run", "go test -c ./...", "npx mocha --dry-run", "tox --notest"):
         assert out(c) == [], c
+    assert out("pytest --later", "3 passed, 4 deselected in 1s") == [(True, "passed", False)]
+    assert [p for p, _, _ in out("pytest -q && go test ./...", "10 passed, 2 deselected\nok  a/b 0.1s")] == [True, False]
     assert out("pytest", "3 passed, 4 deselected in 1s")[0][0] and out("make -i test", "")[0][1] == ""
+
+
+def test_the_words_of_a_test_tool_are_read_whole():
+    for text, how in (('{"error": null, "passed": true}', "passed"), ('{"failed": 0, "passed": 5}', "passed"), ('{"errors": [], "ok": true}', "passed"), ('{"error": "no database"}', "failed"),
+                      ("ValueError: x\n5 passed", ""), ("ValueError: x", "failed"), ('{"failures": ["a"], "exit_code": 0}', "failed"), ("Exit code: 0", "passed"), ("exit status 2", "failed")):
+        assert said(text) == how, text
+    assert said("", "ok") == "passed" and said("5 passed", cut=True) == ""
 
 
 def test_an_agent_switched_off_while_someone_decides_does_not_act(monkeypatch):
