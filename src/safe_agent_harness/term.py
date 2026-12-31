@@ -550,7 +550,7 @@ def watch_term(trace: str | None = None, once: bool = False, window: float = 60.
         pass
     def sessions() -> None:
         from .sessions import Watcher
-        watcher = Watcher(str(code), lines.put)
+        watcher = Watcher(str(code), lines.put, wait=2)
         watcher.step()
         watcher.follow(stop)
 

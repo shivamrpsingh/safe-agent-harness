@@ -118,6 +118,7 @@ RED_OR_UNSURE = {
     "it passed on another branch, and left at once": [("git switch main", "Switched"), ("pytest -q; git switch -", "9 passed")],
     "a file was deleted after": [("pytest -q", "9 passed"), ("rm src/cart.py", "")],
     "a file was deleted by a command that failed later": [("pytest -q", "9 passed"), ("rm src/cart.py && grep -r cart src", "", True)],
+    "a page with brackets in its name was deleted after": [("pytest -q", "9 passed"), ("rm 'app/[id]/page.tsx'", "")],
     "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {

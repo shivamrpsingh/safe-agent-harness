@@ -104,13 +104,13 @@ def _plain(command: str) -> str:
     return re.sub(r"\"[^\"]*\"|'[^']*'", "''", "\n".join(lines))[:4000]
 
 
-def _written(folder: str, tops: dict[str, str]) -> list[tuple[str, float]]:
+def _written(folder: str, tops: dict[str, str], wait: float = 2.0) -> list[tuple[str, float]]:
     """The files of the repository a folder is in, with the time each was last written.
 
     Only the list of names is asked of git. `status` and `log` would run programs named in the repository's own settings."""
     def git(*args: str) -> str:
         return subprocess.run(["git", "-c", "core.fsmonitor=false", *args], capture_output=True, encoding="utf-8", errors="replace",
-                              timeout=2, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+                              timeout=wait, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
     found = []
     try:
         if folder not in tops:
@@ -294,8 +294,8 @@ class Session:
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                         # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
-                        gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(n.replace("*", "x"))
-                                and not (b.get("is_error") and glob.glob(os.path.join(where, n)))]       # it failed before it came to that
+                        gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(re.sub(r"[^\w./\\-]", "x", n))
+                                and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
@@ -405,12 +405,13 @@ class Watcher:
     """Follows the sessions of one folder and gives their events to `sink`, one JSON line each.
 
     Of a session met for the first time only the latest `keep` turns are given, with the
-    sub-agents those turns started. After that, what is new.
+    sub-agents those turns started. After that, what is new. In each step git may take `wait` seconds in all to say
+    which files a command changed: a view that must go on gives less.
     """
 
     def __init__(self, folder: str | Path, sink: Callable[[str], None], hours: float = 8.0, keep: int = 3,
-                 root: Path | None = None) -> None:
-        self.folder, self.sink, self.hours, self.keep, self.root = Path(folder).resolve(), sink, hours, keep, root
+                 root: Path | None = None, wait: float = 30.0) -> None:
+        self.folder, self.sink, self.hours, self.keep, self.root, self.wait = Path(folder).resolve(), sink, hours, keep, root, wait
         self.owners: dict[str, str] = {}
         self.open: dict[Path, Session] = {}     # a session is always in here before its sub-agents
         self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
@@ -488,13 +489,13 @@ class Watcher:
             session.fresh = session.fresh and not session.offset
             events += [(e, session) for e in new]
         disk: dict[str, list[tuple[str, float]]] = {}       # git is asked once for each repository, not for each command
-        until = time.monotonic() + 2                        # and no longer than this: the view goes on without
+        until = time.monotonic() + self.wait                # and no longer than this: a view goes on without
         for event, session in sorted(events, key=lambda pair: pair[0]["ts"]):
             where, began = event.pop("_wrote", ("", 0.0))
             if where and event["trace_id"] in self.told:
                 top = self.tops.get(where, where)
-                if top not in disk and time.monotonic() < until:
-                    listed = _written(where, self.tops)     # which also learns the repository
+                if top not in disk and (left := until - time.monotonic()) > 0:
+                    listed = _written(where, self.tops, left)       # which also learns the repository
                     top = self.tops.get(where, where)
                     disk[top] = listed
                 # shortcut: two commands at work at once in one folder both name its files. Tell them apart when who changed

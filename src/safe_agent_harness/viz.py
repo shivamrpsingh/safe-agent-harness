@@ -615,7 +615,7 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
                 time.sleep(1)
         elif code:
             from .sessions import Watcher
-            watcher = Watcher(code, view)
+            watcher = Watcher(code, view, wait=2)
             print(f"Watching {watcher.step()} coding session(s) in {watcher.folder}. "
                   "Nothing is saved and nothing leaves this machine.")
             watcher.follow(threading.Event())
