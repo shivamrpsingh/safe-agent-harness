@@ -139,7 +139,7 @@ GREEN = {
     "tested, and looked at another branch": [("pytest -q", "9 passed"), ("git switch main", "Switched"), ("git switch -", "Switched")],
     "a deletion was refused": [("pytest -q", "9 passed"), ("rm src/cart.py", "The user doesn't want to proceed with this tool use.", True)],
     "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
-    "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True)],
+    "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True), ("grep -r cart src && rm *.py", "", True)],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
     "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],

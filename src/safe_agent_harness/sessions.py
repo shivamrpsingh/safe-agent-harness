@@ -24,6 +24,7 @@ known for a subscription, so it is shown as 0.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -294,7 +295,7 @@ class Session:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                         # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
                         gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(n.replace("*", "x"))
-                                and not (b.get("is_error") and os.path.lexists(os.path.join(where, n)))]       # it failed before it came to that
+                                and not (b.get("is_error") and glob.glob(os.path.join(where, n)))]       # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
