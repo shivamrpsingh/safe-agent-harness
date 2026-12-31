@@ -139,12 +139,11 @@ BESIDE_PHONE = set("number numbers no nos num nr home work office main private b
 
 def _phone_name(name: str) -> bool:
     words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
-    found = [(not m["doubt"], n) for n, w in enumerate(words) if (m := PHONE_WORD.match(w)) and words[max(n - 1, 0)] != "i"]
-    if not found:
-        return False
-    sure, at = max(found)           # the last sure one: mobile_user_phone, home_phone_or_cell
-    after = {*words[at + 1:]}
-    return not NOT_A_PHONE & after if sure else after <= BESIDE_PHONE       # tel_aviv and cell_type are something else
+    for n, w in enumerate(words):
+        m, after = PHONE_WORD.match(w), {*words[n + 1:]}
+        if m and words[max(n - 1, 0)] != "i" and (after <= BESIDE_PHONE if m["doubt"] else not NOT_A_PHONE & after):      # tel_aviv and cell_type are something else
+            return True
+    return False
 
 
 def _phones(v: Any) -> Any:
