@@ -685,7 +685,6 @@ class Tool:
 
     def __post_init__(self) -> None:
         for f in filter(None, (self.fn, self.reconcile)):
-            f = inspect.unwrap(f)
             if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
                 raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
                                 "function, for example one that calls asyncio.run")
@@ -1482,8 +1481,9 @@ class Harness:
         return f"{name} {sent}: "
 
     def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str,
-                     took: float | None = None) -> str:
-        """Turn a tool's return value into the text the model sees, and confirm the key."""
+                     took: float | None = None, unknown: bool = False) -> str:
+        """Turn a tool's return value into the text the model sees, and confirm the key.
+        `unknown`: nobody knows yet whether it happened, so the key and what is noted about it stay open."""
         meta: dict = {}
         run.failed_result = False
         # Kept apart, because a hook may change the result in place. Not `data`: it can hold
@@ -1501,7 +1501,7 @@ class Harness:
         label = self._label(t.name, raw_args)
         before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
         # Nor does the same work given to a helper again settle what the helper left unknown.
-        run.unresolved = [u for u in run.unresolved if not u.startswith(label)
+        run.unresolved = [u for u in run.unresolved if unknown or not u.startswith(label)
                           or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE))]
         if before:      # a call that says it did not work leaves the earlier ones as open as before
             worked = said is None or said.status == "ok"
@@ -1524,7 +1524,9 @@ class Harness:
             if run.failed_result:
                 self.failures.record(run.trace_id, f"tool:{t.name}",
                                      (told.summary if told else "") or status, raw_args, task=run.task)
-        if said is not None and said.status != "ok":
+        if unknown:
+            key = ""
+        elif said is not None and said.status != "ok":
             run.keys.submitted.pop(key, None)     # the tool reports that it did not happen
             if key:
                 run.note(label + NOT_DONE)
@@ -1666,7 +1668,7 @@ class Harness:
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
             self._mark(f"tool:{name}", _access_refused(e))      # the service answered: it is up
-            if not _access_refused(e):          # it worked for a while before it failed
+            if not _access_refused(e) and not NOT_SENT.search(type(e).__name__):          # it worked for a while before it failed
                 self._cost(run, t, key)
             if t.risk is not Risk.IRREVERSIBLE:
                 return self._tool_failed(run, t, raw_args, e, _depth)
@@ -1686,10 +1688,7 @@ class Harness:
             if settled is not None and key not in run.keys.submitted:
                 return settled              # looked up: it did happen
             if settled is not None:         # still unknown: keep what the tool said and what the call cost
-                for item in out.unresolved or ():
-                    run.note(f"{self._label(name, raw_args)}{item}")
-                said = out.model_dump_json(exclude_none=True)
-                return f"{settled} The tool said: {wrap_tool_output(name, said) if t.untrusted_output else said}"
+                return f"{settled} The tool said: {self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2), unknown=True)}"
         return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
 
     # ------------------------------------------------------------ run state

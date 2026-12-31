@@ -185,9 +185,25 @@ def test_a_check_this_card_does_not_know_is_not_called_a_lie(shop):
     assert any("not one this card knows" in x for x in c["open"]) and not any("none was seen" in x for x in c["open"])
 
 
+def test_a_failure_in_a_copy_or_in_the_style_is_not_a_failed_test(shop):
+    ok = step(2, "a", "Bash", answer(3, "a", "12 passed"), command="pytest -q")
+    for n, command in enumerate(("cd /tmp/old && pytest -q", "T=/tmp; cd $T/old && pytest -q", "cd $TMPDIR/old && pytest -q", 'D=$(mktemp -d); cd "$D" && pytest -q', "npm --prefix /tmp/x test")):
+        c, _ = shop(*ok, *step(10 + 2 * n, f"c{n}", "Bash", answer(11 + 2 * n, f"c{n}", "3 failed, 9 passed", True), command=command))
+        assert (c["verdict"], len(c["checks"])) == ("Checks passed", 1), command
+    c, _ = shop(*step(30, "r", "Bash", answer(31, "r", "Found 3 errors.", True), command="ruff check ."))
+    assert (c["level"], c["verdict"]) == ("warn", "Tests passed, but a lint check did not") and "❌ `ruff check`" in c["markdown"]
+    c, _ = shop(*step(32, "t", "Bash", answer(33, "t", "error TS2322", True), command="npx tsc --noEmit"))
+    assert c["verdict"] == "Checks failed"
+    sub = shop.folder / "api"
+    c, _ = shop(*step(34, "s", "Bash", answer(35, "s", "1 failed", True), command=f"S={sub}; cd $S && pytest -q"))
+    assert "pytest in api" in [r["name"] for r in c["checks"]]
+
+
 def test_skipped_tests_are_told_beside_a_pass(shop):
     c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "1 passed, 23 skipped in 0.4s"), command="pytest -q"))
     assert "passed, 23 skipped" in c["markdown"]
+    c, _ = shop(*step(4, "b", "Bash", answer(5, "b", "2 passed"), command="pytest -q a_test.py"))
+    assert "passed, 23 skipped" in c["markdown"]        # a later part says nothing about the whole run
 
 
 def test_words_are_not_proof(shop):

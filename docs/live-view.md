@@ -159,6 +159,7 @@ what you asked. The verdict is counted by rules, with no model and no key, and g
 | Checked, but no tests were seen | Only a lint, type check or build passed |
 | Passed, but maybe not all the tests | Everything that ran passed, but the command had an option or a variable that this does not know, such as `make test FILE=...` |
 | Checks failed | The last run of a check failed. A part that passes later takes back only its own failure. A full `npm test` settles an earlier `jest cart`, and a full `pytest` settles one in a folder below it |
+| Tests passed, but a lint check did not | ESLint, Ruff, Flake8, Pylint, Biome or a script named `lint` failed. A failed type check or build is "Checks failed" |
 | Result not shown, or Not every result was shown | A check ran, and neither its exit nor its words said how it went: `pytest > log; echo done` |
 | Passed, but something else is still open | The tests passed and the turn died after it (a usage limit, an API error), or an action was left unresolved |
 | No check was seen | Files changed and no known check ran |
@@ -172,6 +173,8 @@ Playwright, Cypress, `test` scripts of npm, pnpm, yarn, bun, turbo, nx and lerna
 .NET, Maven (`test`, `verify`, `package`, `install`), Gradle, Swift, Deno, Mix, make, just and rake targets named
 `test`, RSpec, `rails test`, PHPUnit, `artisan test`, CTest and Flutter, also inside `docker compose exec`. A
 script of your own (`./scripts/run-tests.sh`) is not counted, and the card says so.
+
+A check in a temporary folder (`/tmp`, `$TMPDIR`, a folder made with `mktemp`) is about a copy, so it is not counted.
 
 What it does not know: whether the code is right, or whether the tests are good. An assertion made easier
 (`== 5` to `> 0`) is not noticed. A test tool it does not know, or one that is called through an MCP server, is

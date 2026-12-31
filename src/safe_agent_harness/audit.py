@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from .models import OllamaClient
 from .approvers import allow_all, rules_of
 from .core import Harness, Risk
 
@@ -47,7 +48,7 @@ def hosts(model: Any) -> list[str]:
     urls = (getattr(client, "base_url", None), getattr(getattr(client, "_client", None), "base_url", None),
             getattr(model, "host", None))
     names = [urlsplit(str(u) if "://" in str(u) else f"//{u}").hostname for u in urls if u]
-    if names and re.search(r"[:-]cloud$", str(getattr(model, "name", ""))) and not str(names[0]).endswith("ollama.com"):
+    if names and isinstance(model, OllamaClient) and re.search(r"[:-]cloud$", str(getattr(model, "name", ""))) and not str(names[0]).endswith("ollama.com"):
         names = ["ollama.com"]      # gpt-oss:120b-cloud: a local Ollama passes the work on
     return list(dict.fromkeys(n for n in names if n))
 

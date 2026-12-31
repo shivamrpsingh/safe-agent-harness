@@ -111,8 +111,11 @@ class EvalReport:
 
 def _yes(said: Any) -> bool:
     """What a check answered: True, (False, "why"), a Verdict, or something found."""
-    said = said[0] if said and (isinstance(said, tuple) or isinstance(said, list) and isinstance(said[0], bool)) else said
-    said = said.get("passed") if isinstance(said, dict) else getattr(said, "passed", said)
+    if isinstance(said, (tuple, list)) and said and (isinstance(said, tuple) or isinstance(said[0], bool)):
+        said = all(said) if all(isinstance(x, bool) for x in said) else said[0]
+    if isinstance(said, dict):
+        said = next((said[k] for k in ("passed", "ok", "success") if k in said), said)
+    said = getattr(said, "passed", said)
     if isinstance(said, str):
         raise TypeError(f"the check returned the text {said[:40]!r}: return True or False")
     return bool(said)
@@ -168,7 +171,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
             ok = False
             results.append(EvalResult(case.name, False, "", case.tags, error=str(e),
                                       seconds=time.perf_counter() - started,
-                                      lost=run is None or run.stop_reason == "error", scripted=scripted))
+                                      lost=run is None or run.stop_reason == "error" and case.expects != "error", scripted=scripted))
         if sink is not None and run is not None:    # also when the case's own check raised
             tracer.event(run.trace_id, "eval", where="case", about="sdlc", passed=ok,
                          score=None, step=run.steps, reasons=[

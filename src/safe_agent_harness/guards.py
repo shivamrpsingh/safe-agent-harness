@@ -127,7 +127,20 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
     return text, found
 
 
-PHONE_NAME = re.compile(r"phone|mobile|whatsapp|(?:^|_)(?:tel|fax|cell)(?:_|$)", re.IGNORECASE)
+# A name that says that its number is a phone's: phone, customerPhone, tel_no; not iphone_units or mobile_downloads.
+PHONE_NAME = re.compile(r"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:tele|cell)?phone|mobile|whatsapp|tel|fax|cell)(?:[_ -]?(?:numbers?|nos?|nums?|nrs?))?s?$", re.IGNORECASE)
+
+
+def _phones(v: Any) -> Any:
+    if isinstance(v, list):
+        return [_phones(x) for x in v]
+    return "[REDACTED:phone]" if isinstance(v, int) and not isinstance(v, bool) and 7 <= len(str(abs(v))) <= 15 else v
+
+
+def _strings(v: Any) -> list[str]:
+    if isinstance(v, dict):
+        return [s for k, x in v.items() for s in (str(k), *_strings(x))]
+    return [s for x in v for s in _strings(x)] if isinstance(v, list) else [v] if isinstance(v, str) else []
 
 
 def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None) -> Any:
@@ -137,10 +150,10 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
         out: dict = {}
         for k, v in value.items():
             name = redact(k, kinds)[0] if isinstance(k, str) else k
-            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and PHONE_NAME.search(k) \
-                    and 7 <= len(str(abs(v))) <= 15 and (not kinds or "phone" in kinds):
-                v = "[REDACTED:phone]"      # its name says what the number is
+            if isinstance(k, str) and PHONE_NAME.search(k) and (not kinds or "phone" in kinds):
+                v = _phones(v)
             if isinstance(k, str) and isinstance(v, str):
+                v = redact(v, kinds)[0]     # first by itself: written as JSON, a new line before an address is a letter
                 clean, found = redact(json.dumps({k: v}, ensure_ascii=False), kinds)
                 try:
                     (v,) = json.loads(clean).values() if found else (v,)
@@ -193,8 +206,14 @@ class OutputValidator:
             if re.search(PII_PATTERNS[kind], text):
                 raise OutputRejected(f"response contains {kind}")
         if self.schema is not None:
+            twice: list[int] = []
+
+            def once(pairs: list) -> dict:
+                out = dict(pairs)
+                twice.extend([1] * (len(out) < len(pairs)))
+                return out
             try:
-                data = json.loads(text)
+                data = json.loads(text, object_pairs_hook=once)
                 self.schema.model_validate(data)
             except json.JSONDecodeError as e:
                 raise OutputRejected(f"schema check failed: not JSON: {e}", fixable=True) from e
@@ -202,8 +221,10 @@ class OutputValidator:
                 wrong = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'the answer'}: {x['msg']}"
                                   for x in e.errors(include_url=False)[:10])
                 raise OutputRejected(redact(f"schema check failed: {wrong}")[0], fixable=True) from e
-            written = json.dumps(data, ensure_ascii=False)      # "\\u0073k-..." is a key too
-            if kind := next((k for k in self.block_on if re.search(PII_PATTERNS[k], written)), None):
+            if twice:                                   # a name that is there twice: only what was checked goes out
+                text = json.dumps(data, ensure_ascii=False)
+            written = _strings(data)                    # "\\u0073k-..." is a key too
+            if kind := next((k for k in self.block_on if any(re.search(PII_PATTERNS[k], w) for w in written)), None):
                 raise OutputRejected(f"response contains {kind}")
         if self.redact_kinds != [] and self.schema is None:
             text = redact(text, self.redact_kinds)[0]

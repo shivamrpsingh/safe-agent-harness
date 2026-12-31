@@ -38,6 +38,7 @@ CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
+LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome)\b|\blint\b")
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
 OWNER = re.compile(r"/(?:Users|home)/[^/\s]+|\b[A-Za-z]:\\Users\\[^\\\s]+")
 
@@ -242,18 +243,24 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     sent: list[str] = []
     models: list[str] = []
     ended: dict[str, dict | None] = dict.fromkeys(family)
-    guessed = False                         # a command ran that may be a test
+    guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
+
+    def aside(path: str) -> bool:
+        """In a temporary folder: a copy or a note, not the work. Unless the whole task stands in one."""
+        return bool(SCRATCH.search(path + "/")) and not (folder and (path + "/").startswith(folder + "/"))
 
     def changed(path: Any, at: float) -> None:
         path = _real(str(path or ""))
-        if path and (folder and path.startswith(folder + "/") or not SCRATCH.search(path)):
+        if path and not aside(path):
             files[path] = at
 
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
+        if aside(where):
+            return
         row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
-        row.update(runs=row["runs"] + 1, broke=broke, by="", skipped=c.get("skipped"))
+        row.update(runs=row["runs"] + 1, broke=broke, by="")
         if state == "failed":
             row.update(whole=-1, part=-1, beside=bool(c.get("beside")))
             row["failed"].add(only)
@@ -263,7 +270,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
         else:
-            row["whole"] = began
+            row["whole"], row["skipped"] = began, c.get("skipped")
             row["failed"].clear()
             for (there, name), other in checks.items():
                 if other is not row and other["tests"] and row["tests"] and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
@@ -352,13 +359,14 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     answer = str((end or {}).get("answer") or "")
     helpers = [rid for rid in family if rid != root]
 
+    lint = [r for r in rows if r["state"] == "failed" and not r["tests"] and LINT.search(r["name"])]     # style, not a break
     level = "warn"
-    if "failed" in states:
+    if any(r["state"] == "failed" and r not in lint for r in rows):
         level, verdict = "bad", "Checks failed"
     elif not rows:
         level, verdict = ("warn", "No check was seen") if files else ("none", "No changed files were seen")
     elif not of_tests:
-        verdict = "Checked, but no tests were seen" if "passed" in states else "Changed since the last check" if "stale" in states else "Result not shown"
+        verdict = "A lint check did not pass" if lint else "Checked, but no tests were seen" if "passed" in states else "Changed since the last check" if "stale" in states else "Result not shown"
     elif "unknown" in of_tests:
         verdict = "Not every result was shown" if len(of_tests) > 1 else "Result not shown"
     elif "stale" in of_tests:
@@ -372,6 +380,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     else:
         level, verdict = "good", "Checks passed" if states == {"passed"} else "Tests passed"
 
+    if lint and level == "good":
+        level, verdict = "warn", "Tests passed, but a lint check did not"
     if unnamed and level == "good":
         level, verdict = "warn", "Passed, but not every changed file is known"
     if level == "good" and end is not None and (end.get("unresolved") or end.get("status") != "ok"):
@@ -388,7 +398,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
     if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):
         still.append("The agent's answer says checks passed, but none was seen passing in this task" if not guessed else
-                     "A command that looks like a test ran, but it is not one this card knows, so its result is not counted")
+                     "The agent's answer says checks passed. A command that looks like a test ran, but it is not one this card knows, so its result was not read")
     if end is None:
         still.append("The task is still running")
     elif end.get("status") != "ok":

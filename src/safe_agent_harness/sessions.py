@@ -48,14 +48,16 @@ KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "des
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 # Git itself writes files for these: they are not the agent's changes.
 MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
-UNDOES = re.compile(r"\bgit\b[^|;&]*\b(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--\s|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am|apply(?!\s+--(?:check|stat)))(?=\s|$)|^\s*patch\s+-p\d|\bgit\b[^|;&]*\bcheckout\s+(?:\S+\s+)?--\s")
+UNDOES = re.compile(r"\bgit(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
+                    r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
                     r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
-                    r"|(?:-u|--user)[ =][\"']?[^\s:\"']+:[^\s\"']+|\b(?:set-)?cookie\s*:\s*[^\"']+"
+                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d+:\d+\b)[^\s:\"']+:[^\s\"']+)"
+                    r"|\b(?:set-)?cookie\s*:\s*[\w.-]+=[^\s;\"']+(?:;\s*[\w.-]+(?:=[^\s;\"']*)?)*"
                     r"|[\w-]*key[\w-]*=\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
@@ -252,7 +254,7 @@ class Session:
                         done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
                     elif command and doubtful(b):
                         done["doubt"] = True
-                    elif command and test_like(command):
+                    elif command and not b.get("is_error") and test_like(command):
                         done["test_like"] = True
                     moves = bool(MOVES.search(_plain(command)))
                     if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is

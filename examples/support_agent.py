@@ -64,20 +64,20 @@ def lookup_order_cache(a: OrderArgs):
     return ORDERS.get(a.order_id, "not found")
 
 
-REFUNDS: dict[str, str] = {}  # stands in for the payment provider's records
+REFUNDS: dict[tuple, str] = {}  # stands in for the payment provider's records
 
 
 def find_refund(a: RefundArgs):
     """R5: after a lost reply, ask the provider. None means the refund did not happen.
-    By the key, not by the order: one order can have two refunds."""
-    return REFUNDS.get(a.idempotency_key)
+    By order and key: one order can have two refunds."""
+    return REFUNDS.get((a.order_id, a.idempotency_key))
 
 
 @tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE, reconcile=find_refund,
       undo="Cannot be undone here. Finance can claw it back within 30 days.")
 def refund(a: RefundArgs):
-    REFUNDS[a.idempotency_key] = f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
-    return REFUNDS[a.idempotency_key]
+    REFUNDS[a.order_id, a.idempotency_key] = f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
+    return REFUNDS[a.order_id, a.idempotency_key]
 
 
 @tool("fetch_policy_page", "Fetch the store's return policy page", UrlArgs, untrusted_output=True)

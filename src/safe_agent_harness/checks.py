@@ -56,13 +56,14 @@ FIXES = re.compile(r"--(?:fix|write|apply|update|snapshot-update|updateSnapshot|
 # Programs that show only some of what they are given, so that a total may be missing its worse half.
 SIFTS = {"grep", "egrep", "rg", "awk", "sed", "cut", "head", "jq"}
 QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "date", "wc", "wait", "fi", "done", "}", *SIFTS}      # these change no file
-ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
+ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|^(?!.*(?:requirements|constraints|CMakeLists)[\w.-]*$).*\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
+TEMPORARY = re.compile(r"^(?:TMP|TEMP)(?:DIR)?$|_JOB_DIR$")
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retr|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retr|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
 TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|:\("
@@ -232,7 +233,8 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
             at = next((n for n, w in enumerate(rest) if w in ("exec", "run")), len(rest)) + 1
             while at < len(rest) and rest[at].startswith("-"):
                 at += 2 if BOX_VALUED.match(rest[at]) else 1
-            return _program(rest[at + 1:])
+            inner = _program(rest[at + 1:])
+            return inner and (*inner[:3], inner[3] or any(s in w for s in SETS for w in rest[:at]))      # exec -e PYTEST_ADDOPTS=... web pytest
         if name in SCRIPTS or name in BUILDERS:
             return _script(name, rest, some)
         if name in STARTERS or word.startswith("-") and started or started and (word.isdigit() or re.fullmatch(r"\d+[smh]|[A-Za-z_]\w*=.*", word, re.DOTALL)):
@@ -257,7 +259,7 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
             continue
         if w.startswith("-"):
             some = some or bool(re.match(r"(?:-w|-F|-pl|-p|--filter|--workspace|--package|--project)(?:=|$)", w)) \
-                or name.startswith(("gradle", "mvn", "dotnet", "cargo", "swift")) and bool(PICKS.match(w))      # mvn -Dtest=One test
+                or name.startswith(("gradle", "mvn", "dotnet", "cargo", "swift")) and not w.startswith("-T") and bool(PICKS.match(w))      # mvn -Dtest=One test, but not -T 4
             skip = w in ("-C", "-f", "-w", "-F", "-pl", "-p", "--filter", "--workspace", "--prefix", "--dir", "--cwd", "--package", "--manifest-path", "--directory")
             continue
         if name in SCRIPTS and w in ("run", "exec", "dlx", "x", "workspace", "workspaces"):
@@ -309,8 +311,10 @@ def _picked(name: str, rest: list[str]) -> tuple[list[str], list[str]]:
             continue
         elif name == "ctest" and re.match(r"-(?:R|L|E|LE|I)$|--(?:tests|label|exclude)-", w):
             out.append(w)
-        elif name == "jest" and w == "-i" or name.startswith("deno") and w == "-A":
+        elif name == "jest" and w == "-i" or name.startswith("deno") and w == "-A" or name == "ctest" and re.match(r"-VV?$", w):
             continue
+        elif name.startswith("mvn") and w.startswith("-T"):
+            valued = w == "-T"
         elif name in ("pytest", "py.test") and re.match(r"-o|--override-ini(?:=|$)", w):
             valued = w in ("-o", "--override-ini")
             if NARROWS.search(after if valued else w):
@@ -362,6 +366,11 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
     out: list[dict] = []
     line = parts(command)
     stands: dict[tuple[int, ...], str] = {(): where}
+    known = {"HOME": os.path.expanduser("~"), "PWD": where}     # T=/tmp/copy; cd $T && pytest: a run in a copy is not about the work
+
+    def filled(text: str) -> str:
+        return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1]) or ("/tmp/made" if TEMPORARY.search(m[1]) else m[0]), text)
+
     maybe: int | None = None                              # after ||: it runs only when what stands before it fails
     for n, p in enumerate(line):
         if n and line[n - 1].after == "||":
@@ -374,10 +383,12 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
         where = stands[group]
         words, cond = _bare(p)
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
-            stands[p.group] = os.path.normpath(os.path.join(where, os.path.expanduser(words[1])))
+            stands[p.group] = os.path.normpath(os.path.join(where, os.path.expanduser("/tmp/made" if words[1] == "$" and "mktemp" in command else filled(words[1]))))
             continue
         if all(re.match(r"[A-Za-z_]\w*=|-\w+$", w) or w in ("export", "declare", "typeset") for w in words):
             handed = handed or any(w.startswith(SETS) for w in words)
+            for m in filter(None, (re.match(r"([A-Za-z_]\w*)=(.+)", w, re.DOTALL) for w in words)):
+                known[m[1]] = "/tmp/made" if m[2] == "$" and "mktemp" in command else filled(m[2])
         after = [q.after for q in line[n:]]
         own = not (p.inner or cond or maybe is not None) and all(a == "&&" for a in after[:-1]) and after[-1] == ""
         piped = []
@@ -394,7 +405,7 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
                      "_sifted": c["_sifted"] or sifted, "_tail": c["_tail"] or tail, "_at": n} for c in checks(inside, where, handed or any(w.startswith(SETS) for w in words))]
             continue
         found = _program(words)
-        if not found or any(LISTS.match(w) for w in words):
+        if not found or any(LISTS.match(w) for w in words if not (w == "-V" and found[0] == "ctest")):
             continue
         name, tests, rest, some = found
         own_words = words[next(k for k, w in enumerate(words) if w.rsplit("/", 1)[-1].startswith(name.split()[0])) + 1:]        # not those of `nice -n 10` before it
@@ -403,7 +414,7 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
         some = some or handed
         folder = next((v for k, w in enumerate(words) for o in ("-C", "--prefix", "--dir", "--cwd", "--directory", "--root", "--rootDir")
                        if (v := words[k + 1] if w == o and k + 1 < len(words) else w[len(o) + 1:] if w.startswith(o + "=") else "")), "")
-        folder = os.path.normpath(os.path.join(where, folder)) if folder else where
+        folder = os.path.normpath(os.path.join(where, filled(folder))) if folder else where
         picked, doubt = _picked(name, rest) if tests else ([], [])
         # the last lines of many packages, or of a browser test, do not show what failed above them
         sifted = sifted or tail and (name.split()[0] in ("playwright", "turbo", "nx", "lerna") or any(re.match(r"-r$|--recursive$|--workspaces$|-ws$", w) for w in own_words))
@@ -430,9 +441,12 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     text = GOOD_LINE.sub("", text.replace("\\n", "\n"))      # inside JSON a new line is two signs
     passed = PASSED.search(text) or GO_PASSED.search(text)
     counts = [(int(m[1] or m[3]), int(m[2] or m[4])) for m in COUNTS.finditer(text)]
-    if total := re.search(r"\b(?:total|tests)[\"']?\s*[:=]\s*(\d{1,7})\b(?![ \t]+(?:passed|failed|skipped)\b(?!\s*[=:]))", text):       # {"passed": 8, "total": 10}, tests=10 passed=8
-        left = re.search(r"\bskipped[\"']?\s*[:=]\s*(\d{1,7})", text)
-        counts += [(int(m[1]) + int(left[1] if left else 0), int(total[1])) for m in re.finditer(r"\bpassed[\"']?\s*[:=]\s*(\d{1,7})", text)]
+    totals, done, left = ([int(n) for n in re.findall(rf"\b(?:{word})[\"']?\s*[:=]\s*(\d{{1,7}})\b(?![ \t]+(?:passed|failed|skipped)\b(?!\s*[=:]))", text)]
+                          for word in ("total|tests", "passed", "skipped"))       # {"passed": 8, "total": 10}, tests=10 passed=8
+    if totals and done:
+        if len(totals) != len(done):                    # which belongs to which is not known
+            totals, done, left = [max(totals)], [max(done)], left if len(left) == 1 else []
+        counts += [(n + skip, of) for n, of, skip in zip(done, totals, left if len(left) == len(done) else [0] * len(done))]
     if counts:
         passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed
