@@ -10,7 +10,6 @@ import re
 import shlex
 from collections import Counter
 from collections.abc import Iterable
-from itertools import pairwise
 from typing import Any
 
 from .checks import SCRIPTS, checks as in_command, edited, paths_removed
@@ -33,7 +32,7 @@ ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
 NAMES_FILE = re.compile(r"edit|write|patch|file|diff|code", re.IGNORECASE)
-A_FILE = re.compile(r"[\w./@-]+\.[A-Za-z]\w{0,4}")
+A_FILE = re.compile(r"[\w./-]+\.[A-Za-z]\w{0,4}")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
@@ -311,7 +310,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
                 named = {k: v for k, v in args.items() if v and isinstance(v, str)}
                 path = next((v for k, v in named.items() if PATH_ARG.fullmatch(k)), None) or next(
-                    (v for v in named.values() if A_FILE.fullmatch(v)), None)
+                    (v for v in named.values() if A_FILE.fullmatch(v) and not NAMES_FILE.search(tool)), None)
                 changed(path, i)
                 unnamed += not path and not e.get("files") and bool(NAMES_FILE.search(tool))
             if ok and call.get("risk") == "irreversible":
@@ -409,8 +408,10 @@ def _chosen(args: dict, folder: str) -> str:
             known = in_command(line) or in_command("pytest " + line if name.lower().startswith("a") else "")
             part = next((str(c.get("only") or line) for c in known if c.get("part")), "")
             if not known:       # a script of your own: a test file it is given, not the script itself
-                part = next((w for before, w in pairwise(line.split()) if ONE_TEST.search(w)
-                             and not re.search(r"(?:^|/)(?:python[\d.]*|node|ruby|php)$", before)), "")
+                given = line.split()[1:]
+                if re.match(r"(?:\S*/)?(?:python[\d.]*|node|ruby|php)\s", line):
+                    given = [w for w in given if not w.startswith("-")][1:]
+                part = next((w for w in given if ONE_TEST.search(w)), "")
             if part:
                 return part
             continue

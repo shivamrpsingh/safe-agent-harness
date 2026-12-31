@@ -1005,7 +1005,7 @@ class Harness:
         run.failed_result = False
         # Kept apart, because a hook may change the result in place. Not `data`: it can hold
         # anything, and the action has already happened.
-        said = ToolResult(status=out.status, unresolved=list(out.unresolved or [])) \
+        said = ToolResult.model_construct(status=out.status, unresolved=list(out.unresolved or [])) \
             if isinstance(out, ToolResult) else None
         if self.after_tool is not None:
             try:
