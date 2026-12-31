@@ -160,7 +160,7 @@ GREEN = {
     "the type check after it failed": [("pytest -q && mypy .", "9 passed in 0.1s\nFound 1 error in 1 file (checked 3 source files)", True), ("mypy .", "Success: no issues found")],
     "a lint of all after one of a folder": [("npx eslint src/a.ts", "\u2716 1 problem (1 error, 0 warnings)", True), ("npx eslint . --ext .ts --fix", ""), ("npm test", "9 passed")],
     "a type check that counts its errors": [("pytest -q && npx pyright", "9 passed in 0.1s\n1 error, 0 warnings, 0 informations", True), ("npx pyright", "0 errors, 0 warnings, 0 informations")],
-    "Go packages below a folder": [("go vet ./cart/tax", "vet: x", True), ("go vet ./cart/...", ""), ("go test ./...", "ok  \tx\t0.1s")],
+    "Go packages below a folder": [("go vet ./cart/tax", "vet: x", True), ("go vet ./cart", "vet: x", True), ("go vet ./cart/...", ""), ("go test ./...", "ok  \tx\t0.1s")],
     "files one after another": [("ruff check src/a.py", "Found 1 error.", True), ("ruff check c.py", "Found 1 error.", True), ("ruff check src b.py", "All checks passed!"), ("ruff check c.py", "All checks passed!"), ("pytest -q", "9 passed")],
     "a lint in a folder by option": [("npm --prefix . run lint", "\u2716 1 problem (1 error, 0 warnings)", True), ("npm run lint", ""), ("npm test", "9 passed")],
     "the same file again": [("mypy --strict cart.py", "Found 1 error in 1 file", True), ("mypy ./cart.py", "Success"), ("pytest -q", "9 passed")],
