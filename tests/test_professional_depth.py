@@ -13,7 +13,7 @@ from dataclasses import InitVar, dataclass
 from decimal import Decimal
 from types import SimpleNamespace as NS
 from itertools import islice
-from typing import Annotated, Any, Generator, Iterable
+from typing import Annotated, Any, ClassVar, Generator, Iterable
 
 import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field, field_validator, model_validator
@@ -664,7 +664,7 @@ def test_a_name_the_tool_does_take_is_never_called_unused():
         @classmethod
         def cents(cls, v):
             c = v.get("amount_cents", v.get("cents"))
-            return v if c is None else {"amount": c / 100}
+            return v if c is None else {**v, "amount": c / 100}
 
     class Address(TypedDict):
         to: Annotated[str, Field(alias="toAddress")]
@@ -690,11 +690,47 @@ def test_a_name_the_tool_does_take_is_never_called_unused():
         assert run(Cents, {"amount_cents": 90000}, rule)[0] == 0
     ok = lambda a: a["a"].get("toAddress", "").endswith("@co.com")  # noqa: E731
     assert run(Mail, {"a": {"toAddress": "x@co.com"}}, ok)[0] == 2 and run(Mail, {"a": {"toAddress": "x@evil.com"}}, ok)[0] == 0
-    # both names for one value are shown as sent; one beside them that does nothing is not
-    ran, seen = run(Cents, {"amount_cents": 90000, "cents": 90000}, lambda a: True)
-    assert seen["amount_cents"] == seen["cents"] == 90000
-    ran, seen = run(Cents, {"amount_cents": 90000, "approved": True}, lambda a: True)
-    assert seen["amount_cents"] == 90000 and "(sent, but" in f"{seen['approved']}."
+    # of two names for one value one is enough, and a name that does nothing never counts:
+    # not beside those, not among many others, and not when the tool makes a new id each time
+    class NewId(Cents):
+        id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+
+    for model in (Cents, NewId):
+        for more in ({}, {"cents": 90000}, {f"x{i}": i for i in range(30)}):
+            ran, seen = run(model, {"amount_cents": 90000, "approved": True, **more}, lambda a: True)
+            assert "(sent, but" in f"{seen['approved']}." and 90000 in [v for k, v in seen.items() if "cents" in k and type(v) is int]
+            assert run(model, {"amount_cents": 90000, "approved": True, **more}, lambda a: a.get("approved") == True)[0] == 0  # noqa: E712
+            assert run(model, {"amount_cents": 90000, **more}, lambda a: a.get("amount_cents", 0) <= 5000)[0] == 0
+
+    @dataclass
+    class Money:
+        currency: Annotated[str, Field(alias="currencyCode")] = "USD"
+
+    class Pay(BaseModel):
+        p: Money
+        _note: str = ""
+
+        def __init__(self, **data):
+            super().__init__(**data)
+            self._note = str(data.get("note", ""))
+    ran, seen = run(Pay, {"p": {"currencyCode": "USD"}, "note": "n", "junk": 1}, lambda a: a["p"]["currencyCode"] == "USD")
+    assert ran == 2 and seen["note"] == "n" and "(sent, but" in f"{seen['junk']}."      # equal to the default, or kept out of sight
+
+    class Once(Cents):              # its check cannot be repeated: what was sent is shown
+        ref: str
+        _seen: ClassVar[list] = []
+
+        @field_validator("ref")
+        @classmethod
+        def new(cls, v):
+            assert v not in cls._seen
+            cls._seen.append(v)
+            return v
+    seen = []
+    t = Tool("act", "Act.", Once, lambda a: "ok", Risk.IRREVERSIBLE)
+    Harness([FakeModel([("act", {"ref": "r1", "amount_cents": 5, "idempotency_key": "k"}), "done"])], ToolRegistry([t]),
+            approver=lambda n, a, r: seen.append(a) or True).run("u", "s", "t")
+    assert seen[0]["amount_cents"] == 5
     began = time.time()
     assert run(Cents, {"amount_cents": 1, **{f"x{i}": i for i in range(5000)}}, lambda a: True)[0] == 2
     assert time.time() - began < 5
@@ -705,11 +741,11 @@ def test_a_name_the_tool_does_take_is_never_called_unused():
         @field_validator("n")
         @classmethod
         def whole(cls, v):
-            return (int(x) for x in v)
+            return (Decimal(x) for x in v)
     t = Tool("sum", "Sum.", Numbers, lambda a: str(sum(a.n)))
     spy = Spy([("sum", {"n": ["x"]}), ("sum", {"n": ["1", "2"]}), "done"])
     assert Harness([spy], ToolRegistry([t])).run("u", "s", "t", structured=True).status == "ok"
-    assert "invalid arguments: ValueError" in spy.seen[1][1]
+    assert "invalid arguments: InvalidOperation" in spy.seen[1][1]
 
 
 def test_a_legitimate_call_still_reaches_the_person_and_the_tool():

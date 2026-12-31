@@ -261,8 +261,9 @@ def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
             out = {}
             for k, v in view.items():
                 # a value is shown under all its names, and was sent under one of them
-                name = k if k in given else next(
-                    (o for o in given if v and isinstance(v, (dict, list)) and o in view and view[o] == v), None)
+                name = k if k in given else None
+                if name is None and v and isinstance(v, (dict, list)):
+                    name = next((o for o in given if o in view and view[o] == v), None)
                 out[k] = walk(v, given.get(name), (*path, name))
             if all(isinstance(k, str) for k in view):
                 left.extend((out, (*path, k), v) for k, v in given.items() if k not in view)
@@ -279,26 +280,59 @@ def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
 
 
 def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tuple]:
-    """Which of these names the tool takes: those without which the call would come out differently.
-    When that cannot be told, all of them, so what was sent is shown."""
-    # shortcut: validation runs again for each such name, and a default that is new every time (an
-    # id, the time) makes every name count; ask the schema instead if a validator ever costs much
-    def without(gone: list[tuple]) -> str | None:
+    """Which of these names the tool takes: those without which, or with nonsense in which, the
+    call is another one. When that cannot be told, because the check does not repeat, all of
+    them, so what was sent is shown."""
+    tries = 0
+
+    def without(gone: set[tuple], odd: list[tuple] = []) -> Any:  # noqa: B006 - only read
+        nonlocal tries
+        tries += 1
         less = copy.deepcopy(given)
         for path in gone:
             at = less
             for step in path[:-1]:
                 at = at[step]
             del at[path[-1]]
+        for path in odd:
+            at = less
+            for step in path[:-1]:
+                at = at[step]
+            at[path[-1]] = object()
         try:
-            return repr(_will_run(_keep(model(**less)), plain=True))
+            args = _keep(model(**less))
+            return [_will_run(args, plain=True), _will_run(args.__pydantic_private__ or {}, plain=True)]
         except Exception:  # noqa: BLE001 - it does not even fit without them
             return None
 
-    if not paths or without(paths) == (whole := without([])):
+    if not paths:
         return set()
-    alone = {p for p in paths if without([p]) != whole} if len(paths) <= 20 else set()
-    return alone or set(paths)          # two names for one value: neither counts alone
+    whole, again, gone = without(set()), without(set()), set()
+    if whole is None or again is None:
+        return set(paths)
+
+    def drop(names: list[tuple]) -> None:
+        # shortcut: a validator that takes very many extra names stops this after 200 checks, and
+        # the rest count; ask the schema instead if a validator ever costs much
+        if tries < 200 and _same(without(gone | set(names)), whole, again) \
+                and _same(without(gone, names), whole, again):      # sent, and equal to the default
+            gone.update(names)
+        elif len(names) > 1:
+            drop(names[:len(names) // 2])
+            drop(names[len(names) // 2:])
+
+    drop(paths)
+    return set(paths) - gone
+
+
+def _same(a: Any, whole: Any, again: Any) -> bool:
+    """Is `a` the same call as `whole`? What differs between two equal calls (a new id, the time)
+    is not looked at."""
+    if isinstance(whole, dict) and isinstance(again, dict) and whole.keys() == again.keys():
+        return isinstance(a, dict) and a.keys() == whole.keys() and all(_same(a[k], whole[k], again[k]) for k in whole)
+    if isinstance(whole, list) and isinstance(again, list) and len(whole) == len(again):
+        return isinstance(a, list) and len(a) == len(whole) and all(map(_same, a, whole, again))
+    return whole != again or (type(a) is type(whole) and a == whole)
 
 
 def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
@@ -1394,8 +1428,8 @@ class Harness:
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
-        except (ValueError, TypeError) as e:        # from a validator that checks while it is read
-            self.tracer.event(trace_id, "args_rejected", tool=name)
+        except Exception as e:  # noqa: BLE001 - from a validator that checks while it is read
+            self.tracer.event(trace_id, "args_rejected", tool=name, error=str(e)[:300])
             return f"ERROR: invalid arguments: {type(e).__name__}: {str(e)[:300]}"
         unsettled = str(raw_args.get("idempotency_key") or "") in self._submitted[sid]
         if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
