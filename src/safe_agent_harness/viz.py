@@ -29,6 +29,7 @@ put it behind your own TLS and sign-in. Standard library only.
 
 from __future__ import annotations
 
+import gzip
 import hmac
 import json
 import os
@@ -41,7 +42,8 @@ from pathlib import Path
 from typing import Callable
 
 from ._live_page import PAGE
-from .core import Verdict, _scrub
+from .core import Verdict
+from .guards import redact_values
 
 LOCAL = ("127.0.0.1", "localhost", "::1")
 
@@ -126,6 +128,11 @@ class LiveView:
         with self._cond:
             return list(self._events)
 
+    def _backlog(self) -> tuple[int, list[dict]]:
+        """The id of the first event still held, and every event from it on."""
+        with self._cond:
+            return self._base, list(self._events)
+
     def tee(self, other: Callable[[str], None]) -> Callable[[str], None]:
         """A sink that feeds this view and `other`, for when you already have a trace backend."""
         def both(line: str) -> None:
@@ -155,7 +162,7 @@ class LiveView:
             self(json.dumps({"ts": round(time.time(), 3), "trace_id": trace_id, "event": event,
                              "id": key, "kind": kind, **more}, default=str))
 
-        say("decision_requested", **_scrub(data))
+        say("decision_requested", **redact_values(data))
         slot["done"].wait(self.decide_timeout)
         self._pending.pop(key, None)
         answer = slot["answer"]
@@ -166,7 +173,7 @@ class LiveView:
     def approver(self, tool: str, args: dict, request=None) -> bool:
         """An approver for `Harness(approver=...)`: a person decides on the page."""
         answer = self._decide("approval", getattr(request, "trace_id", ""), tool=tool, args=args,
-                              undo=getattr(request, "undo", ""))
+                              undo=getattr(request, "undo", ""), untrusted=getattr(request, "untrusted", False))
         return bool(answer and answer.get("ok") is True)
 
     def reviewer(self, correction) -> bool | str:
@@ -292,11 +299,22 @@ class LiveView:
                            b"ok" if found else b"no such decision, or already answered")
 
             def _send(self, status: int, content_type: str, body: bytes) -> None:
+                # A long history is mostly repeated field names: it shrinks about twenty
+                # times, and costs less to send than it did as one message for each event.
+                packed = len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
+                if packed:
+                    body = gzip.compress(body, 3)
                 self.send_response(status)
+                if packed:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                # No website may show this page inside its own and have you press Approve unseen. VS Code may: it shows
+                # a page in frames of its own, whose addresses no website can have.
+                self.send_header("Content-Security-Policy", "frame-ancestors 'self' vscode-webview: vscode-file:")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -313,6 +331,9 @@ class LiveView:
                 elif path == "/scene.js":       # the optional 3D scene, fetched when asked for
                     from ._live_scene import SCENE
                     self._send(200, "text/javascript; charset=utf-8", SCENE.encode("utf-8"))
+                elif path == "/figures.js":     # the other pictures of the same work
+                    from ._live_figures import FIGURES
+                    self._send(200, "text/javascript; charset=utf-8", FIGURES.encode("utf-8"))
                 elif path == "/pending.json":
                     if not self._token(""):
                         return self._send(403, "text/plain; charset=utf-8", b"forbidden")
@@ -320,16 +341,25 @@ class LiveView:
                                       default=str).encode("utf-8")
                     self._send(200, "application/json", body)
                 elif path == "/snapshot.json":
-                    body = json.dumps(view.events, default=str).encode("utf-8")
-                    self._send(200, "application/json", body)
+                    base, events = view._backlog()
+                    # ids=1: the page's first load, with the id to carry on from on /events
+                    whole = {"base": base, "events": events} if "ids=1" in query.split("&") else events
+                    self._send(200, "application/json", json.dumps(whole, default=str).encode("utf-8"))
+                elif path == "/proof.json":     # the proof card of the task a run belongs to
+                    from .proof import card
+                    run = next((p[4:] for p in query.split("&") if p.startswith("run=")), "")
+                    found = card(view.events, run)
+                    self._send(200 if found else 404, "application/json", json.dumps(found, default=str).encode("utf-8"))
                 elif path == "/events":
-                    self._stream(once="once=1" in query)
+                    self._stream(query, once="once=1" in query)
                 else:
                     self._send(404, "text/plain; charset=utf-8", b"not found")
 
-            def _stream(self, once: bool) -> None:
-                try:
-                    cursor = int(self.headers.get("Last-Event-ID", "-1")) + 1
+            def _stream(self, query: str, once: bool) -> None:
+                start = [p[5:] for p in query.split("&") if p.startswith("from=")]
+                try:        # a browser that reconnects says where it got to; a first call may too
+                    cursor = int(self.headers["Last-Event-ID"]) + 1 \
+                        if "Last-Event-ID" in self.headers else int(start[0]) if start else 0
                 except ValueError:
                     cursor = 0
                 self.send_response(200)
@@ -351,7 +381,12 @@ class LiveView:
                 except OSError:                         # the browser tab went away
                     pass
 
-        self._server = ThreadingHTTPServer((host, port), Handler)
+        try:
+            self._server = ThreadingHTTPServer((host, port), Handler)
+        except OSError:                     # another page, or another program, is there: take any free port, `url` says which
+            if remote or not port:          # others were given that address
+                raise
+            self._server = ThreadingHTTPServer((host, 0), Handler)
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, daemon=True,
                          name="liveview-server").start()
@@ -513,8 +548,8 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
     """Send the agent's trace to `view` and add the checks. No page is served.
 
     `eval`: "lite" checks each run once, when it ends. "standard" also checks after each
-    tool step. "full" also asks the agent's first model to judge each step, which costs
-    tokens. `trace`: "lite" keeps arguments, results, and answers out of the events;
+    tool step. "full" also asks a model to judge each step, which costs tokens: the last in
+    the agent's list, because a model tends to favour its own work. `trace`: "lite" keeps arguments, results, and answers out of the events;
     "full" keeps more of each tool result. `checks` names what the free checks may flag.
     A monitor or reviewer the agent already has is kept. `checks` belongs to the view, so the
     last agent wired to a view sets it for all of them.
@@ -529,7 +564,7 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
         judge = None
         if eval == "full" and agent.models:
             from .evals import Judge
-            judge = Judge(agent.models[0], level="process")
+            judge = Judge(agent.models[-1], level="process")
 
         def monitor(run_view: dict):
             verdict = step_check(run_view)
@@ -537,6 +572,7 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
                 return True                 # this project does not ask for that check
             return judge(run_view) if judge and verdict.passed else verdict
 
+        monitor.model = judge and judge.model   # so the audit can see who judges
         agent.monitor = monitor
     agent.reviewer = agent.reviewer or view.reviewer
     return view
@@ -560,32 +596,36 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
     view.detail = cfg["watch"]
     agent.tracer.default_sink = agent.tracer.default_sink and store is None
     view.attach(agent)
-    try:
-        view.serve(port=port, open_browser=open_browser)
-    except OSError:                         # the port is taken: take any free one
-        view.serve(port=0, open_browser=open_browser)
+    view.serve(port=port, open_browser=open_browser)
     return view
 
 
-def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True) -> int:
+def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
+          demo: str = "story", code: str | None = None) -> int:
     """The `safe-agent-harness watch` command.
 
     With a trace file, follow it. With none, play the built-in demo on a loop.
     """
     view = LiveView()
     url = view.serve(port=port, open_browser=open_browser)
-    print(f"Live view: {url}  (Ctrl+C to stop)")
+    print(f"Live view: {url}  (Ctrl+C to stop)" + ("" if f":{port}/" in url or not port else f"  Port {port} cannot be used, so this is another one."))
     try:
         if trace:
             print(f"Following {trace}")
             view.follow(trace)
             while True:
                 time.sleep(1)
+        elif code:
+            from .sessions import Watcher
+            watcher = Watcher(code, view, wait=2)
+            print(f"Watching {watcher.step()} coding session(s) in {watcher.folder}. "
+                  "Nothing is saved and nothing leaves this machine.")
+            watcher.follow(threading.Event())
         else:
             from ._demo import run_demo
             print("No trace file given: playing the demo.")
             while True:
-                run_demo(view, delay=0.8, parallel=True)
+                run_demo(view, delay=0.8, parallel=True, demo=demo)
                 time.sleep(6)
     except KeyboardInterrupt:
         pass

@@ -14,6 +14,8 @@ A way to make the harness do what its rules say it will not:
 - a tool running outside the environments it is limited to
 - secrets or PII reaching a trace sink with redaction on
 - the live view accepting a decision without its token, or from another site
+- the view of your coding agents starting, stopping, answering or changing one, or sending what it reads anywhere
+- a website showing the live view inside its own page
 - code leaving `run_in_sandbox(use_docker=True)`
 
 ## What does not

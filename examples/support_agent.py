@@ -42,6 +42,7 @@ class RefundArgs(BaseModel):
     order_id: str = Field(pattern=r"^[A-Z]\d{1,6}$")
     amount: float = Field(gt=0, le=1000)
     reason: str = Field(min_length=3, max_length=200)
+    idempotency_key: str = Field(min_length=4)      # named here, so the tool can hand it to the provider
 
 
 class UrlArgs(BaseModel):
@@ -63,20 +64,20 @@ def lookup_order_cache(a: OrderArgs):
     return ORDERS.get(a.order_id, "not found")
 
 
-REFUNDS: dict[str, str] = {}  # stands in for the payment provider's records
+REFUNDS: dict[tuple, str] = {}  # stands in for the payment provider's records
 
 
 def find_refund(a: RefundArgs):
-    """R5: after a lost reply, ask the provider. None means the refund did not happen."""
-    return REFUNDS.get(a.order_id)
+    """R5: after a lost reply, ask the provider. None means the refund did not happen.
+    By order and key: one order can have two refunds."""
+    return REFUNDS.get((a.order_id, a.idempotency_key))
 
 
-# The harness adds idempotency_key to this tool's schema, so the model knows to send one.
 @tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE, reconcile=find_refund,
       undo="Cannot be undone here. Finance can claw it back within 30 days.")
 def refund(a: RefundArgs):
-    REFUNDS[a.order_id] = f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
-    return REFUNDS[a.order_id]
+    REFUNDS[a.order_id, a.idempotency_key] = f"Refunded ${a.amount:.2f} on {a.order_id} ({a.reason})"
+    return REFUNDS[a.order_id, a.idempotency_key]
 
 
 @tool("fetch_policy_page", "Fetch the store's return policy page", UrlArgs, untrusted_output=True)

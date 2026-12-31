@@ -22,9 +22,10 @@ P-all Review checklist
 **API:** `Harness(models=[primary, backup], tools, ...)`, `TransientError`, `Tool(fallback=...)`.
 **Checklist:**
 - At least two models in the list for fallback
-- Tools raise `TransientError` only for retryable failures (timeout, 429, 5xx)
+- A tool that only reads raises `TransientError` for a timeout, 429 or 5xx, and is tried again
+- A tool that changes something is never tried again by the harness: a timeout does not say whether the change happened. It raises `NotExecuted` when it surely did not (refused, 429, could not connect); then the model or the fallback may go on
 - Flaky external tools declare a `fallback`
-- New providers implement `ModelClient.step()` returning `text`, `tool_calls`, `tokens`, `raw`, plus `dollars` and `gpu_minutes`. `OllamaClient` is the local adapter (`pip install safe-agent-harness[ollama]`).
+- New providers implement `ModelClient.step()` returning `text`, `tool_calls`, `tokens`, `raw`, plus `dollars` and `gpu_minutes`. A client that sets `api` receives one history that is the same for every provider, so a run can move between vendors; `OpenAIClient` covers every server in the OpenAI format. `OllamaClient` is the local adapter (`pip install safe-agent-harness[ollama]`).
 **Mistake:** Safety rules that exist only in the system prompt.
 
 ## P2 — Narrow scope
@@ -57,7 +58,13 @@ P-all Review checklist
 **What:** Gate each action by blast radius.
 **API:** `risk=Risk.READ | WRITE | IRREVERSIBLE`; `approver=` on the harness.
 Approvers: `deny_all` (default), `policy_approver(rules, escalate=...)`, `cli_approver`, `allow_all` (tests only).
-Any approver exception is treated as a denial.
+Any approver exception is treated as a denial. An approver that returns text says no, and the
+agent is told why. `before_tool=rule` refuses a call before anyone is asked: `rule(tool, args, view)`
+returns the reason, or None to go on, and `view["calls"]` lists every finished call, so "no deploy
+before the tests passed" is five lines of code. A rule that breaks refuses. `view["user_id"]` is who
+the work is for: "only this user's own orders" compares with it, never with an id the model sent.
+`view["untrusted"]`, and `request.untrusted` for an approver, say that the run has read outside text.
+An approver sees the checked arguments, defaults included.
 **Checklist:**
 - Every tool tagged
 - Production escalation goes to a real human channel (Slack, UI)
@@ -73,6 +80,7 @@ emits an `injection_suspected` trace event when `scan_injection` matches.
 **Checklist:**
 - Every external-content tool marked `untrusted_output=True`
 - Permissions never depend on content
+- An agent that reads outside text and can also send, pay or delete has a `before_tool` rule that narrows those tools once `view["untrusted"]` is true
 - Injection cases in the eval suite
 **Mistake:** Believing the scanner is a complete defense. It's a signal; P3 and P4 are the defense.
 
@@ -114,8 +122,8 @@ On rejection the harness degrades with "failed a safety check".
 **What:** Every run is reconstructable.
 **API:** `Tracer(sink=callable)` — default goes to Python logging (`safe_agent_harness` logger).
 `MemorySink` for tests. `FailureLog(path="failures.jsonl")` for the feedback loop.
-Events: `run_start`, `run_resumed`, `model_step`, `tool_call`, `tool_result`, `tool_fallback`,
-`args_rejected`, `idempotency_rejected`, `approval_requested`, `approval_granted`, `approval_denied`,
+Events: `run_start`, `run_resumed`, `model_step`, `tool_call`, `tool_result`, `tool_failed`, `tool_fallback`,
+`args_rejected`, `idempotency_rejected`, `tool_blocked`, `approval_requested`, `approval_granted`, `approval_denied`,
 `tool_submitted`, `reconciled`, `outcome_unknown`, `injection_suspected`, `stalled`,
 `verification_passed`, `verification_failed`, `model_failed`, `degraded`, `run_end`.
 Every event is redacted (emails, card numbers, keys) before it reaches the sink; pass
@@ -140,7 +148,18 @@ each is about to do, and each run step by step. Pass it as `Tracer(view)` or
 `run_evals(make_harness, cases, threshold=0.95)` raises below threshold. The report has steps,
 cost, and stop reason per case, and `report.totals()` for the whole run.
 `draft_cases_from_failures(failure_log)` writes a draft case for each logged failure.
-Use `FakeModel(script)` for deterministic harness tests; a real model for behavior evals.
+`run_evals(min_by_tag={"migration": 1.0})` holds one kind of case to its own rate, because a good
+average hides it. `stratified_sample(items, key, per_group)` picks results for people to check.
+**Two suites:** `FakeModel` scripts test the guards on every commit, and cannot notice a bad
+prompt or a worse model. Real-model cases test the behaviour, before a model or prompt change.
+**Compare:** `compare_evals(old, new)` on the same 20 or more cases, each run three times
+(`cases * 3`), says better, worse, not worse, or cannot tell. More cases help more than more runs.
+Set the number before the first run, change one thing, and keep some cases that tuning never sees.
+**What is missing:** `report.not_measured()` names the kinds nobody tests (accuracy, groundedness,
+safety, security, cost, latency). `max_cost=` and `max_seconds=` fail a case that is right but dear or slow.
+**A model as judge:** not the agent's own model, one question per judge, "cannot tell" allowed.
+`judge_agreement(judge, labelled)` shows how much of what people failed it lets through: run it
+before trusting the judge, and again when scores move.
 **Mix:** ~60% normal, ~20% edge, ~20% adversarial (injection, bad args, out-of-scope, budget exhaustion, PII).
 **Checklist:**
 - Runs in CI on model, prompt, and tool changes
@@ -212,7 +231,8 @@ return ToolResult(status="environment_failure", summary="test database did not s
 `SessionMemory` is the last 20 conversation turns per session. It is not long-term memory.
 **API:** the checkpoint holds `trace_id`, `task`, `messages`, `budget`, `done`, `seen`, `status`,
 `answer`. Keep a `TaskRecord(path)` for what the investigation has learned. Pass it as
-`Harness(record=...)` and the model sees it at every step. Register `record.tools()` so the
+`Harness(record=...)` and every run starts with it in the prompt; what changes during a run the
+model sees in its tool results, and after a pause it is told. Register `record.tools()` so the
 agent can update it (`note_confirmed`, `note_rejected`, `note_next`, `note_unverified`).
 `MemoryStore(root, session_id, transcript_id)` holds knowledge across tasks as Markdown files in
 tiers: read-write for a session's scratchpad, read-only for shared knowledge, which changes only
@@ -238,7 +258,8 @@ unverified:
 - Fast-changing facts (deployment config, live data) are looked up by a tool, not remembered
 - A decision about one task does not become a global rule automatically
 - Shared state has one owner; workers send proposed updates
-- The stable part of each request comes first (system prompt, tool list) and stays byte-identical, so it is served from the prompt cache; new facts are appended, never edited into the prompt
+- The stable part of each request comes first (system prompt, tool list) and stays byte-identical, so it is served from the prompt cache; new facts are appended, never edited into the prompt. The harness fixes the system prompt, record and lessons when a run starts
+- On Claude, `AnthropicClient(cache=True)` reuses the growing history too; `process_report` shows `cache_hit_rate`, and a rate of 0 over many steps means something in the prompt changes
 - Long runs use the provider's compaction or context editing, and a file the agent writes its own notes to, before anyone builds retrieval around the model
 - Large tool results are filtered by code the agent runs, so only what matters enters the context
 **Mistake:** Saving every observation, so old guesses can't be told from confirmed facts.
@@ -247,7 +268,8 @@ unverified:
 
 **What:** Produce → check → interpret the failure → correct → check again, with a defined end.
 **API:** run with `structured=True`. `RunResult.stop_reason` is `completed`, `budget`, `stalled`,
-`rate_limited`, `disabled`, `output_rejected`, `verification_failed`, or `error`.
+`rate_limited`, `disabled`, `output_rejected`, `verification_failed`, `truncated` (the reply was
+cut off, paused, or never matched its schema), `empty_reply`, `preflight`, or `error`.
 `RunResult.unresolved` lists what was denied, left unknown, or failed a check, so a `completed`
 run with items in it was blocked on something. `Harness(stall_after=3)` stops a run that makes
 the same call and gets the same result three times in a row; it is off by default. Every run
@@ -270,15 +292,21 @@ ends with a `run_end` trace event carrying the same fields.
 
 **What:** A checkpoint says what the system believed. Recovery finds out what is true now.
 **API:** `run(..., checkpoint=path)` saves after each step and before each irreversible call.
-`resume(path)` continues from there.
+`resume(path)` continues from there. `resume(path, note="a.py changed")` tells it what is new;
+`fork_to=` starts a second approach from the same point and leaves the first as it is.
 **How an irreversible call is protected (v0.3.0):**
 - Its key is recorded as submitted, and the checkpoint saved, before the tool runs.
 - If the tool then fails, or the run dies and is resumed, the call is settled, not sent again.
   Give the tool `reconcile=fn`: it asks the external system and returns `None` if the action did
-  not happen, or a description of what exists if it did.
+  not happen, or a description of what exists if it did. Look it up by `idempotency_key`, which a tool gets
+  when it names it as an argument: by the order alone, an earlier refund looks like this one.
 - Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is
   listed in `RunResult.unresolved` for a person to check.
 - Raise `NotExecuted` from a tool when the action definitely did not happen. That frees the key.
+- A timeout is a timeout, raised or returned: `ToolResult(status="environment_failure")` from an irreversible
+  tool is settled in the same way. `status="failed"` means that it did not happen, such as a declined card. If
+  `reconcile` then finds the action all the same, the outcome is unknown.
+- A key counts for one user, in every conversation and for every helper agent, in one `Harness` object.
 - A different key for the same action is still a second action. Pass the key through to the
   external system so it can refuse the duplicate.
 - `max_seconds` counts active time. Time between a checkpoint and `resume()` does not count.
@@ -322,8 +350,11 @@ recent steps, the trace ID, and the tool's `undo=` text.
 ## R7 — Handoffs and targeted returns
 
 **What:** Rules for splitting work across agents. Skip this pointer for a single agent.
-**API:** no orchestration in the library as of v0.3.0. Each worker is its own `Harness` with its
-own `ToolRegistry`, `budget`, and scope. The calling code owns the order of work.
+**API:** each worker is its own `Harness` with its own `ToolRegistry`, `budget`, and scope.
+`worker.as_tool(name, description)` hands it to a lead: each call is a fresh run that sees only its
+work package, its failure and open points land in the lead's `unresolved`, and its cost counts
+towards the lead's limits. For a fixed order, call the workers from your own code and run
+independent ones at the same time: `examples/review_team.py`.
 ```yaml
 objective: Verify the authentication fix.
 artifact: commit-or-diff-reference
@@ -348,6 +379,7 @@ requested_output:
 - After local fixes, the assembled result is verified again
 - A worker exists for a reason you can name: fresh context for a side task, parallel work, or narrower permissions. Work that fits one context stays in one loop
 - A cheaper model is used as a worker with its own context, not by switching model mid-run, which throws the cache away
+- The scope list is written before the split: every item has one owner, and the merged result is checked against the list
 **Mistake:** Sending three artifacts back for a rewrite because one of them failed.
 
 ---
@@ -413,7 +445,17 @@ In production: `allow_all` cannot be constructed into a harness; `run_in_sandbox
 - The library version is pinned, and `CHANGELOG.md` is read before an upgrade
 - At every model change, ask of each guard, reminder, review stage, and reset: which failure was this added for, and does it still happen? Remove one at a time, with the eval that would catch its failure in place first
 - Never on the removal list: approvals, argument validation, limits, sandboxing, output checks, traces. Those are boundaries, not compensation for a weak model
-**Mistake:** Tuning limits once, on the model you launched with.
+**A new model version:** pin the full model name, find the retirement date, and compare old with new:
+
+| Result | Do |
+|---|---|
+| Not worse | Move in steps; keep the old one as the backup until it retires |
+| Worse on some cases, time left | Change the prompt for those, compare again on cases you did not tune on |
+| Better, but old cases fail on wording | Correct the cases, then take new baselines |
+| Worse, cause unknown, time left | Wait, with a date |
+| Worse, little time left | Another active model that passes, or a narrower task |
+
+**Mistake:** Tuning limits once, on the model you launched with. Swapping the model name and watching what happens.
 
 ---
 

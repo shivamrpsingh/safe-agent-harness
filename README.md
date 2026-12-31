@@ -1,555 +1,74 @@
 # safe-agent-harness
 
-**Build LLM agents that can't quietly do damage.** A small Python library plus an AI-coding
-skill that gives any agent risk-tiered tools, human approval for irreversible actions,
-sandboxed code execution, cost and loop limits, prompt-injection signals, PII redaction,
-full tracing, and an eval harness.
+**See what your AI coding agents did, and whether it was proven.**
 
-> Agent = Model + Harness. The model proposes. The harness decides what runs.
+An agent says "done, all tests pass". This shows what it really did, while it happens: which files it
+changed, which checks ran, and whether they passed, ran only in part, or never ran at all.
 
-![A 55-second tour: the code for a refund tool, then three runs in the live view](docs/demo.gif)
+![A proof card over the live view: the verdict, what was asked, the checks, and the files changed](docs/proof-card.png)
 
-The same tour as a [video file](docs/demo.mp4). It is built by `python docs/make_demo.py`
-from the real live view and needs no API key.
+## Start
 
-It covers three things. **Safety:** the agent cannot take an action it was not allowed to
-take. **Reliability:** on long tasks you can see why a result is acceptable, what is
-unresolved when a run fails, and where to pick up when it resumes. **Operations:** in
-production it knows its environment, says when a backup served a run, keeps its network
-closed, and is evaluated and corrected live, with a person approving each correction.
-
-- **Library:** `pip install safe-agent-harness`, works with Claude, Ollama (`safe-agent-harness[ollama]`), or any model
-- **Sarathi:** the skill that teaches Claude Code, Cursor, Codex, Copilot, and other AI dev tools to build agents this way. It is a mode you switch on, off, or to a stricter level
-- **Setup:** `uvx safe-agent-harness init` wires it into Claude Code, Cursor, or AGENTS.md in one step
-- **Start:** `safe-agent-harness new "invoice helper"` writes a working agent and its tests
-- **Check:** `safe-agent-harness audit my_agent.py` says what is unsafe or unfinished, with the fix
-- **Live view:** `safe-agent-harness watch` shows every agent around the harness, and what each is about to do. Approve actions and corrections on the page
-- **Production:** [docs/production.md](docs/production.md): environments, fallbacks, network, live evaluation, upkeep, and the gaps that are still yours
-- **Commands:** `/sarathi`, `/sarathi-new`, `/sarathi-tool`, `/sarathi-harden`, `/sarathi-audit`, `/sarathi-review`, `/sarathi-evals`, `/sarathi-trace`, `/sarathi-watch`, `/sarathi-deploy`, `/sarathi-optimize`, `/sarathi-help`
-
-Only dependency: Pydantic. MIT licensed.
-
----
-
-## Why
-
-Most agent failures aren't model failures. They're harness failures: a tool with admin
-credentials, a refund with no approval, generated code on the host, a loop with no cap,
-a web page that says "ignore previous instructions". This library puts those controls in
-code, where a prompt can't talk its way around them.
-
-## The 10 safety pointers
-
-These keep the agent from doing damage. Each one is enforced by library code.
-
-| # | Pointer | What the library gives you |
-|---|---|---|
-| 1 | Harness engineering | `Harness` with retries, tool fallbacks, model fallbacks, honest degradation |
-| 2 | Narrow scope | `system=` purpose and never-do list; small `ToolRegistry` |
-| 3 | Least privilege | Strict Pydantic args per tool, validated before anything runs |
-| 4 | Risk tiers | `Risk.READ / WRITE / IRREVERSIBLE`, approvers that fail closed |
-| 5 | Input distrust | `untrusted_output=True` wraps content as data and flags injection |
-| 6 | Sandboxing | `run_in_sandbox()` in Docker: no network, read-only, capped |
-| 7 | Hard limits | `CostBudget` (dollars and GPU-minutes), `RateLimiter`, `AGENT_KILL_SWITCH` |
-| 8 | Output validation | `OutputValidator`: schema, PII redaction, secret blocking |
-| 9 | Observability | `Tracer` JSON events, `FailureLog` feedback loop |
-| 10 | Evals | `EvalCase`, `run_evals(threshold=...)` as a CI gate |
-
-## The 7 reliability pointers
-
-These keep long work correct. An agent can pass its tests and still miss the task, answer
-from stale information, or repeat an action that already succeeded after a timeout. The
-skill teaches the practice for each, and since 0.3.0 the library backs most of them with
-code. Where it has no API yet, the practice lives in your own code, and the table says so.
-
-| # | Pointer | The question it answers | In the library today |
-|---|---|---|---|
-| R1 | Task contract | What must be true when the agent is done? | Your own file or Pydantic model; acceptance conditions go to `verifier=` |
-| R2 | Observable tool results | Did the fix fail, or did the test database never start? | `ToolResult(status=, resource_id=, log_ref=)` |
-| R3 | Context, memory, state, history | Where does each kind of information live? | `TaskRecord`, `MemoryStore`, `checkpoint=`, `Tracer` |
-| R4 | Evidence loops and honest stops | Why did the run stop, and what is unresolved? | `RunResult.stop_reason`, `.unresolved`, `stall_after=` |
-| R5 | Recovery as reconciliation | After a crash, what actually happened? | `checkpoint=`, `resume()`, `reconcile=`, `NotExecuted` |
-| R6 | Verification and approval | Who checked the result, and against what? | `verifier=`, `Verdict`, `ApprovalRequest` |
-| R7 | Handoffs and targeted returns | How do several agents share work without redoing it? | One `Harness` per worker; no orchestration yet |
-
-## The 5 operations pointers
-
-These keep an agent running once other people depend on it. All of it is off until you set
-it, so an existing agent behaves as before.
-
-| # | Pointer | The question it answers | In the library |
-|---|---|---|---|
-| O1 | Environment awareness | Is this dev, staging, or production, and do the rules know? | `AGENT_ENV`, `Harness(env=)`, `Tool(envs=)`, the production preflight audit |
-| O2 | Service health and fallbacks | A model is down. Who answered, and are we still calling it? | `CircuitBreaker`, `RunResult.fallbacks`, `truncated` and `empty_reply` stops, kill switch mid-run |
-| O3 | Network boundary | What can the agent reach, and what can reach its controls? | `check_url`, sandbox with no network, live view token and Host check |
-| O4 | Live evaluation and corrections | Is the run going well, and who approves a change of course? | `monitor=`, `reviewer=`, `Judge`, `Lessons`, `LiveView(store=)`, `view.approver` |
-| O5 | Maintenance | What do last week's runs say to fix first? | `FailureLog`, `safe-agent-harness report`, `process_report` |
-
-Full write-ups, with a checklist and a common mistake for each, are in
-[pointers.md](skills/sarathi/references/pointers.md). The deployment guide is
-[docs/production.md](docs/production.md).
-
----
-
-## Quick start (library)
-
-The fastest start is the scaffold. It writes an agent you can run, watch, audit, and test
-before you change a line:
+In a folder where you use Claude Code:
 
 ```bash
-pip install safe-agent-harness
-safe-agent-harness new "invoice helper"      # invoice_helper_agent.py and its tests
-python invoice_helper_agent.py               # runs with a scripted model, no API key
-safe-agent-harness audit invoice_helper_agent.py
+uvx --from git+https://github.com/shivamrpsingh/safe-agent-harness safe-agent-harness watch
 ```
 
-A tool is a typed function with a docstring. The name, the description, and the argument
-checks all come from the function:
+That opens the live view in your browser. No key, no account, nothing to set up. It is not on PyPI yet, so the
+command names GitHub. With the package installed, the commands are:
+
+```bash
+safe-agent-harness watch            # the live view; --term for the terminal
+safe-agent-harness proof            # the proof card of the latest task, ready for a pull request
+safe-agent-harness watch --demo story   # no coding agent here? Watch a scripted one
+```
+
+## What you get
+
+- **A live picture of the work.** A room for each kind of work, and each agent in the room of what it is doing,
+  with its model, its files and its commands. [The live view](docs/live-view.md)
+- **A proof card for each task.** It tells a full pass from a pass of three tests, and says when a test was
+  deleted or skipped on the way. [How it decides](docs/live-view.md#the-proof-card)
+- **It only watches.** It cannot start, stop or change your coding agents, and nothing leaves your machine.
+- **Counted, not guessed.** The verdict comes from what ran, by fixed rules. No model judges another.
+
+It reads Claude Code today. Codex is next. It cannot tell you that the code is right, only what was checked.
+
+## Building your own agents?
+
+The same package is a Python library that keeps an agent inside its limits, with any model: approval before
+anything that cannot be undone, sandboxed code, cost and loop limits, recovery after a crash, tracing and evals.
 
 ```python
-from typing import Annotated
-from pydantic import Field
 from safe_agent_harness import Risk, tool
 
-OrderId = Annotated[str, Field(pattern=r"^[A-Z]\d{1,6}$")]
+@tool(risk=Risk.IRREVERSIBLE, undo="Deploy the previous build.")
+def deploy(version: str):
+    """Release one version to every user."""
+    return pipeline.release(version)              # runs only after someone, or your policy, said yes
 
-@tool                                        # a read tool
-def lookup_order(order_id: OrderId):
-    """Look up an order by ID."""
-    return orders.get(order_id)
-
-@tool(risk=Risk.IRREVERSIBLE, undo="Finance can claw it back within 30 days.")
-def refund(order_id: OrderId, amount: Annotated[float, Field(gt=0, le=1000)]):
-    """Refund an order."""
-    return payments.refund(order_id, amount)
+def tests_first(tool, args, view):                # and never before the tests passed
+    # `ok` is what run_tests says: let it return ToolResult(status="failed") when a test fails
+    passed = any(c["tool"] == "run_tests" and c["ok"] for c in view["calls"])
+    return None if tool != "deploy" or passed else "run the tests first"
 ```
 
-An irreversible tool needs an idempotency key. The harness adds it to the tool's schema, so
-the model knows to send one. The longer form below, with an explicit argument model, works
-the same way.
+`safe-agent-harness new "invoice helper"` writes a working agent with its tests, and needs no key.
 
-```bash
-pip install safe-agent-harness            # core
-pip install "safe-agent-harness[anthropic]"  # + Claude adapter
-```
+Build an agent once and keep it. Which actions were already done is remembered in the `Harness` object, so a new one for
+each request can do the same action twice. See [Production](docs/production.md).
 
-```python
-from pydantic import BaseModel, Field
-from safe_agent_harness import (Harness, ToolRegistry, tool, Risk, Budget,
-                                policy_approver, cli_approver, OutputValidator,
-                                AnthropicClient)
+## Read more
 
-class RefundArgs(BaseModel):
-    order_id: str = Field(pattern=r"^[A-Z]\d{1,6}$")
-    amount: float = Field(gt=0, le=1000)
-    idempotency_key: str = Field(min_length=8)       # required on irreversible tools
-
-@tool("refund", "Refund an order", RefundArgs, risk=Risk.IRREVERSIBLE)
-def refund(a: RefundArgs):
-    return payments.refund(a.order_id, a.amount)      # your scoped client
-
-agent = Harness(
-    models=[AnthropicClient("claude-sonnet-5"), AnthropicClient("claude-haiku-4-5-20251001")],
-    tools=ToolRegistry([refund]),
-    system="You handle refunds for damaged orders. Never change prices.",
-    approver=policy_approver({"refund": lambda a: a["amount"] <= 50}, escalate=cli_approver),
-    output_validator=OutputValidator(),
-    budget=lambda: Budget(max_steps=6),
-)
-
-print(agent.run(user_id="u1", session_id="s1", task="Order A1 arrived broken, refund it"))
-```
-
-Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
-the agent says what happened and returns a trace ID instead of inventing a result. A
-refund sent twice with the same `idempotency_key` runs once.
-
-For a long task, save progress and get a structured result:
-
-```python
-result = agent.run("u1", "s1", task, checkpoint="run.json", structured=True)
-print(result.status, result.stop_reason)   # "ok" "completed", or "degraded" "budget", ...
-print(result.unresolved)                   # what was denied, unknown, or failed a check
-
-agent.resume("run.json")      # after a crash or restart, continue from the last saved step
-```
-
-If the run died while an irreversible tool was in flight, `resume()` does not send it again.
-Give the tool a `reconcile=` function that asks the external system whether the action
-happened; without one, the outcome is reported as unknown and listed in `unresolved`.
-
-### Watch it live
-
-```bash
-safe-agent-harness watch                # plays six demo runs, no API key
-python examples/live_view.py            # the support agent, step by step
-```
-
-![The live view: five layers, from who asks down to the tools of the run in focus](docs/live-view.png)
-
-The page opens with a diagram of the work in five layers, top to bottom:
-
-1. **Who asks.** Where runs come from (your code, an eval suite, this page) and the
-   environment they run in.
-2. **Harness.** The harness and its guards: budget, approvals, checks, trace. A guard
-   lights up when it has acted, and "Approvals" jumps to the question that is waiting.
-3. **Agents.** One node for each agent. A dotted arc joins an agent to one it handed work to.
-4. **Loop.** The loop of the run in focus: model, gate, tool, checks, then back to the
-   model, with the turn it is on, and the step it is at or waiting at.
-5. **Tools.** The tools of that run. A tool it has called is solid and coloured by risk; a
-   tool it is allowed to use but has not called is dashed.
-
-Click an agent to bring its loop into focus; click it again, or a step, to open it. The
-diagram moves only when the work does: a dot travels along a link when a run starts, the
-model is asked, or a tool is called, and a link to a running agent is drawn as moving dashes.
-Each node is one element that is moved, not redrawn, so the motion costs little; "Detail:
-lite" or the system's reduced-motion setting turns it off.
-
-Under the diagram the page has three levels, and a trail at the top to move between them:
-
-- **All agents.** One card for each agent: its latest runs as a strip of marks, how many
-  runs went well, tokens, cost, and how its checks came out. Twenty runs of one agent are
-  one card, not twenty agents.
-- **One agent.** Its runs as rows you can filter (running, stopped early, waiting for you,
-  flagged by a check), and the tools it may use. A tool it is allowed to use but has not
-  called has a dashed label, so an irreversible tool is red only once it is used. A run
-  started by another agent's tool is shown as called by that agent.
-- **One run.** Each turn of the loop as a row that opens into its steps, what the agent
-  is about to do, how much of the budget is used, and why it stopped. A failed check links
-  to the turn it is about.
-
-"View as" changes what is open first: an operator starts at all agents, a developer at the
-latest run with every turn open and the raw events, and a product manager sees outcomes and
-cost with the steps closed. "Detail" is lite, standard, or full; lite turns motion off. The
-3D scene of agents around the harness is an extra: the "3D scene" button fetches it, and it
-draws only while a run is moving. A question that waits for a person is shown at every level.
-
-Give each agent a name with `Harness(..., name="billing")`. To watch your own agent, pass a
-`LiveView` to the tracer:
-
-```python
-from safe_agent_harness import LiveView, Tracer
-
-view = LiveView()
-print(view.serve())                                  # http://127.0.0.1:8765/
-agent = Harness(models, tools, tracer=Tracer(view))
-```
-
-Already sending traces somewhere? `Tracer(view.tee(your_sink))` feeds both. For an agent in
-another process, write events with `Tracer(FileSink("trace.jsonl"))` and run
-`safe-agent-harness watch trace.jsonl`. The server listens on this machine only. Trace
-events are redacted (emails, card numbers, keys) before they reach any sink, but they still
-contain tool arguments and results, so do not expose the page publicly.
-
-### Approve and correct from the page
-
-```bash
-python examples/live_review.py          # stops twice and waits for you; no API key
-```
-
-![The live view waiting for approval of a refund, after an edited correction](docs/live-review.png)
-
-```python
-view = LiveView(store="runs.jsonl")                  # every event kept, and loaded on restart
-agent = Harness(models, tools, tracer=Tracer(view),
-                approver=view.approver,              # irreversible actions wait for a click
-                monitor=check, reviewer=view.reviewer,   # so does each suggested correction
-                lessons=Lessons("lessons.jsonl"))    # approved corrections reach later runs
-view.attach(agent)                                   # a task box on the page starts runs
-```
-
-The bar at the top adds up every run on the page: runs, running now, stopped early, tokens
-used, dollars spent, and how many are waiting for you. Each run shows its own tokens, cost,
-steps, and the model that answered. With `FakeModel` those figures are placeholders; with a
-real model they are what the provider reported.
-
-`monitor(run)` runs after each tool step and returns a `Verdict`. A failed one with a
-`suggestion` shows on the page with Approve, edit, and Reject. Nothing is given to the agent
-until someone approves it, and no answer within `decide_timeout` seconds is a no.
-`Judge(model, level="result" | "process" | "design")` is a model-backed check you can pass as
-`monitor=` or `verifier=`; its cost is charged to the run's budget.
-
-### Try it without an API key
-
-```bash
-git clone https://github.com/shivamrpsingh/safe-agent-harness && cd safe-agent-harness
-pip install -e ".[dev]"
-python examples/support_agent.py        # scripted run, prints every trace event
-cd examples && python eval_suite.py     # 6 eval cases incl. attacks, CI-style exit code
-pytest -q                               # the full test suite, offline
-```
-
-The support agent demonstrates a DB outage falling back to a cache, a planted prompt
-injection being flagged, sandboxed arithmetic, an auto-approved refund, and a customer
-email redacted from the answer.
-
-Live with Claude: `export ANTHROPIC_API_KEY=...` then
-`python examples/support_agent.py --live "Refund order A1, it arrived broken"`.
-
----
-
-## Sarathi: use it as a skill in your AI coding tool
-
-The skill teaches your assistant to build agents with this library and these rules.
-It activates automatically on agent-related work, or you can call it directly.
-
-### One command (recommended)
-
-Run this in the root of the repo where you're building an agent:
-
-```bash
-uvx safe-agent-harness init            # asks which tools you use
-uvx safe-agent-harness init --all      # Claude Code + Cursor + AGENTS.md
-uvx safe-agent-harness init --cursor   # or --claude, --agents
-```
-
-Before the PyPI release, install straight from GitHub:
-`uvx --from git+https://github.com/shivamrpsingh/safe-agent-harness safe-agent-harness init`
-
-No `uv`? Use `pipx run safe-agent-harness init`, or `pip install safe-agent-harness`
-and then `safe-agent-harness init`. Safe to rerun: it won't duplicate entries.
-
-### Guide and slides
-
-- [Applying the skill](docs/applying-the-skill.md) — when to use it, how it applies while you build an agent, and a walkthrough of the support agent
-- [Slide deck](slides/safe-agent-harness.pptx) — the same material, with speaker notes on every slide
-
-### Manual install
-
-<details><summary>Claude Code</summary>
-
-```bash
-mkdir -p .claude/skills .claude/commands
-cp -r skills/sarathi .claude/skills/
-cp commands/*.md .claude/commands/
-cat adapters/CLAUDE.md.snippet >> CLAUDE.md
-```
-
-Call it:
-```
-/sarathi-new a support agent that looks up orders and issues refunds
-/sarathi-tool send_invoice that emails an invoice through SendGrid
-/sarathi-audit src/agents/
-/sarathi strict
-```
-Or just ask: "Use the sarathi skill to add a web search tool."
-</details>
-
-<details><summary>Cursor</summary>
-
-
-```bash
-mkdir -p .cursor/rules .cursor/commands
-cp adapters/cursor-rule.mdc .cursor/rules/sarathi.mdc
-cp commands/*.md .cursor/commands/
-```
-Keep `skills/sarathi/` in the repo root; the rule points there. The rule
-auto-attaches when you edit agent or tool files. Type `/` in chat for the commands, or
-mention `@sarathi`.
-</details>
-
-<details><summary>Codex, GitHub Copilot, Windsurf, Gemini CLI, others</summary>
-
-```bash
-cat adapters/AGENTS.md.snippet >> AGENTS.md
-# Copilot without AGENTS.md support:
-# cat adapters/AGENTS.md.snippet >> .github/copilot-instructions.md
-```
-Then prompt: "Using sarathi, harden src/agent.py."
-</details>
-
-Copy-paste prompts for every task are in `skills/sarathi/references/prompts.md`.
-
-### Sarathi mode
-
-A sarathi is a charioteer: one driver, many horses, every rein in hand. The skill is named
-for that. Once invoked it stays on for the session, for agent work only, at one of three
-levels.
-
-| Level | Command | What it does |
-|---|---|---|
-| advise | `/sarathi advise` | Builds what you asked, then lists the harness gaps it saw |
-| guard | `/sarathi` | Applies the pointers as it builds and ends with the exit checklist. Default |
-| strict | `/sarathi strict` | Guard, and nothing is finished without a contract, a verifier, attack evals, and traces |
-| off | `/sarathi off` | Stops applying the skill. "stop sarathi" and "normal mode" also work |
-
-To set a default for a project, ask for it: the level is kept on the first line of a
-`.sarathi` file in the repo root. With no file the level is guard.
-
-The same file switches the live working view on or off:
-
-```
-safe-agent-harness live on      # or: off, or nothing to see the setting
-```
-
-```python
-from safe_agent_harness import live
-view = live(agent)              # None when the switch is off, so the line can stay
-```
-
-Switched on, every run goes to the page and to `runs.jsonl`, each tool step and each
-finished run gets a free check (`step_check`, no model call), and corrections wait on the
-page for a person. `SARATHI_LIVE=on` or `off` overrides the file for one run. The approver
-is not changed for you: pass `approver=view.approver` to approve on the page.
-
-How much is watched, traced, and checked is yours to set, and every setting has a default:
-
-```
-safe-agent-harness live --detail lite            # lite, standard (default), or full: sets all three
-safe-agent-harness live --eval full --checks task system
-```
-
-| Setting | lite | standard | full |
-|---|---|---|---|
-| `watch`: what the page opens with | no motion, short lists | the default | every check, raw events, the 3D scene |
-| `trace`: what each event keeps | no tool arguments, tool results, tool error text, or answers | 300 characters of a result | 2,000 characters of a result |
-| `eval`: when a run is checked | once, when it ends | also after each tool step | also a model judge on each step, which costs tokens |
-
-A question that waits for approval shows its arguments at every level, because a person has
-to see what they approve. The page's own "Detail" choice is kept in the browser until the
-project's `watch` setting changes.
-
-Each check says what it is about: the **task** (was the work done, which includes stopping
-early on a budget), the **model** (did it call tools sensibly), or the **system** (did a
-tool or a service fail, or was the agent switched off). `--checks`
-picks which of them run. A case in `run_evals(make, cases, sink=view)` is shown as a
-**release test** on its run, and the environment (`dev`, `staging`, `production`) is the
-stage every check is labelled with. Pass `sink=view` or wire the agent to the view, not both.
-
-### Commands
-
-| Command | Does | Pointers |
-|---|---|---|
-| `/sarathi [advise\|guard\|strict\|off]` | Turns the mode on at a level, or off | all |
-| `/sarathi-new <description>` | Scaffolds a complete safe agent plus tests | 1, 2, 4 → all |
-| `/sarathi-tool <description>` | Adds a validated, risk-tiered tool plus eval cases | 3, 4, 5 |
-| `/sarathi-harden <path>` | Adds injection handling, sandbox, limits, output validation | 5, 6, 7, 8 |
-| `/sarathi-audit <path>` | Scores code against P1–P10 and R1–R7 with evidence and a fix list | all |
-| `/sarathi-review [diff]` | Blocking and non-blocking findings per the review checklist | all |
-| `/sarathi-evals <agent>` | Generates 30 eval cases incl. attacks and a CI gate | 10 |
-| `/sarathi-trace <trace>` | Explains a run and proposes a code-level fix | 9, 1 |
-| `/sarathi-watch [agent]` | Opens the live view of a run | 9 |
-| `/sarathi-help` | Shows the levels, commands, and library switches | |
-
-### How the skill routes a request
-
-```
-your prompt or /command
-        │
-        ▼
-adapter (CLAUDE.md / .cursor rule / AGENTS.md) ──► SKILL.md routing table
-        │
-        ├─► references/pointers.md  (only the matching P# and R# sections)
-        ├─► safe_agent_harness API   (classes to use)
-        └─► exit checklist           (proof it's done)
-```
-
----
-
-## API reference
-
-| Object | Purpose |
+| | |
 |---|---|
-| `Harness(models, tools, *, approver, system, output_validator, budget, rate_limiter, memory, tracer, failures, stall_after, verifier, verify_retries, record, name, env, breaker, monitor, reviewer, max_corrections, lessons, preflight_ignore)` | The agent loop with every control applied |
-| `Harness.run(user_id, session_id, task) -> str` | Run one task; never raises, degrades honestly |
-| `Harness.run(..., checkpoint=path, structured=True) -> RunResult` | Save progress; return `answer`, `trace_id`, `steps`, `cost`, `gpu_minutes`, `status`, `stop_reason`, `unresolved`, `verified`, `artifact`, `fallbacks`, `corrections`, `env` |
-| `Harness.resume(path)` | Continue a checkpointed run. An irreversible call that was in flight is reconciled, not resent |
-| `@tool(name, description, ArgsModel, risk=, fallback=, untrusted_output=, dollars=, gpu_minutes=, reconcile=, undo=, envs=)` | Define a tool. `envs=("dev",)` keeps it out of other environments |
-| `ToolResult(status, summary, resource_id, log_ref, data)` | A structured tool result; `status` is `ok`, `failed`, or `environment_failure` |
-| `NotExecuted` | Raise from a tool when the action definitely did not happen |
-| `@tool` or `@tool(risk=...)` on a typed function | The name, description, and argument schema come from the function and its docstring |
-| `Risk.READ / WRITE / IRREVERSIBLE` | Action tiers; irreversible needs approval and an `idempotency_key` argument |
-| `deny_all`, `allow_all`, `cli_approver`, `policy_approver(rules, escalate)` | Approvers (fail closed) |
-| `ApprovalRequest` | Passed to an approver that takes a third argument: task, description, recent steps, undo |
-| `Verdict(passed, reasons, artifact, score, suggestion, tokens, dollars)` | What a `verifier(answer, run)` or `monitor(run)` returns |
-| `current_env()`, `AGENT_ENV` | `dev`, `staging`, or `production`; anything else is an error |
-| `CircuitBreaker(threshold, cooldown)` | Skips a model or tool that keeps failing, then tests it again |
-| `check_url(url, allowed_hosts)` | Raises `EgressDenied` unless the host is listed and resolves to a public address |
-| `Judge(model, level, rubric)` | A model that scores a run at `result`, `process`, or `design` level |
-| `Correction`, `Lessons(path)` | A suggested change of course; approved ones kept for later runs |
-| `process_report(trace)` | Counts across traced runs, and what to look at first |
-| `run_in_sandbox(code, use_docker=True, ...)` | Isolated code execution |
-| `Budget(max_steps, max_tokens, max_seconds, max_dollars, max_gpu_minutes)`, also exported as `CostBudget` | Limits; a breach raises `BudgetExceeded` |
-| `RateLimiter(limit, window)` | Requests per user per window |
-| `OutputValidator(schema, redact_kinds, block_on, max_chars)` | Output checks |
-| `scan_injection(text)`, `redact(text)`, `wrap_tool_output(name, text)` | Guard helpers |
-| `Tracer(sink, redact=True)`, `MemorySink`, `FailureLog(path)` | Observability. Events are redacted before they reach the sink |
-| `agent.audit(ignore=[...])` → `AuditReport` | What is unsafe (`blocking`) or unfinished (`advice`) in an agent's configuration; `report.ok`, `report.summary()` |
-| `LiveView(store=, decide_timeout=).serve()`, `FileSink(path)` | The live page, and a JSONL sink it can follow. `view.approver` and `view.reviewer` put decisions on the page |
-| `TaskRecord(path)`, `MemoryStore(root, session_id, transcript_id)` | What a task has learned; tiered long-term memory |
-| `EvalCase`, `run_evals(make_harness, cases, threshold)` | Evals; the report has steps, cost, and stop reason per case |
-| `draft_cases_from_failures(log_or_path)` | Draft eval cases from a `FailureLog` |
-| `AnthropicClient(model)`, `OllamaClient(model)`, `FakeModel(script)` | Model adapters |
+| [The live view](docs/live-view.md) | What the page shows, the proof card, permission alerts, the terminal, what is read and what is not |
+| [The library](docs/library.md) | Quick start, the safety and reliability pointers, API, command line, limits |
+| [The Sarathi skill](docs/skill.md) | Teaches Claude Code, Cursor, Codex and Copilot to build agents this way |
+| [Designing agent systems](docs/architect.md) | 30 design decisions in five pictures, each with its rule and its code |
+| [Models](docs/routing.md) | Claude, GPT, Gemini and open models in one ladder |
+| [Production](docs/production.md) | Environments, fallbacks, network, upkeep, and the gaps that are yours |
+| [With ECC](docs/with-ecc.md) | Watch ECC's plan, test and review steps, and see which really ran |
 
-**Other providers:** implement one method.
-```python
-class MyModel:
-    name = "my-model"
-    def step(self, system, messages, tools) -> dict:
-        return {"text": "...", "tool_calls": [{"id": "...", "name": "...", "input": {...}}],
-                "tokens": 123, "raw": None}
-```
-
----
-
-## Command line
-
-| Command | Does |
-|---|---|
-| `safe-agent-harness new "name"` | Writes `<name>_agent.py` and `test_<name>_agent.py`: a working agent that passes its own audit |
-| `safe-agent-harness audit file.py[:name]` | Reports findings against the pointers. Exits 1 on a blocking finding, so it can gate CI. `--ignore ID` accepts a finding; `--env production` checks it as production will |
-| `safe-agent-harness selfeval` | Plays 46 scripted runs, with and without problems, and says how many the live view's checks judge correctly. `--min 0.95` fails below a score; `--json` for machines |
-| `safe-agent-harness report trace.jsonl` | Counts stops, failures, fallbacks, denials, and corrections across runs, and says what to look at first. `--json` for machines |
-| `safe-agent-harness watch [trace.jsonl]` | Opens the live view on a demo, or on a trace file another process is writing |
-| `safe-agent-harness evals-from-failures failures.jsonl` | Drafts eval cases from logged failures |
-| `safe-agent-harness init` | Installs the Sarathi skill and commands into a repo |
-
-## Production checklist
-
-The full guide is [docs/production.md](docs/production.md), including the gaps the library
-does not close.
-
-- `AGENT_ENV=production` set by the deploy config. The agent then runs its own audit before
-  the first run and will not start on a blocking finding.
-- `safe-agent-harness audit agent.py --env production` reports no blocking findings, and the advice has been read.
-- `breaker=CircuitBreaker()`, and the caller reads `RunResult.fallbacks`.
-- Every tool that fetches a URL calls `check_url`, and egress is also limited by the network.
-- The live view is behind your own TLS and sign-in if anyone outside the machine opens it.
-- `safe-agent-harness report` is read on a schedule.
-- `approver` wired to a real human channel (Slack, UI). It denies by default.
-- `run_in_sandbox(use_docker=True)`. The subprocess mode is for development only.
-- Redis-backed `RateLimiter` and `SessionMemory` when running more than one instance.
-- `Tracer(sink=...)` sending to Langfuse, LangSmith, or OpenTelemetry.
-- `run_evals(threshold=...)` in CI.
-
-## Limitations
-
-`scan_injection` and `redact` are regex heuristics. They catch common patterns and give
-you trace signals; they are not complete defenses. Real protection comes from least
-privilege (P3) and approvals (P4): an injected instruction can't do damage if the agent
-lacks the permission.
-
-Idempotency keys, session memory, rate limits, and breaker state live in the process. With
-more than one instance, read "Gaps that are still yours" in
-[docs/production.md](docs/production.md) first.
-
-## Repo layout
-
-```
-src/safe_agent_harness/   library (core, guards, sandbox, approvers, models, evals, memory, viz, cli)
-docs/                     applying-the-skill.md, production.md, demo.gif, demo.mp4, make_demo.py
-slides/                   safe-agent-harness.pptx
-skills/sarathi/           SKILL.md + references/ (pointers, prompts)
-commands/                 the sarathi-* slash commands for Claude Code and Cursor
-adapters/                 CLAUDE.md, Cursor rule, AGENTS.md snippets
-examples/                 support_agent.py, eval_suite.py, live_view.py, live_review.py
-tests/                    pytest suite
-```
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: see [SECURITY.md](SECURITY.md).
-
-## License
-
-MIT
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · MIT licensed

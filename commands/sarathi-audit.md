@@ -1,6 +1,8 @@
 ---
 description: Score an agent's code against all 22 pointers and list what to fix first. Use to find out where an agent stands.
 argument-hint: "<path to the agent code>"
+context: fork
+disallowed-tools: Edit Write NotebookEdit
 ---
 What I typed after the command: "$ARGUMENTS"
 

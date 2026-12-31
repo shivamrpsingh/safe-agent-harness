@@ -28,6 +28,12 @@ agent = Harness(
 with `AGENT_ENV=production` set by the deploy config. The model named here needs 30-day
 data retention on your Anthropic account; under zero data retention use `claude-opus-5-5`.
 
+**If data must stay somewhere**, add `model_hosts=["bedrock-runtime.eu-central-1.amazonaws.com"]`. The
+agent is then not built when any model, the backup, a judge or a worker's model calls another address, or
+does not say which one it calls. It checks the address only: where the provider processes and stores the
+data is set by the endpoint, the account, and your contract. On the Claude API the address is the same
+everywhere, so the region is a setting there: `params={"inference_geo": "us"}`.
+
 ## The loop
 
 One run is a cycle with gates. Every arrow is a trace event, so the live view and your trace
@@ -84,6 +90,9 @@ finding. Accept a finding you have read with `--ignore ID`, and at run time with
 
 - **Models.** Pass at least two. A backup that answers is named in `RunResult.fallbacks` and
   a `model_fallback` event. Decide what your caller does with a backup's answer.
+- **Route.** `route=ladder()` treats the list as a ladder, cheapest first: it moves a run up
+  after trouble and down when the dollar limit is nearly spent. If the chosen model is down,
+  a stronger one is tried before a weaker one. See [routing.md](routing.md).
 - **Breaker.** `CircuitBreaker(threshold=5, cooldown=30)` stops calling a model or tool after
   five failures in a row, and tests it once after the cooldown. With no model left, runs end
   quickly as `error` instead of each waiting out its retries.
@@ -92,7 +101,9 @@ finding. Accept a finding you have read with `--ignore ID`, and at run time with
 - **Honest stops.** A reply cut off at `max_tokens` ends as `truncated`, and none of its tool
   calls run. An empty reply ends as `empty_reply`. Size `max_tokens` from real replies:
   thinking counts toward it on current Claude models.
-- **Kill switch.** `AGENT_KILL_SWITCH=1` stops new runs and, between steps, running ones. It
+- **Writes are not repeated.** The harness tries a read again after a `TransientError`, never
+  a tool that changes something, and hands a write to a fallback only after `NotExecuted`.
+- **Kill switch.** `AGENT_KILL_SWITCH=1` (or `true`, `yes`, `on`) stops new runs and, before the next model step or tool call, running ones. It
   is an environment variable, so it reaches a process only when that process can see the
   change. See the gaps below.
 
@@ -165,7 +176,7 @@ production unless the page sits behind your own sign-in.
 
 The same file sets how much is done. `detail lite|standard|full` sets three things at once,
 and `watch`, `trace`, and `eval` set one each: `trace lite` keeps tool arguments, tool
-results, tool error text, and answers out of trace events, which is the setting for a shared
+results, tool error text, record ids, a verifier's reasons, and answers out of trace events, which is the setting for a shared
 machine (a question waiting for approval still shows its arguments); `eval lite` checks a
 run once, when it ends; `eval full` adds a `Judge` on each step and costs tokens. `checks
 task model system` picks what the free checks may flag. `settings(root)` reads the file and
@@ -202,19 +213,48 @@ irreversible action, or Approve, edit, and Reject for a correction.
 `runs.jsonl`, `failures.jsonl`, and `lessons.jsonl` grow without bound. Rotate them or ship
 them to your log platform with a retention period that fits the data in them.
 
+## The live view over a network
+
+The page loads the history in one compressed download and then listens only for what is
+new. Measured in headless Chrome with 18,200 events held (close to the default `keep` of
+20,000):
+
+| Link | Before 0.7.0 | Now |
+|---|---|---|
+| This machine | 0.3 s | 0.1 s |
+| 5 Mbit/s, 80 ms delay | 6.7 s | 0.5 s |
+| 1.5 Mbit/s, 150 ms delay | 22 s | 1.4 s |
+
+The server does less work than before for one page load: one JSON body and one pass of
+gzip (about 30 ms) against 18,200 separate messages (about 60 ms before the writes).
+
+What is not built, in the order it would pay off, each with the sign that it is needed:
+
+1. **Send summaries, not history.** The server keeps the reduced state of each finished run
+   and sends events only for runs that are open or recent; an older run's events are
+   fetched when someone opens it. Needed when `keep` is raised well past 20,000 or the
+   first load passes a second again.
+2. **List only what fits.** "One agent" draws every run of the agent: about 15 ms for an
+   update with 220 runs. Needed when one agent passes a few hundred runs on the page.
+3. **Update, not rebuild.** The cards under the diagram are rebuilt on every update; the
+   diagram already moves its own elements. Needed when updates arrive faster than the page
+   can draw them (it draws at most once a frame, so today events are batched, not lost).
+4. **Cache the page.** The page is sent in full on every load because it carries the
+   token. Splitting the token out would let the browser keep the rest.
+
 ## Gaps that are still yours
 
 The library is honest about these. Each is a real limit for a multi-instance deployment.
 
 | Gap | What happens | What to do today |
 |---|---|---|
-| Idempotency keys, session memory, rate limits, and breaker state live in the process | Two instances can each accept the same key once; limits are per instance | Run one instance per session (sticky routing), or wrap `RateLimiter` and `SessionMemory` with a shared store. Give every irreversible tool a `reconcile=` so a duplicate is caught at the external system |
+| Idempotency keys, session memory, rate limits, and breaker state live in the `Harness` object | Two objects or two instances can each accept the same key once; limits are per instance | Build the agent once, not for each request. Run one instance per user (sticky routing), or wrap `RateLimiter` and `SessionMemory` with a shared store. Pass the key on to the external system, so that it refuses a duplicate, and give every irreversible tool a `reconcile=` |
 | The kill switch is an environment variable | A running process sees it only if its environment changes | Flip it through your platform's config and restart, or wrap `Harness.run` with a check of your own feature flag |
-| No per-tool timeout | A tool that hangs holds the run; `max_seconds` is checked between steps | Set a timeout inside each tool's own client and raise `TransientError` |
+| No per-tool timeout | A tool that hangs holds the run; `max_seconds` is checked between steps | Set a timeout inside each tool's own client. A read raises `TransientError` and is tried again; a tool that changes something lets the error through, because nobody knows yet whether it happened |
 | The live view has one shared token and no user accounts | Anyone with the page can approve | Put it behind sign-in, or write an `approver` and `reviewer` against your own system |
-| No async API | One run holds one thread, including while it waits for a person | Run agents in a worker pool; use `checkpoint=` and `resume()` for long waits |
+| No async API; an async tool is refused | One run holds one thread, including while it waits for a person | Run agents in a worker pool; use `checkpoint=` and `resume()` for long waits |
 | Redaction and injection scans are regex | They miss what they do not know | Least privilege (P3) and approvals (P4) are the control |
-| `TaskRecord` and `Lessons` are added to the system prompt | When either changes, the prompt cache is rebuilt from the start, and a model fallback mid-run loses it too | Keep both short and slow-changing. For a long-running agent on Claude, write an adapter that sends them as a trailing message and keeps the system prompt fixed |
+| `TaskRecord` and `Lessons` are read into the system prompt when a run starts | A change made from outside while the run is going is seen by the next run. A model fallback mid-run starts a new prompt cache | Keep both short. Send news to a running agent with `resume(note=)` or a tool |
 | The loop sends every tool result to the model | A large result is paid for on every later step | Return a summary and a `log_ref` from the tool (`ToolResult`), or let the agent filter results in sandboxed code |
 | Traces are JSON lines, not OpenTelemetry | No spans in your APM out of the box | Pass a sink that maps events to spans; `trace_id` is on every event |
 

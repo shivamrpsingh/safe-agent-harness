@@ -143,6 +143,7 @@ td.json { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", C
 .totals b { font-size: 17px; font-weight: 650; display: block; }
 .totals span { color: var(--ink-2); font-size: 12px; }
 .start { display: flex; gap: 8px; margin: 14px 0 0; flex-wrap: wrap; }
+.start[hidden] { display: none; }
 .start input, .start select { font: inherit; color: var(--ink); background: var(--surface);
   border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; }
 .start input { flex: 1; min-width: 240px; }
@@ -215,7 +216,9 @@ body.lite .agent, body.lite .bar > i { transition: none; }
 #map path.live { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; animation: march 0.9s linear infinite; }
 #map path.unused { stroke-dasharray: 3 4; opacity: 0.6; }
 #map path.call { stroke: var(--accent); stroke-dasharray: 2 4; }
-#map path.flow { marker-end: url(#arr); }
+#mapLinks > path { marker-end: url(#arr); }
+#mapLinks > path.unused { marker-end: none; }
+#map path.skip { stroke: var(--accent-hi); stroke-dasharray: 1 4; }
 #map marker path { fill: var(--accent-hi); stroke: none; }
 @keyframes march { to { stroke-dashoffset: -9; } }
 .band { position: absolute; left: 0; right: 0; border: 1px solid var(--hairline); border-radius: 10px;
@@ -234,12 +237,31 @@ button.mnode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .mnode b, .mnode small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mnode b { font-weight: 600; }
 .mnode small { color: var(--ink-2); font-size: 11px; }
-.mnode small:empty { display: none; }
+.mnode small:empty, .mnode em:empty { display: none; }
+.mnode em { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal;
+            font-size: 10.5px; color: var(--ink-2); letter-spacing: 0.01em; }
+.mnode.off { opacity: 0.32; }
+.mnode.model, .mnode.core.reader { width: 132px; border-radius: 8px; }
+.mnode.core.reader { font-size: 13px; }
+/* a model's colour is a dot beside its name: on its pill, on each agent on it, on its lane. Each holds 3:1 on both themes. */
+.m0 { --m: #7c5cd6; } .m1 { --m: #0f8c96; } .m2 { --m: #c2478f; } .m3 { --m: #9a6b2f; } .m4 { --m: #64748b; }
+.mnode.hue em::before, .mnode.model.hue b::before, .lmodel.hue::before { content: ""; display: inline-block; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--m); margin-right: 5px; }
+.mnode.ag b { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.2;
+              overflow-wrap: anywhere; }
+.mnode.ag.good { border-color: color-mix(in srgb, var(--good) 35%, var(--axis)); }   /* done is quieter than at work */
+.mnode.ag.focus { background: var(--accent-wash); border-width: 2.5px; }   /* told from an agent that is only at work */
+#map path.group { fill: color-mix(in srgb, var(--accent) 4%, transparent); stroke: var(--axis); stroke-dasharray: 3 4; }
+#map path.tie { stroke: var(--axis); stroke-width: 1.25; }
+#mapLinks > path.group, #mapLinks > path.tie { marker-end: none; }
+.mnode.model.picked { border-color: var(--accent); background: var(--accent-wash); }
 @keyframes appear { from { opacity: 0; } }
+#map .bang { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%;
+  border: 2px solid var(--accent); pointer-events: none; }
 .mnode.core { width: 168px; font-size: 14px; border-color: var(--accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 30%, transparent); }
 .mnode.guard, .mnode.src { border-radius: 999px; }
 .mnode.src, .mnode.more { border-style: dashed; }
-.mnode.ag { border-radius: 19px; }
+.mnode.ag { width: 164px; border-radius: 14px; }
 .mnode.good { border-color: var(--good); }
 .mnode.bad { border-color: var(--critical); }
 .mnode.warn { border-color: var(--warning); }
@@ -256,9 +278,13 @@ button.mnode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .mnode.irreversible.used { border-color: var(--critical); border-width: 2px; }
 .mnode.turnlabel { width: auto; min-height: 0; border: 0; border-radius: 6px; padding: 1px 8px; font-size: 11.5px;
   color: var(--ink-2); background: color-mix(in srgb, var(--accent) 3%, var(--surface)); }
-.mdot { position: absolute; left: 0; top: 0; z-index: 2; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--accent); opacity: 0; offset-rotate: 0deg; pointer-events: none; }
+.mdot { position: absolute; left: -4px; top: -4px; z-index: 2; width: 8px; height: 8px; border-radius: 50%;
+  box-sizing: border-box; background: var(--accent); opacity: 0; will-change: transform, opacity; pointer-events: none; }
+.mdot.replay { background: var(--surface); border: 2px solid var(--accent); }   /* hollow: not happening now */
+.flownote { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+.flownote .btn { padding: 2px 10px; font-size: 12px; }
 body.lite #map .mnode, body.lite #map .mnode::after, body.lite #map path { transition: none !important; animation: none !important; }
+body.still #map .mnode, body.still #map .mnode::after, body.still #map path, body.still .pulse { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
   #map .mnode, #map .mnode::after, #map path { transition: none !important; animation: none !important; }
 }
@@ -300,13 +326,15 @@ body.lite #map .mnode, body.lite #map .mnode::after, body.lite #map path { trans
   </div>
   <div id="askBar" role="status" hidden></div>
   <div class="card" id="mapCard" hidden>
-    <div class="maphead"><h2>Layers of the work</h2><span class="hint" id="mapHint"></span></div>
+    <div class="maphead"><h2>Layers of the work</h2><span class="hint" id="mapHint"></span>
+      <span class="flownote"><span id="flowNote" aria-live="off"></span>
+        <button class="btn" id="motionBtn" type="button">Pause motion</button></span></div>
     <div id="map" role="group" aria-label="Layers of the work, top to bottom: who asks, the harness and its guards, the agents, the loop of the run in focus, and its tools">
       <div class="band" style="top:0;height:56px"><span>1 Who asks<small id="mapStage"></small></span></div>
-      <div class="band core" style="top:78px;height:64px"><span>2 Harness<small>guards every step</small></span></div>
+      <div class="band core" style="top:78px;height:64px"><span><i id="mapHubName" style="font-style:normal">2 Harness</i><small id="mapHubSub">guards every step</small></span></div>
       <div class="band" style="top:164px;height:76px"><span>3 Agents</span></div>
-      <div class="band" style="top:258px;height:100px"><span>4 Loop<small>of the run in focus</small></span></div>
-      <div class="band" style="top:380px;height:64px"><span>5 Tools<small>used and allowed</small></span></div>
+      <div class="band" style="top:258px;height:100px"><span>4 Loop<small id="mapLoopOf">of the run in focus</small></span></div>
+      <div class="band" style="top:380px;height:64px"><span>5 Tools<small id="mapToolsSub">used and allowed</small></span></div>
       <svg id="mapLinks" aria-hidden="true"><defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs></svg>
       <div class="mlayer" role="group" aria-label="Who asks"></div>
       <div class="mlayer" role="group" aria-label="The harness and its guards"></div>
@@ -332,11 +360,12 @@ const STAGES = [
   ["answer", "Answer", "What goes back"],
 ];
 const STOPS = {
-  completed: "Completed", budget: "Stopped: budget reached", stalled: "Stopped: no progress",
+  completed: "Completed", budget: "Stopped: a limit was reached", stalled: "Stopped: no progress",
   rate_limited: "Stopped: rate limit reached", disabled: "Stopped: kill switch is on",
   output_rejected: "Stopped: the answer failed a safety check",
   verification_failed: "Stopped: the answer failed verification",
-  error: "Stopped: internal error",
+  error: "Stopped: internal error", interrupted: "Stopped: interrupted by you",
+  quiet: "Stopped: the session went quiet",
   truncated: "Stopped: the model's reply was cut off",
   empty_reply: "Stopped: the model returned no answer",
   preflight: "Stopped: the configuration is not safe for production",
@@ -384,14 +413,15 @@ function newRun(id, e) {
   const r = { id, t0: e.ts || 0, task: "", limits: {}, tools: [], rows: [], events: [],
               steps: 0, tokens: 0, dollars: 0, seconds: 0, stage: "task", note: "",
               status: "running", stop: "", reason: "", unresolved: [], risks: {},
-              agent: "agent", model: "", queue: [], env: "", asks: [], evals: [], fallbacks: [],
+              agent: "agent", model: "", via: "", queue: [], env: "", asks: [], evals: [], fallbacks: [],
               parent: "", user: "", used: Object.create(null), lastUse: Object.create(null), turn: 0 };
   runs.set(id, r); order.push(id);
   return r;
 }
 function row(r, e, kind, text, detail, mono, chip) {
   r.rows.push({ kind, text, detail: detail || "", mono: !!mono, chip: chip || "", turn: r.turn,
-                t: Math.max(0, (e.ts || r.t0) - r.t0) });
+                t: Math.max(0, (e.ts || r.t0) - r.t0),
+                ev: e.event || "", tool: e.tool || "", risk: e.risk || "", n: r.events.length });   // which event made it, for the 3D scene
 }
 function at(r, stage, note) { r.stage = stage; r.note = note || ""; }
 
@@ -416,7 +446,7 @@ function reduce(r, e) {
     case "run_resumed":
       r.task = e.task || r.task; r.limits = e; r.status = "running";
       r.agent = e.agent || r.agent; r.env = e.env || r.env; r.parent = e.parent || r.parent;
-      r.user = e.user || r.user;
+      r.user = e.user || r.user; r.via = e.source || r.via;    // via: the coding tool a watched run was read from
       r.evals = r.evals.filter((v) => v.where !== "after");   // the whole run is checked again when it ends
       if (e.tools) { r.tools = e.tools; for (const x of e.tools) r.risks[x.name] = x.risk; }
       if (e.event === "run_resumed") {
@@ -444,13 +474,26 @@ function reduce(r, e) {
     case "model_fallback":
       if (!r.fallbacks.includes(e.to)) r.fallbacks.push(e.to);
       row(r, e, "warn", "Backup model " + e.to + " answered instead of " + e.frm); break;
+    case "model_routed":                 // the route moved the run to another model
+      row(r, e, e.direction === "up" ? "warn" : "info",
+          (e.direction === "up" ? "Scaled up to " : e.direction === "down" ? "Scaled down to " : "Started on ") + e.to,
+          e.why || ""); break;
+    case "route_error":
+      row(r, e, "warn", "The model route failed, so the run kept its model", short(e.error || "", 200)); break;
     case "model_skipped":
       row(r, e, "warn", "Model " + e.model + " is paused after repeated failures", "It will be tried again shortly."); break;
+    case "tool_retry": case "model_retry":
+      row(r, e, "warn", (e.tool ? t : "Model " + e.model) + " did not answer, asking again", short(e.error || "", 200)); break;
     case "tool_skipped":
       row(r, e, "warn", t + " is paused after repeated failures", "It will be tried again shortly."); break;
     case "env_blocked":
       row(r, e, "bad", "Blocked: " + t + " is not available in " + e.env, "The tool did not run.");
       move(r, e, t, "blocked", "Not available in " + e.env); at(r, "gate", "Blocked"); break;
+    case "tool_blocked":
+      row(r, e, "bad", "Blocked by a rule: " + t, e.reason);
+      move(r, e, t, "blocked", e.reason); at(r, "gate", "Blocked"); break;
+    case "after_tool_error":
+      row(r, e, "warn", "The result of " + t + " was used as it came", e.error); break;
     case "preflight_failed":
       row(r, e, "bad", "The agent's own audit found blocking problems", (e.findings || []).join(", ")); break;
     case "run_error":
@@ -473,7 +516,7 @@ function reduce(r, e) {
     case "correction_rejected":
       row(r, e, "info", "Correction not applied", e.reason); break;
     case "decision_requested":
-      r.asks.push({ id: e.id, kind: e.kind, tool: e.tool || "", args: e.args || {}, undo: e.undo || "",
+      r.asks.push({ id: e.id, kind: e.kind, tool: e.tool || "", args: e.args || {}, undo: e.undo || "", untrusted: !!e.untrusted,
                     text: e.text || "", draft: e.text || "", reasons: e.reasons || [], open: true, sent: "", exact: false });
       loadExact();
       break;
@@ -493,7 +536,8 @@ function reduce(r, e) {
       move(r, e, t, "blocked", e.reason === "missing" ? "No idempotency key" : "This key was already used");
       at(r, "gate", "Blocked"); break;
     case "approval_requested":
-      row(r, e, "wait", t + " cannot be undone, so it needs approval", e.undo ? "Undo: " + e.undo : "", false, "irreversible");
+      if (e.permission) row(r, e, "wait", "Asked for your permission: " + t, "Answer it where the agent runs.");
+      else row(r, e, "wait", t + (e.undo ? " needs a person's approval" : " cannot be undone, so it needs approval"), e.undo ? "To reverse it: " + e.undo : "", false, "irreversible");
       move(r, e, t, "approval");
       at(r, "gate", "Waiting for approval"); break;
     case "approval_granted":
@@ -508,7 +552,8 @@ function reduce(r, e) {
           "Key " + e.key + ". If the run dies now, " + t + " is checked, not sent again."); break;
     case "tool_call":
       r.used[t] = (r.used[t] || 0) + 1; r.lastUse[t] = e.ts || 0;
-      row(r, e, "info", "Running " + t, short(e.args || {}, 220), true, e.risk);
+      if (!(t in r.risks)) { r.risks[t] = e.risk || "read"; r.tools = [...r.tools, { name: t, risk: r.risks[t] }]; }   // a tool nobody declared
+      row(r, e, "info", "Running " + t + about(e.args), short(e.args || {}, 220), true, e.risk);
       move(r, e, t, "running");
       at(r, "tool", "Running " + t); break;
     case "tool_result":
@@ -577,6 +622,9 @@ function outcome(r) {
   if (r.status === "ok" && r.fallbacks.length)
     return { kind: "warn", big: "Completed on a backup", why: "The first model failed, so " + r.fallbacks.join(", ") + " answered." };
   if (r.status === "ok") return { kind: "good", big: "Completed", why: "The model returned an answer and every check passed." };
+  if (r.stop === "budget" && r.reason)     // say which limit, and where it is set
+    return { kind: "bad", big: "Stopped: " + r.reason, why: "The work so far is kept. Its limits are set with budget= where the agent is made, "
+             + "for example Harness(models, tools, budget=lambda: Budget(max_steps=30))." };
   return { kind: "bad", big: STOPS[r.stop] || "Stopped", why: r.reason };
 }
 // How the run should be read at a glance. A test case's own verdict wins: a run that was
@@ -602,12 +650,12 @@ const kept = (saved("sarathi.detail") || "").split(":");      // a choice made u
 let detail = kept[0] === BASE && LEVELS.includes(kept[1]) ? kept[1] : BASE;
 let asksKey = "", asksMoved = 0;                               // when the list of open questions last changed
 let nav = { level: who === "developer" ? "run" : "fleet", agent: "" };
-let filter = "all", sceneOn = detail === "full", focusTurn = null;
+let filter = "all", sceneOn = detail !== "lite", focusTurn = null;     // the scene opens with the page, except at "lite"
 const turnOpen = new Map();                // turns the reader opened or closed by hand
 follow = who === "developer";
 
 function go(change) {                      // a move between levels, animated where the browser can
-  const act = () => { map.pin = ""; change(); render(); };
+  const act = () => { map.pin = ""; map.run = ""; change(); render(); };
   if (document.startViewTransition && !REDUCED && detail !== "lite") document.startViewTransition(act);
   else act();
 }
@@ -662,6 +710,7 @@ function fleetView(all) {
     const recent = list.slice(-30);
     return h("button", { class: "card agent", "data-key": "agent:" + name, onclick: () => openAgent(name) },
       h("span", { class: "aname" }, name, envs.map((x) => h("span", { class: "chip" }, x)),
+        modelOf(list) ? h("span", { class: "chip", title: "The model it is on: " + modelOf(list) }, mshort(modelOf(list))) : null,
         s.waiting ? h("span", { class: "chip wait" }, s.waiting + " waiting for you") : null),
       bosses.length ? h("span", { class: "why2" }, "Works for " + bosses.join(", ")) : null,
       h("span", { class: "strip", role: "img", "aria-label": "Its latest " + recent.length + " runs, oldest first: "
@@ -669,7 +718,7 @@ function fleetView(all) {
         recent.map((r) => smallIcon(verdict(r).kind, verdict(r).text + ": " + short(r.task, 60)))),
       h("span", { class: "kv" }, kv(String(s.n), s.n === 1 ? "run" : "runs"), kv(String(s.running), "running now"),
         kv(s.rate === null ? "\u2013" : s.rate + "%", "went well"),
-        kv(s.tokens.toLocaleString(), "tokens"), kv(money(s.dollars), "spent"),
+        kv(s.tokens.toLocaleString(), "tokens"), watchedAll(list) ? null : kv(money(s.dollars), "spent"),
         who === "pm" && s.n ? kv(money(s.dollars / s.n), "a run") : null),
       checksLine(list));
   }));
@@ -781,9 +830,10 @@ function askCard(all) {
       h("div", { class: "why" }, r.agent + ": ", h("button", { class: "link", "data-key": "ask:" + a.id,
                  onclick: () => openRun(r.id) }, short(r.task || r.id, 80))),
       a.kind === "approval"
-        ? [h("div", { class: "what" }, "Run " + a.tool + "? It cannot be undone."),
+        ? [h("div", { class: "what" }, "Run " + a.tool + (a.undo ? "?" : "? It cannot be undone.")),
            h("div", { class: "why mono", tabindex: "0", "aria-label": "Arguments" }, JSON.stringify(a.args, null, 1)),
-           h("div", { class: "why" }, "Undo: " + (a.undo || "not stated"))]
+           h("div", { class: "why" }, "To reverse it: " + (a.undo || "not stated")),
+           a.untrusted ? h("div", { class: "why" }, "Careful: the agent has read text from outside, which may have asked for this.") : null]
         : [h("div", { class: "what" }, "Give the agent this correction?"),
            a.reasons.length ? h("div", { class: "why" }, "Why: " + a.reasons.join("; ")) : null,
            h("textarea", { "data-ask": a.id, "aria-label": "Correction text. You can edit it before approving.",
@@ -912,27 +962,64 @@ function runView(r) {
 // focus, its tools. A node is one element, made once and then only moved and restyled, so
 // CSS animates every change; the dots that travel along the links come from a pool of ten.
 const mapBox = document.getElementById("map"), mapSvg = document.getElementById("mapLinks");
-const mapLayers = [...mapBox.querySelectorAll(".mlayer")];
+const mapLayers = [...mapBox.querySelectorAll(".mlayer")], mapBands = [...mapBox.querySelectorAll(".band")];
 const map = { nodes: new Map(), links: new Map(), d: new Map(), seen: new Set(), dots: [], n: 0,
-              todo: [], pin: "", focus: null, agent: "" };
-const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : "code";
-const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code" };
+              pin: "", run: "", focus: null, agent: "", model: "", layer: 0, hue: new Map(), up: {}, alias: {} };
+// What a tool call is about, when its arguments say: what it is for, the file, the search, the command.
+const about = (a) => {
+  const what = a && ["description", "file_path", "path", "pattern", "query", "url", "command"].map((k) => a[k]).find((v) => typeof v === "string" && v);
+  return what ? ": " + short(what, 64) : "";
+};
+const source = (r) => r.user === "live-view" ? "page" : r.user === "eval-user" ? "evals" : r.user === "you" ? "you" : "code";
+const SOURCES = { page: "This page", evals: "Eval suite", code: "Your code", you: "You" };
+// A model's name as short as it stays clear, and the model an agent is on: that of its latest run that has one.
+const mshort = (m) => String(m || "").replace(/^(models\/|[\w.]+\.)?(anthropic\.)?(claude-)?/, "").replace(/(-\d{8})?(-v\d+(:\d+)?)?$/, "");
+const modelOf = (list) => (list.slice().reverse().find((r) => r.model) || {}).model || "";
+const watchedAll = (list) => list.length > 0 && list.every((r) => r.via);    // read from a coding tool, not run by a harness
+// One colour for each model, in the order the models are first met; the name is always written beside it.
+const hueOf = (m) => { if (!m) return ""; if (!map.hue.has(m)) map.hue.set(m, map.hue.size % 5); return " hue m" + map.hue.get(m); };
 
-function mnode(key, x, y, cls, label, sub, click, title) {
+function mnode(key, x, y, cls, label, sub, click, title, tag) {
   let el = map.nodes.get(key);
   if (!el) {
-    el = h(click ? "button" : "div", { "data-key": "map:" + key }, h("b"), h("small"));
-    mapLayers[y < 70 ? 0 : y < 150 ? 1 : y < 250 ? 2 : y < 370 ? 3 : 4].append(el);   // the layer this height is in
+    el = h(click ? "button" : "div", { "data-key": "map:" + key }, h("b"), h("small"), h("em"));
+    mapLayers[map.layer].append(el);       // the layer being drawn
     map.nodes.set(key, el);
   }
   el.className = "mnode " + cls;
   el.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px) translate(-50%,-50%)";
-  if (el.firstChild.textContent !== label) el.firstChild.textContent = label;
-  if (el.lastChild.textContent !== sub) el.lastChild.textContent = sub;
+  [label, sub, tag || ""].forEach((text, i) => { if (el.children[i].textContent !== text) el.children[i].textContent = text; });
   el.title = title || label;
   el.onclick = click || null;
   map.seen.add(key);
   return [Math.round(x), Math.round(y)];
+}
+// The opening, once, when the page first has work to show: the harness bursts and every part
+// flies out from it to its place, the nearest first. Under a second; any press or key ends it;
+// with motion off the page opens as it ends up.
+function openMap(H) {
+  map.opened = true;
+  if (REDUCED || flow.paused || detail === "lite" || document.hidden || !mapBox.animate) return;
+  const from = "translate(" + H[0] + "px," + H[1] + "px) translate(-50%,-50%) scale(0.2)", ease = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+  const playing = [mapSvg.animate([{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], { duration: 900 })];
+  let i = 0;
+  for (const el of map.nodes.values()) {
+    const y = +((el.style.transform.match(/,\s*(-?\d+)px\)/) || [])[1] || H[1]);
+    playing.push(el.animate([{ transform: from, opacity: 0 }],
+      { duration: 460, delay: 60 + Math.abs(y - H[1]) * 0.8 + i++ * 8, easing: ease, fill: "backwards" }));
+  }
+  for (const delay of [0, 140]) {                 // the burst itself: two rings from the harness
+    const ring = h("i", { class: "bang", "aria-hidden": "true" });
+    ring.style.left = H[0] + "px"; ring.style.top = H[1] + "px";
+    mapBox.append(ring);
+    const a = ring.animate([{ transform: "scale(0.3)", opacity: 0.8 }, { transform: "scale(16)", opacity: 0 }],
+                           { duration: 800, delay, easing: "ease-out", fill: "both" });
+    a.onfinish = () => ring.remove();
+    playing.push(a);
+  }
+  const end = () => { for (const a of playing) if (a.playState !== "finished") a.finish(); };
+  addEventListener("pointerdown", end, { once: true, capture: true });
+  addEventListener("keydown", end, { once: true, capture: true });
 }
 function mlink(key, d, cls) {
   let p = map.links.get(key);
@@ -942,38 +1029,151 @@ function mlink(key, d, cls) {
   map.seen.add("L" + key);
 }
 // from the bottom of one node to the top of a node in a lower layer; `dip` curves under a layer
-const down = (a, b) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + ((a[1] + b[1]) / 2) + ","
-                       + b[0] + " " + ((a[1] + b[1]) / 2) + "," + b[0] + " " + (b[1] - 20);
+// `ha` and `hb` are half the height of the node it leaves and of the node it reaches
+const down = (a, b, ha = 20, hb = 20) => "M" + a[0] + " " + (a[1] + ha) + "C" + a[0] + " " + ((a[1] + b[1]) / 2) + ","
+                       + b[0] + " " + ((a[1] + b[1]) / 2) + "," + b[0] + " " + (b[1] - hb);
 const dip = (a, b, by) => "M" + a[0] + " " + (a[1] + 20) + "C" + a[0] + " " + (a[1] + by) + ","
                           + b[0] + " " + (b[1] + by) + "," + b[0] + " " + (b[1] + 20);
 
-function travel(key, back) {               // one dot along one link
-  const d = map.d.get(key);
-  if (!d || REDUCED || detail === "lite" || document.hidden) return;
+// One dot along one link. The path is sampled into a few points and the dot is moved with
+// transform and opacity only, which the browser animates off the main thread: a dot that
+// followed the path itself cost about twenty times as much while nothing else happened.
+function travel(key, back, dur, replay) {
   let dot = map.dots[map.n % 10];
-  if (!dot) { dot = h("i", { class: "mdot" }); mapBox.append(dot); map.dots.push(dot); }
+  if (!dot) { dot = h("i", {}); mapBox.append(dot); map.dots.push(dot); }
   map.n++;
-  dot.style.offsetPath = 'path("' + d + '")';
+  dot.className = replay ? "mdot replay" : "mdot";
   dot.getAnimations().forEach((a) => a.cancel());
-  const from = back ? "100%" : "0%", to = back ? "0%" : "100%";
-  dot.animate([{ offsetDistance: from, opacity: 1 }, { offsetDistance: to, opacity: 1, offset: 0.9 },
-               { offsetDistance: to, opacity: 0 }], { duration: 750, easing: "ease-in-out" });
+  const path = map.links.get(key), len = path.getTotalLength(), frames = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10, eased = t * t * (3 - 2 * t), at = path.getPointAtLength(len * (back ? 1 - eased : eased));
+    frames.push({ transform: "translate(" + at.x.toFixed(1) + "px," + at.y.toFixed(1) + "px)", opacity: i === 10 ? 0 : 1 });
+  }
+  dot.animate(frames, { duration: dur });
 }
-// Which links an event moves along. A backlog that is replayed on load does not animate.
-// shortcut: compares the event's time with this machine's clock, so a page watched from another machine with a clock a few seconds off shows no dots.
-function mapEvent(r, e) {
-  if (document.hidden || Math.abs(Date.now() / 1000 - (e.ts || 0)) > 3 || map.todo.length > 11) return;
-  const link = "h>a:" + r.agent, mine = r.id === map.focus;
+
+// ---------------------------------------------------------------- the flow
+// Each event is a few hops along the links, and hops are played one after another, so the
+// work is seen moving in its real order and direction: down from who asked to the tool,
+// and back up with the answer. A run that took ten milliseconds still takes seconds to
+// watch. When nothing is working, the run in focus is played again with hollow dots, and
+// the note beside the diagram says so. One timer and one dot at a time: nothing is drawn
+// frame by frame, and nothing runs while the tab is hidden or motion is paused.
+const flow = { events: [], hops: [], timer: 0, hop: null, rested: false, seen: null, live: false,
+               paused: saved("sarathi.motion") === "off" };
+const motionOff = () => REDUCED || detail === "lite" || flow.paused;
+const away = () => document.hidden || !!(flow.seen && !flow.seen.size);
+
+// The links one event moves along, as [key, back]. Only what happened is played: a call
+// stopped at the gate turns back there, and a run that was stopped never reaches Answer.
+// st remembers, for one run, whether the last turn got as far as the checks.
+function hopsOf(r, e, st, mine) {
+  const link = map.up[r.agent] || "h>a:" + r.agent, asked = "s>h:" + source(r);
   switch (e.event) {
     case "run_start": case "run_resumed":
-      if (!r.parent) map.todo.push(["s>h:" + source(r)]);
-      map.todo.push([link]); break;
-    case "model_step": map.todo.push(mine ? [r.steps > 1 ? "loop:back" : "a>loop"] : [link]); break;
-    case "tool_call": if (mine) map.todo.push(["loop>t:" + e.tool]); break;
-    case "tool_result": case "tool_failed": if (mine) map.todo.push(["loop>t:" + e.tool, true]); break;
-    case "run_end": map.todo.push([link, true]); break;
+      return [...(r.parent || e.event === "run_resumed" ? [] : [[asked]]), [link], ...(mine ? [["a>loop"]] : [])];
+    case "model_step": {
+      if (!mine) return [[link]];
+      const hops = st.checked ? [["loop:back"]] : [];
+      st.checked = !(e.tool_calls || []).length;
+      return st.checked ? [...hops, ["loop:model>checks"]] : hops;    // an answer goes to the checks
+    }
+    case "approval_denied": case "args_rejected": case "idempotency_rejected": case "unknown_tool": case "tool_blocked":
+      return mine ? [["loop:model>gate"], ["loop:model>gate", true]] : [];
+    case "tool_call": return mine ? [["loop:model>gate"], ["loop:gate>tool"], ["loop>t:" + e.tool]] : [];
+    case "tool_result": case "tool_failed":
+      if (!mine) return [];
+      st.checked = true;
+      return [["loop>t:" + e.tool, true], ["loop:tool>checks"]];
+    case "run_end":
+      return [...(mine ? [...(e.status === "ok" ? [["loop:checks>answer"]] : []), ["a>loop", true]] : []),
+              [link, true], ...(r.parent ? [] : [[asked, true]])];
   }
+  return [];
 }
+// The history that loads with the page is not played as if it were happening now.
+// shortcut: if that load fails and the stream sends the history, old events are told from new by this machine's clock, so a page watched from a machine with a clock a few seconds off plays only the replay.
+function mapEvent(r, e) {
+  if (motionOff() || (!flow.live && Math.abs(Date.now() / 1000 - (e.ts || 0)) > 3)) return;
+  flow.events.push([r, e, performance.now()]);
+  if (flow.events.length > 40) flow.events.shift();            // far behind: the oldest are not played
+  if (flow.rested) { clearTimeout(flow.timer); flow.timer = 0; flow.rested = false; }   // do not sit out the pause before a replay
+}
+function flowNote() {
+  const hop = flow.hop, r = hop && runs.get(hop.run);
+  const text = motionOff() ? "Motion is off" : !hop || !r ? ""
+    : !hop.replay ? (hop.t0 - hop.tq > 3000 ? "Live, a few seconds behind" : "Live")
+    : "Replaying " + (r.status === "running" ? "the " + (r.events.length > 24 ? "latest steps" : "run") + " of " + r.agent + " so far" : "the last run of " + r.agent);
+  const note = document.getElementById("flowNote");
+  if (note.textContent !== text) note.textContent = text;       // written only when it changes
+}
+function flowStep() {
+  flow.timer = 0; flow.hop = null;
+  if (motionOff()) { flow.events = []; flow.hops = []; return flowNote(); }
+  if (away()) return flowNote();             // coming back into view, or to the tab, starts it again
+  if (queued) { flow.timer = setTimeout(flowStep, 30); return; }   // after the diagram has the new run in focus
+  const now = performance.now();
+  // What is happening now is played before a replay. An event of the run in focus ends the
+  // replay of that run; an event of another run is played and the replay then carries on.
+  while (flow.events.length && (!flow.hops.length || flow.hops[0].replay)) {
+    const [r, e, tq] = flow.events.shift(), mine = r.id === map.focus;
+    if (now - tq > 10000) continue;          // it waited out of sight: too old to show as live
+    const live = hopsOf(r, e, r.fl || (r.fl = {}), mine)
+      .map((x) => ({ key: x[0], back: !!x[1], replay: false, run: r.id, tq, e }));
+    if (live.length) { flow.hops = mine ? live : live.concat(flow.hops); flow.rested = false; }
+  }
+  if (!flow.hops.length) {                   // nothing is happening
+    const r = runs.get(map.focus);
+    if (!r) return flowNote();
+    // A run that is working or waiting is replayed as far as it has got; where it is now
+    // stays marked on its node.
+    if (!flow.rested) { flow.rested = true; flow.timer = setTimeout(flowStep, 1600); return flowNote(); }
+    const st = {};
+    const past = r.status === "running" ? r.events.slice(-24) : r.events;     // work that goes on for hours is replayed from its latest steps
+    for (const e of past)
+      for (const x of hopsOf(r, e, st, true)) flow.hops.push({ key: x[0], back: !!x[1], replay: true, run: r.id, tq: now, e });
+    flow.rested = false;
+    if (!flow.hops.length) return flowNote();
+  }
+  const hop = flow.hops.shift();
+  // A replay belongs to the run it was made from, and a step inside the loop to the run
+  // whose loop is drawn: neither is played on another run's diagram.
+  hop.key = map.alias[hop.key] || hop.key;   // a loop drawn with fewer steps
+  if (hop.run !== map.focus && (hop.replay || !/^(s>h|h>a|kids):/.test(hop.key))) {
+    if (hop.replay) flow.hops = flow.hops.filter((x) => !x.replay);
+    flow.timer = setTimeout(flowStep, 0); return;
+  }
+  if (!map.d.has(hop.key)) { flow.timer = setTimeout(flowStep, 0); return; }   // a link the diagram does not show
+  const waiting = flow.hops.filter((x) => !x.replay).length + flow.events.length * 3;
+  hop.dur = hop.replay ? 640 : waiting > 24 ? 160 : waiting > 8 ? 320 : 520;   // catch up when far behind
+  travel(hop.key, hop.back, hop.dur, hop.replay);
+  hop.t0 = performance.now(); flow.hop = hop;
+  flow.timer = setTimeout(flowStep, hop.dur * 0.85);
+  flowNote(); drawSoon();
+}
+function flowKick() { if (!flow.timer) flow.timer = setTimeout(flowStep, 0); }
+document.addEventListener("visibilitychange", () => { flowKick(); drawSoon(); });
+if (window.IntersectionObserver) {           // scrolled out of sight, the diagram and the 3D scene play nothing
+  const eye = new IntersectionObserver((seen) => {
+    flow.seen = flow.seen || new Set();
+    for (const s of seen) flow.seen[s.isIntersecting ? "add" : "delete"](s.target);
+    flowKick(); drawSoon();
+  });
+  eye.observe(mapBox); eye.observe(document.getElementById("sceneSlot"));
+}
+// "Pause motion" stops everything that moves by itself: the dots, the moving dashes and
+// halos, the status pulse, and the turning of the 3D scene.
+const motionBtn = document.getElementById("motionBtn");
+function motionShow() {
+  motionBtn.hidden = REDUCED || detail === "lite";             // motion is already off: nothing to pause
+  motionBtn.textContent = flow.paused ? "Play motion" : "Pause motion";
+  document.body.classList.toggle("still", flow.paused);
+}
+motionBtn.addEventListener("click", () => {
+  flow.paused = !flow.paused; saved("sarathi.motion", flow.paused ? "off" : "on");
+  motionShow(); flowKick(); drawSoon();
+});
+motionShow();
 function toAsks() {                        // to the question that waits, with the keyboard too
   const box = document.getElementById("asks"), first = box.querySelector("textarea, button.btn");
   box.scrollIntoView({ block: "center", behavior: REDUCED ? "auto" : "smooth" });
@@ -981,14 +1181,14 @@ function toAsks() {                        // to the question that waits, with t
 }
 function clickAgent(name) {                // first click brings its loop into focus, the next opens it
   if (nav.level !== "fleet" || map.agent === name) return openAgent(name);
-  map.pin = name; render();
+  map.pin = name; map.run = ""; render();
 }
 
 function drawMap(all) {
   document.getElementById("mapCard").hidden = !all.length;
   if (!all.length) return;
   const W = mapBox.clientWidth, fx = (f) => 112 + f * (W - 128), col = (n, i) => fx((i + 0.5) / n);
-  const Y = { ask: 28, harness: 110, agents: 202, loop: 296, tools: 412 }, COLS = [0.14, 0.32, 0.5, 0.68, 0.86];
+  const COLS = [0.14, 0.32, 0.5, 0.68, 0.86];
   const runsText = (n) => n + (n === 1 ? " run" : " runs");
   map.seen.clear();
 
@@ -1002,101 +1202,222 @@ function drawMap(all) {
     f = cur && pool.includes(cur) && cur.status === "running" && quiet < 30 ? cur   // stay with a run while it works
       : pool.find((r) => r.asks.some((a) => a.open)) || pool.slice().reverse().find((r) => r.status === "running")
         || pool[pool.length - 1];
+    // A run the reader chose in the 3D scene stays in focus: the scene always gives it a seat.
+    const own = runs.get(map.run);
+    if (!own || !sceneOn || detail === "lite") map.run = "";
+    else if (nav.level === "fleet" || own.agent === nav.agent) f = own;
   }
   map.focus = f.id; map.agent = f.agent;
+
+  // Who works for whom: an agent whose run was started by a run of another agent sits under that agent.
+  const by = new Map(), boss = Object.create(null);
+  for (const r of all) { if (!by.has(r.agent)) by.set(r.agent, []); by.get(r.agent).push(r); }
+  for (const r of all) { const p = runs.get(r.parent); if (p && p.agent !== r.agent) boss[r.agent] = p.agent; }
+  const rootOf = (n) => { for (let i = 0; i < 8 && boss[n]; i++) n = boss[n]; return n; };
+  for (const n of by.keys()) if (boss[n] && boss[rootOf(n)]) delete boss[n];     // agents that only name each other stand on their own
+  const roots = [...by.keys()].filter((n) => !boss[n]), working = (n) => by.get(n).some((r) => r.status === "running");
+  const watched = watchedAll(all), sum = (list) => list.reduce((p, q) => p + q, 0);
+  const fit = Math.max(2, Math.floor((W - 128) / 176)), ROW = 84;
+  let top = roots.length > fit ? roots.slice(-(fit - 1)) : roots;
+  if (!top.includes(rootOf(f.agent))) top = [rootOf(f.agent), ...top.slice(1)];
+  // An agent's sub-agents in the order they are seated: those on one model together, then by when they began,
+  // each followed by its own sub-agents.
+  const under = (n) => [...by.keys()].filter((k) => boss[k] === n)
+    .sort((p, q) => modelOf(by.get(p)).localeCompare(modelOf(by.get(q))) || by.get(p)[0].t0 - by.get(q)[0].t0)
+    .flatMap((k) => [k, ...under(k)]);
+  // Each agent on the top row gets as much width as its sub-agents need, and they sit under it in up to three rows.
+  // Those that still do not fit are counted in "+N more": the one in focus, those at work and the newest keep their seats.
+  const lostRoots = roots.length - top.length, mine = new Map(top.map((n) => [n, under(n)]));
+  const widths = (rows) => top.map((n) => Math.max(1, Math.ceil(mine.get(n).length / rows)));
+  const latest = (n) => { const l = by.get(n); return l[l.length - 1].t0; };
+  let rows = 1, left = 0;
+  while (rows < 3 && sum(widths(rows)) + (lostRoots ? 1 : 0) > fit) rows++;
+  let share = widths(rows);
+  if (sum(share) + (lostRoots ? 1 : 0) > fit) {                 // still too many: a seat each, the rest of the width to whoever has most left over
+    share = top.map(() => 1);
+    for (let spare = fit - top.length - 1; spare > 0; spare--) {
+      const over = top.map((n, i) => mine.get(n).length - share[i] * rows);
+      share[over.indexOf(Math.max(...over))]++;
+    }
+    top.forEach((n, i) => {
+      const l = mine.get(n), cap = share[i] * rows;
+      const best = new Set(l.slice().sort((p, q) => (q === f.agent) - (p === f.agent) || working(q) - working(p) || latest(q) - latest(p)).slice(0, cap));
+      left += l.length - best.size; mine.set(n, l.filter((k) => best.has(k)));
+    });
+  }
+  const used = Math.max(0, ...top.map((n, i) => Math.ceil(mine.get(n).length / share[i])));    // rows of sub-agents in use
+  const units = sum(share) + (lostRoots || left ? 1 : 0), deep = used ? used * ROW + 10 : 0;
+  const cardW = Math.max(96, Math.min(240, Math.floor((W - 128) / units) - 14));              // a card is as wide as its seat allows
+  const Y = { ask: 28, harness: 110, agents: 206, kids: 300, loop: 304 + deep, tools: 420 + deep };
+  mapBox.style.height = 452 + deep + "px";
+  mapBands[2].style.height = 84 + deep + "px"; mapBands[3].style.top = 266 + deep + "px"; mapBands[4].style.top = 388 + deep + "px";
   document.getElementById("mapHint").textContent = "In focus: " + f.agent + ", \u201c" + short(f.task || f.id, 60)
     + "\u201d. Click an agent to see its loop; click it again, or a step, to open it.";
-  document.getElementById("mapStage").textContent = [...new Set(all.map((r) => r.env).filter(Boolean))].join(", ");
+  const envs = [...new Set(all.map((r) => r.env).filter(Boolean))].join(", ");
+  document.getElementById("mapStage").textContent = watched && envs ? "branch " + envs : envs;
 
   // layer 1: who asks
+  map.layer = 0;
   const H = [Math.round(fx(0.5)), Y.harness], from = Object.create(null);
   for (const r of all) if (!r.parent) from[source(r)] = (from[source(r)] || 0) + 1;
   Object.keys(SOURCES).filter((k) => from[k]).forEach((k, i, list) =>
-    mlink("s>h:" + k, down(mnode("src:" + k, col(list.length, i), Y.ask, "src", SOURCES[k], runsText(from[k])), H), ""));
+    mlink("s>h:" + k, down(mnode("src:" + k, col(list.length, i), Y.ask, "src", SOURCES[k],
+                                 k === "you" ? from[k] + (from[k] === 1 ? " prompt" : " prompts") : runsText(from[k])), H), ""));
 
-  // layer 2: the harness and its guards
-  const s = stats(all), flagged = all.filter((r) => failing(r).length).length;
-  const over = all.filter((r) => r.stop === "budget").length;
-  mnode("g:budget", fx(COLS[0]), Y.harness, "guard" + (over ? " warn" : ""), "Budget",
-        over ? over + " stopped" : "within limits");
-  mnode("g:approve", fx(COLS[1]), Y.harness, "guard" + (s.waiting ? " wait" : ""), "Approvals",
-        s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
-        toAsks);
-  mnode("harness", H[0], H[1], "core", "Harness", runsText(s.n) + ", " + s.tokens.toLocaleString() + " tokens",
-        () => { map.pin = ""; render(); }, "Harness: click to follow the work as it happens");
-  mnode("g:checks", fx(COLS[3]), Y.harness, "guard" + (flagged ? " warn" : ""), "Checks",
-        flagged ? runsText(flagged) + " flagged" : "nothing flagged");
-  mnode("g:trace", fx(COLS[4]), Y.harness, "guard", "Trace",
-        all.reduce((n, r) => n + r.events.length, 0).toLocaleString() + " events");
-
-  // layer 3: the agents
-  const names = [...new Set(all.map((r) => r.agent))], fit = Math.max(2, Math.floor((W - 128) / 122));
-  let shown = names.length > fit ? names.slice(-(fit - 1)) : names;
-  if (!shown.includes(f.agent)) shown = [f.agent, ...shown.slice(1)];
-  const cells = shown.length + (names.length > shown.length ? 1 : 0), pos = Object.create(null);
-  shown.forEach((name, i) => {
-    const list = all.filter((r) => r.agent === name), st = stats(list), v = verdict(list[list.length - 1]);
-    const kind = st.waiting ? "wait" : st.running ? "run" : v.kind;
-    pos[name] = mnode("a:" + name, col(cells, i), Y.agents, "ag " + kind + (name === f.agent ? " focus" : ""), name,
-      st.waiting ? "waiting for you" : st.running ? "running" : GLYPH[v.kind] + " " + runsText(st.n),
-      () => clickAgent(name), name + ": " + v.text);
-    mlink("h>a:" + name, down(H, pos[name]), st.running ? "live" : "");
-  });
-  if (cells > shown.length)
-    mnode("more:a", col(cells, cells - 1), Y.agents, "more", "+" + (names.length - shown.length) + " more", "all agents", openFleet);
-  for (const r of all) {                   // an agent that handed work to another
-    const p = runs.get(r.parent);
-    if (p && p.agent !== r.agent && pos[p.agent] && pos[r.agent])
-      mlink("call:" + p.agent + ">" + r.agent, dip(pos[p.agent], pos[r.agent], 40), "call");
+  // layer 2: the harness and its guards; or, for sessions read from a coding tool, that tool and the models in use
+  map.layer = 1;
+  const s = stats(all);
+  document.getElementById("mapHubName").textContent = watched ? "2 Tool" : "2 Harness";
+  document.getElementById("mapHubSub").textContent = watched ? "and the models in use" : "guards every step";
+  if (watched) {
+    const on = new Map();                                       // model -> the agents on it
+    for (const [name, list] of by) {
+      const m = modelOf(list) || "model not known yet", x = on.get(m) || { agents: [], working: 0 };
+      x.agents.push(name); x.working += working(name) ? 1 : 0; on.set(m, x);
+    }
+    const list = [...on].sort((p, q) => q[1].agents.length - p[1].agents.length || p[0].localeCompare(q[0])), offs = [-146, 146, -292, 292];
+    const pills = list.length > 4 ? list.slice(0, 3) : list;
+    if (map.model && !pills.some(([m]) => m === map.model)) map.model = "";
+    pills.forEach(([m, x], i) =>
+      mnode("m:" + m, H[0] + offs[i], Y.harness, "guard model" + hueOf(modelOf(by.get(x.agents[0]))) + (map.model === m ? " picked" : ""), mshort(m),
+            x.agents.length + (x.agents.length === 1 ? " agent" : " agents") + (x.working ? ", " + x.working + " working" : ""),
+            () => { map.model = map.model === m ? "" : m; render(); },
+            m + ": " + x.agents.join(", ") + ". Click to pick out the agents on this model; click again to show all."));
+    if (list.length > 4) mnode("more:m", H[0] + offs[3], Y.harness, "more", "+" + (list.length - 3) + " more", "models", openFleet,
+                               list.slice(3).map(([m, x]) => m + ": " + x.agents.join(", ")).join(". "));
+    const tools = [...new Set(all.map((r) => r.via))].join(", ");
+    mnode("harness", H[0], H[1], "core reader", tools, "sessions read here", () => { map.pin = ""; map.run = ""; map.model = ""; render(); },
+          tools + ": read from its session files. Nothing is held or checked here. Click to follow the work as it happens");
+  } else {
+    map.model = "";
+    const flagged = all.filter((r) => failing(r).length).length, over = all.filter((r) => r.stop === "budget").length;
+    const capped = all.some((r) => ["max_steps", "max_tokens", "max_seconds", "max_dollars"].some((k) => r.limits && r.limits[k]));
+    mnode("g:budget", fx(COLS[0]), Y.harness, "guard" + (over ? " warn" : ""), "Limits",
+          over ? over + " stopped at a limit" : capped ? "none reached" : "none set", null,
+          "Limits on turns, time, tokens and money. They are set with budget= where an agent is made.");
+    mnode("g:approve", fx(COLS[1]), Y.harness, "guard" + (s.waiting ? " wait" : ""), "Approvals",
+          s.waiting ? s.waiting + " waiting for you" : all.reduce((n, r) => n + r.asks.length, 0) + " asked",
+          toAsks);
+    mnode("harness", H[0], H[1], "core", "Harness", runsText(s.n) + ", " + s.tokens.toLocaleString() + " tokens",
+          () => { map.pin = ""; map.run = ""; render(); }, "Harness: click to follow the work as it happens");
+    mnode("g:checks", fx(COLS[3]), Y.harness, "guard" + (flagged ? " warn" : ""), "Checks",
+          flagged ? runsText(flagged) + " flagged" : "nothing flagged");
+    mnode("g:trace", fx(COLS[4]), Y.harness, "guard", "Trace",
+          all.reduce((n, r) => n + r.events.length, 0).toLocaleString() + " events");
   }
 
-  // layer 4: the loop of the run in focus
-  const L = f.limits || {}, LOOP = ["model", "gate", "tool", "checks", "answer"], lp = {};
+  // layer 3: the agents, as a tree. Each says what it is doing now and which model it is on.
+  map.layer = 2;
+  map.up = Object.create(null);            // the link an agent's events travel along: from the hub, or into its caller's group
+  const pos = Object.create(null), half = Object.create(null);
+  // A harness whose agents all share one model need not say it on every card; a coding tool's agents always say theirs.
+  const oneModel = !watched && new Set([...by.values()].map(modelOf)).size <= 1;
+  const agentNode = (name, x, y) => {
+    const list = by.get(name), st = stats(list), v = verdict(list[list.length - 1]), model = modelOf(list);
+    const kind = st.waiting ? "wait" : st.running ? "run" : v.kind;
+    const live = list.slice().reverse().find((r) => r.status === "running"), doing = live && live.rows[live.rows.length - 1];
+    const sub = st.waiting ? "waiting for you" : st.running ? (doing ? doing.text.replace(/^Running /, "") : "running")
+              : v.kind === "good" && st.n === 1 ? GLYPH.good + " done" : GLYPH[v.kind] + " " + runsText(st.n);
+    pos[name] = mnode("a:" + name, x, y, "ag " + kind + (name === f.agent ? " focus" : "") + (map.model && (model || "model not known yet") !== map.model ? " off" : "")
+        + (oneModel ? "" : hueOf(model)), name, sub, () => clickAgent(name),
+      name + (model ? ", on " + model : "") + ": " + (st.running ? sub : v.text) + (boss[name] ? ". Started by " + boss[name] + "." : ""),
+      oneModel ? "" : mshort(model));
+    const el = map.nodes.get("a:" + name);
+    el.style.width = cardW + "px";
+    half[name] = (el.offsetHeight || 58) / 2;                   // a name may take two lines
+  };
+  let u = 0;
+  top.forEach((name, i) => {
+    const kids = mine.get(name), x0 = fx(u / units) + 3, x1 = fx((u + share[i]) / units) - 3, cx = fx((u + share[i] / 2) / units);
+    agentNode(name, cx, Y.agents);
+    map.nodes.get("a:" + name).style.width = Math.max(cardW, Math.min(320, x1 - x0 - 8)) + "px";
+    map.up[name] = "h>a:" + name;
+    mlink("h>a:" + name, down(H, pos[name], 20, half[name]), working(name) ? "live" : "");
+    kids.forEach((k, j) => {
+      agentNode(k, fx((u + j % share[i] + 0.5) / units), Y.kids + ROW * Math.floor(j / share[i]));
+      map.up[k] = "kids:" + name;
+    });
+    if (kids.length) {                     // one frame round its sub-agents and one link into it: a line to each would cross the others
+      const y0 = Y.kids - 43, y1 = Y.kids + ROW * (Math.ceil(kids.length / share[i]) - 1) + 43, q = 10;
+      mlink("group:" + name, "M" + (x0 + q) + " " + y0 + "H" + (x1 - q) + "Q" + x1 + " " + y0 + "," + x1 + " " + (y0 + q) + "V" + (y1 - q)
+        + "Q" + x1 + " " + y1 + "," + (x1 - q) + " " + y1 + "H" + (x0 + q) + "Q" + x0 + " " + y1 + "," + x0 + " " + (y1 - q) + "V" + (y0 + q)
+        + "Q" + x0 + " " + y0 + "," + (x0 + q) + " " + y0 + "Z", "group");
+      mlink("kids:" + name, "M" + Math.round(cx) + " " + Math.round(Y.agents + half[name]) + "V" + y0, kids.some(working) ? "live" : "call");
+    }
+    for (const k of kids) {                // a sub-agent's own sub-agent: a short link when it sits right beside or right under it
+      const p = pos[boss[k]], c = pos[k];
+      if (boss[k] === name || !p) continue;
+      if (p[1] === c[1] && c[0] > p[0] && c[0] - p[0] < cardW + 40)
+        mlink("call:" + boss[k] + ">" + k, "M" + (p[0] + cardW / 2) + " " + p[1] + "H" + (c[0] - cardW / 2), "call");
+      else if (p[0] === c[0] && c[1] - p[1] === ROW) mlink("call:" + boss[k] + ">" + k, down(p, c, half[boss[k]], half[k]), "call");
+    }
+    u += share[i];
+  });
+  if (lostRoots) mnode("more:a", fx((units - 0.5) / units), Y.agents, "more", "+" + lostRoots + " more", "all agents", openFleet);
+  if (left) mnode("more:k", fx((units - 0.5) / units), Y.kids, "more", "+" + left + " more",
+                  left === 1 ? "sub-agent" : "sub-agents", openFleet, "Sub-agents that do not fit here. Click for all agents; the timeline has a lane for each.");
+
+  // layer 4: the loop of the run in focus. A coding tool's session says nothing of a gate or of checks, so none is drawn for it.
+  map.layer = 3;
+  document.getElementById("mapLoopOf").textContent = "of " + short(f.agent, 44);
+  const L = f.limits || {}, LOOP = f.via ? ["model", "tool", "answer"] : ["model", "gate", "tool", "checks", "answer"], lp = {};
+  const places = f.via ? [COLS[1], COLS[2], COLS[3]] : COLS, turns = f.via ? "tool" : "checks";   // turns: the last step before it goes round again
+  map.alias = f.via ? { "loop:model>gate": "loop:model>tool", "loop:model>checks": "loop:model>answer" } : {};
   const busy = f.queue.find((q) => q.state === "running"), bad = failing(f).length;
   const ask = (f.asks.find((a) => a.open) || {}).kind;        // an approval waits at the gate, a correction at the checks
   const held = ask === "approval" ? "gate" : ask ? "checks" : "";
-  const subs = { model: f.model || "proposes the next action", gate: held === "gate" ? "waiting for you" : "risk and approval",
+  const subs = { model: mshort(f.model) || "proposes the next action", gate: held === "gate" ? "waiting for you" : "risk and approval",
                  tool: busy ? busy.tool : "the action runs",
                  checks: held === "checks" ? "waiting for you" : bad ? bad + " flagged" : "output and checks",
                  answer: f.status === "running" ? "not yet" : verdict(f).text };
   LOOP.forEach((key, i) => {
-    const here = held ? held === key : f.stage === key;
+    const here = held ? held === key : f.stage === key || (f.via && ((f.stage === "gate" && key === "tool") || (f.stage === "checks" && key === "model")));
     const cls = here && f.status === "running" ? (held ? " wait" : " active")
               : here && f.status === "degraded" ? " bad" : key === "answer" && f.status === "ok" ? " good" : "";
     const sub = here && f.status === "degraded" ? "stopped here"
               : here && f.status === "running" && !held ? "now: " + subs[key] : subs[key];
-    lp[key] = mnode("loop:" + key, fx(COLS[i]), Y.loop, "step" + cls, STAGES.find((x) => x[0] === key)[1], sub,
+    lp[key] = mnode("loop:" + key, fx(places[i]), Y.loop, "step" + cls, STAGES.find((x) => x[0] === key)[1], sub,
                     () => openRun(f.id), STAGES.find((x) => x[0] === key)[2] + ": " + sub);
     map.nodes.get("loop:" + key).toggleAttribute("aria-current", here && f.status !== "ok");
     if (i) mlink("loop:" + LOOP[i - 1] + ">" + key,
                  "M" + (lp[LOOP[i - 1]][0] + 56) + " " + Y.loop + "L" + (lp[key][0] - 57) + " " + Y.loop, "flow");
   });
-  mlink("a>loop", down(pos[f.agent], lp.model), f.status === "running" ? "live" : "focus");
-  mlink("loop:back", dip(lp.checks, lp.model, 54), "flow");
-  mnode("loop:turn", (lp.model[0] + lp.checks[0]) / 2, Y.loop + 45, "turnlabel",
-        !f.steps ? "not started" : "back to Model: turn "
+  // an answer needs no tool: it goes from the model over the steps between to the checks, or where there are none to the answer
+  const over = f.via ? lp.answer : lp.checks;
+  mlink("loop:model>" + (f.via ? "answer" : "checks"), "M" + lp.model[0] + " " + (Y.loop - 21) + "C" + lp.model[0] + " " + (Y.loop - 46) + ","
+        + over[0] + " " + (Y.loop - 46) + "," + over[0] + " " + (Y.loop - 21), "skip");
+  // From the agent in focus to its loop, where nothing sits between them. Where rows of sub-agents do, no line is drawn
+  // through or round them: the band says whose loop it is, and the agent is marked.
+  const fp = pos[f.agent];
+  if (fp[1] >= Y.agents + deep) mlink("a>loop", down(fp, lp.model, half[f.agent]), "tie");
+  mlink("loop:back", dip(lp[turns], lp.model, 54), "flow");
+  mnode("loop:turn", (lp.model[0] + lp[turns][0]) / 2, Y.loop + 45, "turnlabel",
+        !f.steps ? "not started" : (lp[turns][0] - lp.model[0] < 300 ? "turn " : "back to Model: turn ")
           + (L.max_steps ? Math.min(f.steps, L.max_steps) + " of at most " + L.max_steps : f.steps), "");
 
-  // layer 5: its tools, and the agents it handed work to
-  const kids = all.filter((r) => r.parent === f.id), tools = toolsOf([f]);
+  // layer 5: its tools. The agents it handed work to are in layer 3, under their caller.
+  map.layer = 4;
+  document.getElementById("mapToolsSub").textContent = f.via ? "it has used" : "used and allowed";
+  const tools = toolsOf([f]);
   const tfit = Math.max(2, Math.floor((W - 128) / 116));
-  let items = [...tools.filter((t) => t.calls), ...kids, ...tools.filter((t) => !t.calls)];
-  if (items.length <= tfit) items = [...tools, ...kids];      // when all fit, keep the order they were given in
+  let items = [...tools.filter((t) => t.calls), ...tools.filter((t) => !t.calls)];
+  if (items.length <= tfit) items = tools;                    // when all fit, keep the order they were given in
   const extra = items.length - tfit > 0 ? items.length - tfit + 1 : 0;
   if (extra) items = items.slice(0, tfit - 1);
   const slots = items.length + (extra ? 1 : 0);
   items.forEach((it, i) => {
     const x = col(slots, i);
-    if (it.id) {                           // a run this run started
-      mnode("kid:" + it.id, x, Y.tools, "ag " + verdict(it).kind, it.agent, GLYPH[verdict(it).kind] + " handed work", () => openRun(it.id),
-            it.agent + ": " + short(it.task, 80));
-      return mlink("loop>k:" + it.id, down(lp.tool, [Math.round(x), Y.tools]), "call");
-    }
     const q = f.queue.find((c) => c.tool === it.name && !FINAL.has(c.state)), used = it.calls || q;
-    mnode("t:" + it.name, x, Y.tools, (used ? it.risk + " used" : "unused")
-            + (q && q.state === "running" ? " active" : q && q.state === "approval" ? " wait" : ""), it.name,
-          it.calls ? it.risk + ", used " + it.calls + "\u00d7" : q ? it.risk + ", asked for" : "not used",
-          () => openRun(f.id), it.name + " (" + it.risk + (used ? ")" : "): allowed, not used"));
+    const live = q && q.state === "running" ? " active" : q && q.state === "approval" ? " wait" : "";
+    if (f.via)                             // its risk is a guess from its name: only what cannot be undone is marked
+      mnode("t:" + it.name, x, Y.tools, (it.risk === "irreversible" ? "irreversible " : "") + "used" + live, it.name,
+            "used " + it.calls + "\u00d7" + (it.risk === "irreversible" ? ", not undoable" : ""), () => openRun(f.id),
+            it.name + ": used " + it.calls + (it.calls === 1 ? " time" : " times") + " in this run"
+              + (it.risk === "irreversible" ? ". It pushed, published, deployed or deleted something, which cannot be undone." : ""));
+    else
+      mnode("t:" + it.name, x, Y.tools, (used ? it.risk + " used" : "unused") + live, it.name,
+            it.calls ? it.risk + ", used " + it.calls + "\u00d7" : q ? it.risk + ", asked for" : "not used",
+            () => openRun(f.id), it.name + " (" + it.risk + (used ? ")" : "): allowed, not used"));
     mlink("loop>t:" + it.name, down(lp.tool, [Math.round(x), Y.tools]), used ? "used" : "unused");
   });
   if (extra) mnode("more:t", col(slots, slots - 1), Y.tools, "more", "+" + extra + " more", "open the run", () => openRun(f.id));
@@ -1107,7 +1428,8 @@ function drawMap(all) {
   }
   if (lost) map.nodes.get("a:" + f.agent).focus();
   for (const [key, p] of map.links) if (!map.seen.has("L" + key)) { p.remove(); map.links.delete(key); map.d.delete(key); }
-  for (const [key, back] of map.todo.splice(0)) travel(key, back);
+  if (!map.opened) openMap(H);
+  flowKick();
 }
 
 function render() {
@@ -1117,13 +1439,17 @@ function render() {
   const held = active.dataset.key;                                                 // and the focus
   const all = order.map((id) => runs.get(id));
   const s = stats(all), stat = (big, label) => h("div", {}, h("b", {}, big), h("span", {}, label));
-  document.getElementById("totals").replaceChildren(...(all.length ? [
+  const models = new Set(all.map((x) => x.model).filter(Boolean)).size;
+  document.getElementById("totals").replaceChildren(...(!all.length ? [] : watchedAll(all) ? [
+    stat(String(new Set(all.map((x) => x.agent)).size), "agents"), stat(String(models), models === 1 ? "model" : "models"),
+    stat(String(s.n), s.n === 1 ? "run" : "runs"), stat(String(s.running), "working now"), stat(s.tokens.toLocaleString(), "tokens used"),
+  ] : [
     stat(String(new Set(all.map((x) => x.agent)).size), "agents"), stat(String(s.n), "runs"),
     stat(String(s.running), "running now"), stat(String(s.early), "stopped early"),
     stat(s.tokens.toLocaleString(), "tokens used"), stat(money(s.dollars), "spent"),
     stat(String(s.waiting), "waiting for you"),
-  ] : []));
-  document.body.className = detail + " view-" + who;
+  ]));
+  document.body.className = detail + " view-" + who + (flow.paused ? " still" : "");      // a page redrawn stays paused
   document.getElementById("sceneBtn").hidden = detail === "lite";
   document.getElementById("asks").replaceChildren(askCard(all) || "");
 
@@ -1197,7 +1523,8 @@ function showScene() {
   slot.hidden = !on;
   if (on && !sceneLoaded) {
     sceneLoaded = true;
-    document.head.append(h("script", { src: "scene.js" + location.search }));
+    // the wheel, the timeline and the steps first, then the other pictures, which stand on it
+    document.head.append(h("script", { src: "scene.js" + location.search, onload: () => document.head.append(h("script", { src: "figures.js" + location.search })) }));
   }
   drawSoon();
 }
@@ -1213,9 +1540,9 @@ addEventListener("resize", () => { if (!queued) { queued = true; requestAnimatio
     render();
   });
   detailBox.addEventListener("change", () => {
-    detail = detailBox.value; saved("sarathi.detail", BASE + ":" + detail); showScene(); render();
+    detail = detailBox.value; saved("sarathi.detail", BASE + ":" + detail); motionShow(); showScene(); render();
   });
-  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); });
+  document.getElementById("sceneBtn").addEventListener("click", () => { sceneOn = !sceneOn; showScene(); render(); });
   showScene();
 })();
 
@@ -1241,9 +1568,12 @@ addEventListener("resize", () => { if (!queued) { queued = true; requestAnimatio
   });
 })();
 
+// The history comes as one compressed download and is applied in one pass; the stream then
+// carries only what is new. If that download fails, the stream sends everything, as before.
 let lastId = -1;
+const query = (more) => (location.search ? location.search + "&" : "?") + more;
 function connect() {
-  const es = new EventSource("events" + location.search);
+  const es = new EventSource("events" + query("from=" + (lastId + 1)));
   const conn = document.getElementById("conn"), text = document.getElementById("connText");
   es.onopen = () => { conn.classList.add("on"); text.textContent = "Live"; };
   es.onerror = () => { conn.classList.remove("on"); text.textContent = "Reconnecting"; };
@@ -1254,7 +1584,15 @@ function connect() {
     try { onEvent(JSON.parse(m.data)); } catch (err) { /* skip a malformed event */ }
   };
 }
-connect();
+fetch("snapshot.json" + query("ids=1"))
+  .then((res) => res.ok ? res.json() : Promise.reject(res.status))
+  .then((past) => {
+    lastId = past.base + past.events.length - 1;      // set first: the stream must not send these again
+    for (const e of past.events) { try { onEvent(e); } catch (err) { /* skip a malformed event */ } }
+    flow.live = true;                                 // from here on, what the stream sends is happening now
+  })
+  .catch(() => {})
+  .then(connect);
 </script>
 </body>
 </html>

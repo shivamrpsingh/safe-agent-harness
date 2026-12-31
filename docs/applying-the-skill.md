@@ -13,7 +13,7 @@ Library: `pip install safe-agent-harness`, then `import safe_agent_harness as sa
 
 ## One-command setup
 
-Run this in the root of the repo where you are building an agent. It installs the Sarathi skill, its 9 slash commands, and the editor rules. Running it again is safe: if the `<!-- sarathi -->` marker is already in `CLAUDE.md` or `AGENTS.md`, that file is left as it is.
+Run this in the root of the repo where you are building an agent. It installs the Sarathi skill, its 11 slash commands, and the editor rules. Running it again is safe: if the `<!-- sarathi -->` marker is already in `CLAUDE.md` or `AGENTS.md`, that file is left as it is.
 
 Right after this repo is on GitHub:
 
@@ -27,9 +27,9 @@ After a PyPI release, the short form is `uvx safe-agent-harness init`.
 
 | Flag | What it writes |
 |---|---|
-| `--cursor` | `skills/sarathi/`, `.cursor/rules/sarathi.mdc`, `.cursor/commands/` (9 files) |
-| `--claude` | `.claude/skills/sarathi/`, `.claude/commands/` (9 files), a marked block in `CLAUDE.md` |
-| `--agents` | `skills/sarathi/`, a marked block in `AGENTS.md` (Codex, Copilot, Windsurf, Gemini CLI) |
+| `--cursor` | `.agents/skills/sarathi/`, `.cursor/rules/sarathi.mdc`, `.cursor/commands/` (11 files) |
+| `--claude` | `.claude/skills/sarathi/`, `.claude/rules/sarathi.md` (loads only for agent files), `.claude/commands/` (11 files), a marked block in `CLAUDE.md` (a new one imports an `AGENTS.md` you already have) |
+| `--agents` | `.agents/skills/sarathi/`, a marked block in `AGENTS.md` (Codex, Copilot, Windsurf, Gemini CLI) |
 | `--all` | All three |
 
 `--path` points at a repo root other than the current directory. With no flag and a terminal, `init` asks which tools you use. With no flag and no terminal, it exits and tells you to pass a flag.

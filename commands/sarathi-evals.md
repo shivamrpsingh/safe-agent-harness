@@ -20,6 +20,20 @@ Use the sarathi skill, route P10.
 
 Build evals for: $ARGUMENTS
 
-Write 30 EvalCases (18 normal, 6 edge, 6 adversarial covering injection, bad args,
-budget exhaustion, and PII), using FakeModel scripts for harness behavior. Call
-run_evals(threshold=0.95) and add a CI step that fails below it.
+Ask me first, if I have not said: which decision is this suite for (every commit, a model or
+prompt change, or a release), and which outcome in the business counts as success?
+
+Write two suites, because one cannot do the job of the other:
+
+1. **Guards**, for every commit. FakeModel scripts: injection, bad arguments, budget, private
+   data, denied approvals. Fast and free. A scripted model answers the same whatever the prompt
+   says, so a pass here says nothing about the prompt or the model.
+2. **Behaviour**, before a model or prompt change and before a release. The real model. At least
+   20 cases, mixed as real traffic is mixed, plus the rare kinds that hurt most. Check the final
+   state or a fact in the answer, not the wording. Each case needs a known right answer that
+   passes. Tag every case (normal, edge, adversarial, privacy, sources) and set max_cost= and
+   max_seconds=. Tell me what one run costs before you start it.
+
+Gate the guards with run_evals(threshold=1.0) in CI. For a change, run the behaviour cases three
+times on the old and the new version and use compare_evals(old, new): "cannot tell" is not a pass.
+Show me the "not measured" line of the summary and say whether it matters here.

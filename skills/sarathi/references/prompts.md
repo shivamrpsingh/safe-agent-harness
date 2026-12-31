@@ -65,7 +65,7 @@ Move RateLimiter and SessionMemory to Redis. Show how to test the kill switch.
 ```
 Using sarathi P8, add output validation to Harness.run().
 Output format: <schema or description>. Must redact: <PII types / secrets>.
-On failure: retry once, then degrade().
+On a wrong format: verify_retries=1, so the exact error goes back once. On a leaked secret: stop.
 ```
 
 ## 8. Wire observability (P9)
@@ -79,10 +79,11 @@ LangSmith / OpenTelemetry>, and tee it to a LiveView for local runs. Add alerts 
 ## 9. Build the eval suite (P10)
 
 ```
-Using sarathi P10, create an eval suite for this agent with
-30 cases: 18 normal, 6 edge, 6 adversarial (injection, out-of-scope, budget
-exhaustion). Use EvalCase, run_evals, and FakeModel. Add a CI job that
-blocks merge below <N>% pass rate.
+Using sarathi P10, create two eval suites for this agent. Guards: FakeModel
+scripts for injection, bad arguments, budget and private data, on every commit.
+Behaviour: at least 20 cases on the real model, mixed like real traffic, each with
+a known right answer, run three times before a model or prompt change and
+judged with compare_evals. The decision it is for: <commit, change, release>.
 ```
 
 ## 10. Review a PR (all)
@@ -98,8 +99,8 @@ each with the file, line, pointer number, and a concrete fix.
 ```
 Using sarathi P9, here is the trace for run <trace_id>:
 <paste JSON events>
-Explain what happened step by step, identify the root cause, and propose a
-code-level harness rule (not a prompt change) that prevents it.
+Explain what happened step by step. Then say which layer failed first: a tool, retrieval,
+an invented answer, the prompt, or the model. Fix that layer, and add a case that reproduces it.
 ```
 
 ## 12. Audit an existing agent (all)

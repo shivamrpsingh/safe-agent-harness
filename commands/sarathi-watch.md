@@ -1,6 +1,7 @@
 ---
 description: Open a live page that shows an agent run step by step. Use to see, debug, or demo what an agent is doing.
 argument-hint: "[on | off | path to the agent; default plays the built-in demo]"
+disable-model-invocation: true
 ---
 What I typed after the command: "$ARGUMENTS"
 
@@ -36,8 +37,16 @@ one thing each) and tell me the settings it prints. `--eval full` costs tokens: 
 The page opens on all agents. Click an agent for its runs and tools, and a run for its loop,
 turn by turn. "View as" suits it to an operator, a developer, or a product manager.
 
-If no agent is named, run `safe-agent-harness watch` and give me the address it prints. It
-plays six demo runs and needs no API key.
+If no agent is named, run `safe-agent-harness watch` and give me the address it prints. In a
+repository where Claude Code is used it shows those sessions: each session and sub-agent as
+an agent, each prompt as a run, each file read, edit and command as a step. It reads the
+session files in place and saves and sends nothing. Where there are none it plays a
+scripted demo, which needs no API key; `--demo story` asks for the demo, and `--demo endings`
+for one run of each way a run can end.
+
+If I ask for the terminal, or say the page is too heavy, use `safe-agent-harness watch --term`
+(with a trace file to follow an agent). It shows one lane for each run on a shared clock and
+needs no browser. Tell me that approving an action is still done on the page or by the approver.
 
 For an agent in this repo, add a `LiveView` to its tracer, start the agent, and give me the
 address:

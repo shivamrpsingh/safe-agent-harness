@@ -271,6 +271,14 @@ def test_on_another_address_every_request_needs_the_token():
         assert e.value.code == 403
         with urllib.request.urlopen(base + "snapshot.json?token=" + v.token, timeout=5) as r:
             assert r.status == 200
+        # the two calls the page makes on load carry the token with their own parameter
+        for path in ("snapshot.json?ids=1", "events?once=1&from=0"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + path, timeout=5)
+            assert e.value.code == 403
+        for path in (f"snapshot.json?token={v.token}&ids=1", f"events?token={v.token}&once=1&from=0"):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                assert r.status == 200
     finally:
         v.close()
 
@@ -565,7 +573,7 @@ def test_the_older_demo_runs_are_judged_as_their_names_say():
 
     v = LiveView()
     v.review_after = True
-    results = run_demo(v, delay=0)
+    results = run_demo(v, delay=0, demo="endings")
     by_run: dict = {}                       # a run passes when every check after it does
     for e in v.events:
         if e["event"] == "eval" and e["where"] == "after":
