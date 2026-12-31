@@ -81,6 +81,8 @@ class AnthropicClient:
     effort:       "low" | "medium" | "high" | "xhigh" | "max"; sent as output_config.effort.
     cache_system: mark the system prompt for prompt caching (it is the stable prefix).
     fallbacks:    "default" turns on the server-side refusal fallback (beta endpoint).
+    params:       any other request field, sent as given. For output held to a JSON schema:
+                  {"output_config": {"format": {"type": "json_schema", "schema": {...}}}}.
     A refusal that survives raises ModelRefused, so the harness tries its next model.
     Thinking blocks come back in "raw" and are sent back unchanged on the next turn. A turn
     written by another provider's model is rebuilt from its text and tool calls.
@@ -88,12 +90,13 @@ class AnthropicClient:
 
     def __init__(self, model: str, max_tokens: int = 1024, client: Any = None, *,
                  effort: str | None = None, cache_system: bool = False,
-                 fallbacks: str | None = None):
+                 fallbacks: str | None = None, params: dict | None = None):
         if client is None:
             import anthropic
             client = anthropic.Anthropic()
         self.client, self.name, self.max_tokens = client, model, max_tokens
         self.effort, self.cache_system, self.fallbacks = effort, cache_system, fallbacks
+        self.params = dict(params or {})
 
     api = "anthropic"
 
@@ -124,9 +127,12 @@ class AnthropicClient:
                                  "cache_control": {"type": "ephemeral"}}]
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
+        for name, value in self.params.items():     # effort and a schema share output_config
+            kwargs[name] = ({**kwargs[name], **value} if name == "output_config"
+                            and name in kwargs else value)
         if self.fallbacks:
-            resp = self.client.beta.messages.create(**kwargs, betas=[FALLBACK_BETA],
-                                                    fallbacks=self.fallbacks)
+            kwargs["betas"] = [FALLBACK_BETA, *kwargs.get("betas", [])]
+            resp = self.client.beta.messages.create(**kwargs, fallbacks=self.fallbacks)
         else:
             resp = self.client.messages.create(**kwargs)
         if _field(resp, "stop_reason") == "refusal":
@@ -141,7 +147,7 @@ class AnthropicClient:
         write = _field(usage, "cache_creation_input_tokens", 0) or 0
         served = _field(resp, "model", None) or self.name  # a fallback model bills at its rate
         return {"text": text, "tool_calls": calls, "raw": resp.content,
-                "stop": _field(resp, "stop_reason"),    # "max_tokens" ends the run as truncated
+                "stop": _field(resp, "stop_reason"),    # core.UNFINISHED says which are not whole
                 "tokens": incoming + outgoing + read + write,
                 "dollars": _price(served, incoming, outgoing, read, write), "gpu_minutes": 0.0}
 
@@ -419,6 +425,7 @@ class OllamaClient:
         return {
             "text": _field(message, "content", "") or "",
             "tool_calls": calls,
+            "stop": _field(resp, "done_reason"),    # "length": cut off at num_predict or the context
             "tokens": tokens,
             "dollars": gpu_minutes * self.dollars_per_minute,
             "gpu_minutes": gpu_minutes,

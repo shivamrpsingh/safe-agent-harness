@@ -288,6 +288,11 @@ class MemoryStore:
 # ---------------------------------------------------------------- task record
 class _Fact(BaseModel):
     fact: str = Field(min_length=1, max_length=500)
+    source: str = Field("", max_length=300, description=(
+        "Where it can be checked: file and line, command, or page."))
+    as_of: str = Field("", max_length=40, description=(
+        "The commit or date the source is from. Two sources that disagree may both be right "
+        "at different times: record both."))
 
 
 class _Rejected(BaseModel):
@@ -314,6 +319,7 @@ class TaskRecord:
         self.path = Path(path)
         self.phase: str = ""
         self.confirmed: list[str] = []
+        self.sources: dict[str, str] = {}       # where a confirmed fact can be checked
         self.rejected: list[dict] = []
         self.next: list[str] = []
         self.unverified: list[str] = []
@@ -321,6 +327,7 @@ class TaskRecord:
             data = json.loads(_read(self.path))
             self.phase = data.get("phase", "")
             self.confirmed = list(data.get("confirmed") or [])
+            self.sources = dict(data.get("sources") or {})
             self.rejected = list(data.get("rejected") or [])
             self.next = list(data.get("next") or [])
             self.unverified = list(data.get("unverified") or [])
@@ -329,7 +336,7 @@ class TaskRecord:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         _write(tmp, json.dumps({"phase": self.phase, "confirmed": self.confirmed,
-                                "rejected": self.rejected, "next": self.next,
+                                "sources": self.sources, "rejected": self.rejected, "next": self.next,
                                 "unverified": self.unverified, "updated": _now()}, indent=2))
         tmp.replace(self.path)
 
@@ -337,7 +344,9 @@ class TaskRecord:
         self.phase = phase
         self._save()
 
-    def confirm(self, fact: str) -> None:
+    def confirm(self, fact: str, source: str = "", as_of: str = "") -> None:
+        if source or as_of:
+            self.sources[fact] = ", ".join(filter(None, (source, as_of and f"as of {as_of}")))
         if fact not in self.confirmed:
             self.confirmed.append(fact)
         if fact in self.unverified:
@@ -367,7 +376,9 @@ class TaskRecord:
         if self.phase:
             lines.append(f"Phase: {self.phase}")
         if self.confirmed:
-            lines += ["Confirmed:"] + [f"- {f}" for f in self.confirmed]
+            lines += ["Confirmed:"] + [
+                f"- {f}" + (f" ({self.sources[f]})" if f in self.sources else "")
+                for f in self.confirmed]
         if self.rejected:
             lines += ["Rejected, do not retry without new evidence:"]
             lines += [f"- {r['hypothesis']} (evidence: {r['evidence']})" for r in self.rejected]
@@ -380,7 +391,7 @@ class TaskRecord:
     def tools(self) -> list[Tool]:
         """Tools that let the agent keep the record. All are reversible writes."""
         def confirmed(a: _Fact) -> str:
-            self.confirm(a.fact)
+            self.confirm(a.fact, a.source, a.as_of)
             return "recorded"
 
         def rejected(a: _Rejected) -> str:
@@ -396,7 +407,7 @@ class TaskRecord:
             return "recorded"
 
         return [
-            Tool("note_confirmed", "Record a fact you have confirmed with evidence.", _Fact,
+            Tool("note_confirmed", "Record a fact you have confirmed, and where it can be checked.", _Fact,
                  confirmed, Risk.WRITE),
             Tool("note_rejected", "Record a hypothesis you ruled out, and the evidence.",
                  _Rejected, rejected, Risk.WRITE),

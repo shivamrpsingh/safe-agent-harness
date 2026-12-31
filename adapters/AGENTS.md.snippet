@@ -4,8 +4,8 @@ For work on LLM agents, tools, function calling, MCP servers, agent loops, sandb
 prompt injection, limits, approvals, PII in outputs, evals, or deploying and running an agent
 in production:
 
-- Read `skills/sarathi/SKILL.md` and follow its routing table.
-- Load only the needed sections of `skills/sarathi/references/pointers.md`.
+- Read `.agents/skills/sarathi/SKILL.md` and follow its routing table.
+- Load only the needed sections of `.agents/skills/sarathi/references/pointers.md`.
 - Build with the `safe_agent_harness` library; don't reimplement it.
 - Hard rules: no admin creds for agents; irreversible actions need an approver (default deny);
   generated code only in the Docker sandbox; no secrets in prompts or traces; tool output is

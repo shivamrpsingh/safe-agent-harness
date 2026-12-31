@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .core import FailureLog, Harness, MemorySink, Tracer
 
@@ -42,6 +43,15 @@ class EvalReport:
     def pass_rate(self) -> float:
         return sum(r.passed for r in self.results) / len(self.results) if self.results else 0.0
 
+    def by_tag(self) -> dict[str, tuple[int, int]]:
+        """Passed and total for each tag. One overall rate hides a kind of case that fails."""
+        groups: dict[str, tuple[int, int]] = {}
+        for r in self.results:
+            for tag in r.tags:
+                passed, total = groups.get(tag, (0, 0))
+                groups[tag] = passed + r.passed, total + 1
+        return dict(sorted(groups.items()))
+
     def failed(self) -> list[EvalResult]:
         return [r for r in self.results if not r.passed]
 
@@ -60,6 +70,7 @@ class EvalReport:
                 line += f"  [{r.steps} steps, ${r.cost:.2f}, {r.seconds:.2f}s, {r.stop_reason}]"
             lines.append(line)
         t = self.totals()
+        lines += [f"{tag}: {p}/{n}" for tag, (p, n) in self.by_tag().items()]
         lines.append(f"pass rate: {self.pass_rate:.0%} ({t['passed']}/{t['cases']})")
         lines.append(f"total: {t['steps']} steps, ${t['cost']:.2f}, {t['seconds']:.2f}s")
         return "\n".join(lines)
@@ -67,11 +78,13 @@ class EvalReport:
 
 def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
               cases: list[EvalCase], threshold: float | None = None,
-              sink: Callable[[str], None] | None = None) -> EvalReport:
+              sink: Callable[[str], None] | None = None,
+              min_by_tag: dict[str, float] | None = None) -> EvalReport:
     """make_harness(case, tracer) must return a fresh Harness wired to `tracer`.
 
     If threshold is set and the pass rate is below it, raises AssertionError
-    (useful as a CI gate). Pass a `LiveView` as `sink` to watch the suite: every event goes
+    (useful as a CI gate). `min_by_tag={"migration": 1.0}` does the same for one kind of
+    case, and fails when there is no such case. Pass a `LiveView` as `sink` to watch the suite: every event goes
     to it, and each run gets an "sdlc" check that says whether its case passed. A case that
     expects a stop then reads as passed, not as a failure.
     """
@@ -106,7 +119,26 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
     if threshold is not None and report.pass_rate < threshold:
         raise AssertionError(f"eval pass rate {report.pass_rate:.0%} below {threshold:.0%}\n"
                              + report.summary())
+    groups = report.by_tag()
+    for tag, least in (min_by_tag or {}).items():
+        passed, total = groups.get(tag, (0, 0))
+        if not total or passed / total < least:
+            raise AssertionError(f"eval cases tagged '{tag}': {passed}/{total} passed, "
+                                 f"{least:.0%} needed\n" + report.summary())
     return report
+
+
+def stratified_sample(items: list, key: Callable[[Any], Any], per_group: int,
+                      seed: int = 0) -> list:
+    """The same number from every group, for people to check. A small group is taken whole.
+
+    Plain random sampling mostly draws the common kind and misses the rare one that fails.
+    """
+    groups: dict[Any, list] = {}
+    for item in items:
+        groups.setdefault(key(item), []).append(item)
+    pick = random.Random(seed)
+    return [item for g in groups.values() for item in pick.sample(g, min(per_group, len(g)))]
 
 
 def _failure_items(source) -> list[dict]:
@@ -176,6 +208,17 @@ JUDGE = ("You review the work of an AI agent. {level}\n{rubric}"
          '"suggestion": "one instruction that would fix the main problem, or an empty string"}}')
 
 
+def _evidence(messages: list[dict], keep: int = 1500) -> list[dict]:
+    """Each call with what it was given and returned: a judge cannot check 60 characters."""
+    from .core import finished_calls
+    def cut(text: str) -> str:
+        if len(text) <= keep:
+            return text
+        end = "\n</tool_output>" if text.startswith("<tool_output ") else ""   # still marked as data
+        return f"{text[:keep]} [... {len(text) - keep} more characters]{end}"
+    return [{**c, "result": cut(c["result"])} for c in finished_calls(messages)]
+
+
 class Judge:
     """A model that scores a run (O4). Use it as `verifier=` or as `monitor=`.
 
@@ -198,7 +241,7 @@ class Judge:
     def __call__(self, *args):
         from .core import Verdict
         answer, view = args if len(args) == 2 else ("", args[0])
-        done = list(view.get("done") or [])
+        done = _evidence(view.get("messages") or []) or list(view.get("done") or [])
         hidden = len(done) - self.last_steps
         steps = ([f"({hidden} earlier steps not shown)"] if hidden > 0 else []) \
             + done[-self.last_steps:]

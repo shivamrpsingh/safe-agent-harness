@@ -38,6 +38,7 @@ MARKS: dict[str, tuple[str, str]] = {
     "approval_granted": ("✓", "good"), "decision_made": ("·", "info"),
     "approval_denied": ("✗", "bad"), "approver_error": ("✗", "bad"), "args_rejected": ("✗", "bad"),
     "idempotency_rejected": ("✗", "bad"), "unknown_tool": ("✗", "bad"), "env_blocked": ("✗", "bad"),
+    "tool_blocked": ("✗", "bad"), "after_tool_error": ("!", "warn"),
     "preflight_failed": ("✗", "bad"), "tool_skipped": ("!", "warn"),
     "tool_submitted": ("◆", "info"), "tool_call": ("○", "info"), "tool_result": ("✓", "good"),
     "tool_failed": ("✗", "bad"), "tool_fallback": ("⇄", "warn"), "reconciled": ("✓", "good"),
@@ -53,7 +54,8 @@ RISK = {"read": "○", "write": "◇", "irreversible": "◆"}       # a tool is 
 NOTES = {
     "model_failed": ("Model", "a model call failed"), "route_error": ("Model", "routing error"),
     "env_blocked": ("Gate", "blocked in this environment"), "preflight_failed": ("Gate", "preflight failed"),
-    "approver_error": ("Gate", "approver error"),
+    "approver_error": ("Gate", "approver error"), "tool_blocked": ("Gate", "a rule refused a call"),
+    "after_tool_error": ("Tools", "a result could not be tidied"),
     "injection_suspected": ("Tools", "injection suspected"), "reconcile_error": ("Tools", "could not reconcile"),
     "output_blocked": ("Checks", "answer blocked"), "output_redacted": ("Checks", "answer redacted"),
     "stalled": ("Checks", "no progress"), "monitor_error": ("Checks", "monitor error"),
@@ -170,7 +172,7 @@ class Board:
         elif kind in ("approval_granted", "approval_denied"):
             r["open"].discard("tool:" + tool)
             t["approved" if kind == "approval_granted" else "refused"] += 1
-        elif kind in ("args_rejected", "idempotency_rejected", "unknown_tool"):
+        elif kind in ("args_rejected", "idempotency_rejected", "unknown_tool", "tool_blocked"):
             t["refused"] += 1
         elif kind == "eval":
             t["passed" if e.get("passed") else "flagged"] += 1

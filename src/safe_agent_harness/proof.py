@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 from collections import Counter
 from collections.abc import Iterable
+from itertools import pairwise
 from typing import Any
 
-from .checks import SCRIPTS, edited, paths_removed
+from .checks import SCRIPTS, checks as in_command, edited, paths_removed
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -27,6 +29,12 @@ SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\
 ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
 
 EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
+ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
+PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
+WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
+NAMES_FILE = re.compile(r"edit|write|patch|file|diff|code", re.IGNORECASE)
+A_FILE = re.compile(r"[\w./@-]+\.[A-Za-z]\w{0,4}")
+PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
@@ -229,6 +237,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     files: dict[str, float] = {}            # a changed file -> when it was last changed, as a place in `mine`
     checks: dict[tuple[str, str], dict] = {}        # a check in a folder -> how it stands
     waiting: dict[Any, list[tuple[int, dict]]] = {}     # calls with no answer yet
+    asking: dict[tuple[str, str], str] = {}     # an agent and the tool a person has not answered for -> how to undo it
+    unnamed, flagged = 0, []                    # changes whose file was not recorded; pages that gave orders
     sent: list[str] = []
     models: list[str] = []
     ended: dict[str, dict | None] = dict.fromkeys(family)
@@ -261,6 +271,14 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 
     for i, e in enumerate(mine):
         kind = e["event"]
+        if kind == "approval_requested":
+            asking[e["trace_id"], str(e.get("tool"))] = str(e.get("undo") or "")
+        elif kind in ("approval_granted", "approval_denied"):
+            asking.pop((e["trace_id"], str(e.get("tool"))), None)
+        elif kind == "run_end":
+            asking = {who: undo for who, undo in asking.items() if who[0] != e["trace_id"]}
+        if kind == "injection_suspected":
+            flagged.append(str(e.get("tool")))
         if kind == "run_end":
             ended[e["trace_id"]] = e
         elif kind == "run_resumed":
@@ -275,6 +293,10 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             tests.add(e)
             asked = waiting.get((e["trace_id"], str(e.get("call_id") or "tool " + str(e.get("tool"))))) or [(i, {})]
             began, call = asked.pop(0)
+            if not any(
+                    calls and rid == e["trace_id"] and str(calls[0][1].get("tool")) == str(e.get("tool"))
+                    for (rid, _), calls in waiting.items()):
+                asking.pop((e["trace_id"], str(e.get("tool"))), None)       # no call of that tool is open any more
             for name in _words(e.get("files")):
                 changed(name, began - .5 if e.get("early") else i)
             if e.get("moved"):
@@ -287,14 +309,20 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
-                changed(args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("file"), i)
+                named = {k: v for k, v in args.items() if v and isinstance(v, str)}
+                path = next((v for k, v in named.items() if PATH_ARG.fullmatch(k)), None) or next(
+                    (v for v in named.values() if A_FILE.fullmatch(v)), None)
+                changed(path, i)
+                unnamed += not path and not e.get("files") and bool(NAMES_FILE.search(tool))
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
                 checked(c, str(c.get("state") or ""), began)
             if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
-                checked({"name": tool.replace("_", " "), "tests": "test" in tool.lower()}, "" if broke else "passed" if ok else "failed", began, broke)
+                of_tests = "test" in tool.lower()
+                one = _chosen(args, folder) if of_tests else ""
+                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -338,7 +366,16 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     else:
         level, verdict = "good", "Checks passed" if states == {"passed"} else "Tests passed"
 
-    still = [*weaker]
+    if unnamed and level == "good":
+        level, verdict = "warn", "Passed, but not every changed file is known"
+    if asking and level != "bad":
+        level, verdict = "warn", "Waiting for your answer"
+    names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}
+    still = [f"{names.get(rid, 'An agent')} asks to run {tool.replace('_', ' ')}" + (f". To undo it later: {undo}" if undo else "") for (rid, tool), undo in asking.items()]
+    still += weaker
+    if unnamed:
+        still.append(f"{_n(unnamed, 'change')} whose file name was not recorded")
+    still += [f"What {tool.replace('_', ' ')} read contained orders for the agent. It was passed on marked as data" for tool in dict.fromkeys(flagged)]
     if of_tests == {"passed"} and missed:
         still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
     if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):
@@ -360,6 +397,30 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 SAYS = {"passed": "passed", "failed": "failed", "part": "passed, but only part of the tests ran",
         "stale": "passed, then files changed again", "unknown": "ran, result not shown"}
 MARK = {"passed": "✅", "failed": "❌", "part": "⚠️", "stale": "⚠️", "unknown": "❔"}
+
+
+def _chosen(args: dict, folder: str) -> str:
+    """What a test tool was told to run, when that is less than everything: an argument that
+    picks tests, the name of a test file, or what a command was narrowed to."""
+    for name, value in args.items():
+        words = [str(v) for v in value] if isinstance(value, list) else [str(value)] if isinstance(value, str) else []
+        if re.fullmatch(r"c(?:ommand|md)|args?|argv", name, re.IGNORECASE):
+            line = shlex.join(words) if isinstance(value, list) else "".join(words)
+            known = in_command(line) or in_command("pytest " + line if name.lower().startswith("a") else "")
+            part = next((str(c.get("only") or line) for c in known if c.get("part")), "")
+            if not known:       # a script of your own: a test file it is given, not the script itself
+                part = next((w for before, w in pairwise(line.split()) if ONE_TEST.search(w)
+                             and not re.search(r"(?:^|/)(?:python[\d.]*|node|ruby|php)$", before)), "")
+            if part:
+                return part
+            continue
+        for word in words:
+            if PICKS.match(name) and _real(word) != folder and any(
+                    w.strip("/").removeprefix("./") not in WHOLE for w in word.split()):
+                return word
+            if ONE_TEST.search(word) and name != "config":
+                return word
+    return ""
 
 
 def _code(text: Any) -> str:

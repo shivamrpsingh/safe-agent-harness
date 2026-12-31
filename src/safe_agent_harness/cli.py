@@ -47,14 +47,24 @@ def install(root: Path, claude: bool, cursor: bool, agents: bool) -> list[str]:
     B = _bundle()
     adapters = B["adapters"]
     count = sum(1 for _ in B["commands"].iterdir())
-    if cursor or agents:
-        _copy_tree(B["skill"], root / "skills" / SKILL)
-        done.append(f"skills/{SKILL}/")
+    # Claude Code reads AGENTS.md only while there is no CLAUDE.md, so a new CLAUDE.md that
+    # did not import it would silently drop the team's own rules.
+    hides = claude and (root / "AGENTS.md").exists() and not (root / "CLAUDE.md").exists()
+    if cursor or agents:            # the folder Codex, Gemini CLI, Cursor and others look in
+        _copy_tree(B["skill"], root / ".agents" / "skills" / SKILL)
+        done.append(f".agents/skills/{SKILL}/")
     if claude:
         _copy_tree(B["skill"], root / ".claude" / "skills" / SKILL)
         _copy_tree(B["commands"], root / ".claude" / "commands")
+        if hides:
+            (root / "CLAUDE.md").write_text("@AGENTS.md\n")
         r = _append_once(root / "CLAUDE.md", (adapters / "CLAUDE.md.snippet").read_text())
-        done += [f".claude/skills/{SKILL}/", f".claude/commands/ ({count})", f"CLAUDE.md ({r})"]
+        rules = root / ".claude" / "rules"
+        rules.mkdir(parents=True, exist_ok=True)
+        if not (rules / f"{SKILL}.md").exists():        # yours to edit once it is there
+            (rules / f"{SKILL}.md").write_text((adapters / "claude-rule.md").read_text())
+        done += [f".claude/skills/{SKILL}/", f".claude/commands/ ({count})",
+                 f".claude/rules/{SKILL}.md", f"CLAUDE.md ({r})"]
     if cursor:
         rules = root / ".cursor" / "rules"
         rules.mkdir(parents=True, exist_ok=True)
@@ -154,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="finding ids to accept, for example P1.single-model")
     au.add_argument("--env", choices=["dev", "staging", "production"],
                     help="check it as it would run there (default: AGENT_ENV, or dev)")
+    au.add_argument("--json", action="store_true", help="print the findings as JSON")
     r = sub.add_parser("report", help="count what happened in a trace file and what to fix")
     r.add_argument("trace", help="a JSONL trace file")
     r.add_argument("--json", action="store_true", help="print the numbers as JSON")
@@ -243,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             import os
             os.environ["AGENT_ENV"] = a.env
         report = _load_agent(a.target).audit(ignore=a.ignore)
-        print(report.summary())
+        print(report.model_dump_json(indent=1) if a.json else report.summary())
         return 0 if report.ok else 1
     if a.cmd == "live":
         import os

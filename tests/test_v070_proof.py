@@ -259,3 +259,71 @@ def test_only_a_command_that_sends_or_deletes_is_told_as_one():
         assert outward(command), command
     for command in ("cat > a.py <<'EOF'\nrm -rf x\ngit push\nEOF", "git commit -m 'deploy; git push'", "grep -rn deploy src", "gh release list", "cat deploy.md", "python -c 'print(\"git push\")'", "pytest -k deploy"):
         assert not outward(command), command
+
+
+def e(ts, run, event, **more):
+    return {"ts": ts, "trace_id": run, "event": event, **more}
+
+
+def _task(*steps, end=True):
+    made = [e(0, "a", "run_start", agent="releaser", task="release it")]
+    made += [e(i + 1, "a", kind, **data) for i, (kind, data) in enumerate(steps)]
+    return card([*made, *([e(99, "a", "run_end", status="ok", answer="done")] if end else [])], "a")
+
+
+def _ran(tool, **args):
+    return [("tool_call", {"tool": tool, "args": args}), ("tool_result", {"tool": tool, "status": "ok"})]
+
+
+def test_an_open_question_is_the_first_thing_the_card_says():
+    asked = ("approval_requested", {"tool": "deploy", "undo": "deploy the previous build"})
+    c = _task(*_ran("run_tests"), asked, end=False)
+    assert (c["verdict"], c["level"]) == ("Waiting for your answer", "warn")
+    assert c["open"][0] == "releaser asks to run deploy. To undo it later: deploy the previous build"
+    assert "asks to run deploy" in c["markdown"]
+    assert _task(*_ran("run_tests"), asked, ("approval_denied", {"tool": "deploy"}))["level"] == "good"
+
+
+def test_your_own_test_tool_on_one_file_is_only_a_part():
+    assert _task(*_ran("run_tests", path="tests/test_login.py"))["verdict"] == "Only part of the tests passed"
+    assert _task(*_ran("run_tests", path="tests/"))["level"] == "good"
+
+
+def test_a_change_with_no_file_name_and_a_page_with_orders_are_said():
+    lite = [("tool_call", {"tool": "edit_file"}), ("tool_result", {"tool": "edit_file", "status": "ok"})]
+    c = _task(*lite, *_ran("run_tests"), ("injection_suspected", {"tool": "read_page"}))
+    assert c["level"] == "warn" and "1 change whose file name was not recorded" in c["open"]
+    assert any("read page read contained orders" in x for x in c["open"])
+    assert _task(*_ran("create_ticket", title="x"), *_ran("run_tests"))["level"] == "good"
+
+
+def test_another_calls_answer_does_not_close_an_open_question():
+    two = [("tool_call", {"tool": "Bash", "call_id": "1", "args": {}}), ("tool_call", {"tool": "Bash", "call_id": "2", "args": {}}),
+           ("approval_requested", {"tool": "Bash", "permission": True}), ("tool_result", {"tool": "Bash", "call_id": "1", "status": "ok"})]
+    assert _task(*two, end=False)["verdict"] == "Waiting for your answer"
+    assert _task(*two, ("tool_result", {"tool": "Bash", "call_id": "2", "status": "ok"}), end=False)["verdict"] != "Waiting for your answer"
+
+
+@pytest.mark.parametrize("args, whole", [
+    ({"files": ["tests/test_login.py"]}, False), ({"command": "pytest tests/test_login.py -q"}, False),
+    ({"path": "tests/unit"}, False), ({"k": "login"}, False), ({"command": "python -m pytest -q"}, True),
+    ({"test_file": "tests/test_login.py"}, False), ({"test_name": "a.py::test_x"}, False), ({"command": "pytest -m smoke"}, False),
+    ({"command": ["pytest", "tests/test_login.py"]}, False), ({"cmd": ["pytest", "-k", "login"]}, False), ({"args": "-k login"}, False),
+    ({"args": "tests/test_login.py -q"}, False), ({"argv": ["-k", "login"]}, False), ({"args": "-q"}, True), ({"command": ["pytest", "-q"]}, True),
+    ({"command": "./run_tests.sh tests/test_login.py"}, False), ({"test_path": "tests/unit"}, False), ({"command": "./run_tests.sh"}, True),
+    ({"command": "python manage.py test"}, True), ({"name": "all tests"}, True),
+    ({"config": "jest.config.js"}, True), ({"path": "./tests/"}, True)])
+def test_a_test_tool_told_what_to_run_is_a_part(args, whole):
+    assert (_task(*_ran("run_tests", **args))["level"] == "good") is whole
+
+
+@pytest.mark.parametrize("name", ["filename", "target_file", "filePath", "uri", "where", "target"])
+def test_an_edit_after_the_tests_is_noticed_whatever_the_argument_is_called(name):
+    assert _task(*_ran("run_tests"), *_ran("edit_file", **{name: "a.py"}))["level"] == "warn"
+
+
+def test_two_open_questions_are_both_kept():
+    ask = [("tool_call", {"tool": t, "call_id": t, "args": {}}) for t in ("Bash", "Write")]
+    ask += [("approval_requested", {"tool": t, "permission": True}) for t in ("Bash", "Write")]
+    c = _task(*ask, ("approval_granted", {"tool": "Write", "permission": True}), end=False)
+    assert c["verdict"] == "Waiting for your answer" and "Bash" in repr(c)

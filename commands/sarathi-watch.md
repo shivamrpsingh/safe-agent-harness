@@ -1,6 +1,7 @@
 ---
 description: Open a live page that shows an agent run step by step. Use to see, debug, or demo what an agent is doing.
 argument-hint: "[on | off | path to the agent; default plays the built-in demo]"
+disable-model-invocation: true
 ---
 What I typed after the command: "$ARGUMENTS"
 
