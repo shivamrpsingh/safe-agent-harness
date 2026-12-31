@@ -119,6 +119,8 @@ RED_OR_UNSURE = {
     "a file was deleted after": [("pytest -q", "9 passed"), ("rm src/cart.py", "")],
     "a file was deleted by a command that failed later": [("pytest -q", "9 passed"), ("rm src/cart.py && grep -r cart src", "", True)],
     "a page with brackets in its name was deleted after": [("pytest -q", "9 passed"), ("rm 'app/[id]/page.tsx'", "")],
+    "a folder was deleted after": [("pytest -q", "9 passed"), ("rm -rf src/old", "")],
+    "a folder was deleted after, with git": [("pytest -q", "9 passed"), ("git rm -r src/old", "rm 'src/old/a.py'")],
     "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {

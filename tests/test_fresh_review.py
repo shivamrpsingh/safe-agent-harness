@@ -16,7 +16,7 @@ from safe_agent_harness.checks import checks, judged, last_words, said
 from safe_agent_harness.core import unfinished
 from safe_agent_harness.guards import redact, redact_values
 from safe_agent_harness.proof import card
-from safe_agent_harness.sessions import MOVES, SWITCHES, UNDOES, _clean, _undid
+from safe_agent_harness.sessions import MOVES, SWITCHES, UNDOES, _clean, _git_did
 
 
 class Amount(BaseModel):
@@ -760,6 +760,41 @@ def test_a_payment_left_open_by_an_agent_with_keys_of_its_own_stays_open(tmp_pat
     assert len(ran) == 1 and "outcome unknown (idempotency_key k)" in end.unresolved[0]
 
 
+def test_the_same_payment_with_a_new_key_waits_for_the_first():
+    ran, twice = [], [("pay", {"amount": 5, "idempotency_key": "k1"}), ("pay", {"amount": 5, "idempotency_key": "k2"}), "Paid."]
+
+    def lost(a):
+        ran.append(a)
+        if len(ran) == 1:
+            raise TimeoutError("no answer")
+        return "paid"
+    end = run(twice, [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
+    assert len(ran) == 1 and [("outcome unknown" in u, "so it was not sent" in u) for u in end.unresolved] == [(True, False), (False, True)]
+    ran.clear()
+    end = run(twice, [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE, reconcile=lambda a: None)], approver=allow_all)
+    assert len(ran) == 2 and [u.rsplit(": ", 1)[1] for u in end.unresolved] == ["it did not happen"]      # the lookup says so of the first
+    ran.clear()
+    end = run([twice[0], ("pay", {"amount": 6, "idempotency_key": "k2"}), "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
+    assert len(ran) == 2 and len(end.unresolved) == 1        # another amount is another payment
+
+
+def test_a_blocked_answer_does_not_call_a_lost_payment_completed():
+    tools = [Tool("pay", "Pay.", Amount, lambda a: _raise(TimeoutError()), Risk.IRREVERSIBLE), Tool("look", "Look.", Amount, lambda a: "x")]
+    end = run([("look", {"amount": 1}), ("pay", {"amount": 5, "idempotency_key": "k"}), "secret"], tools, approver=allow_all, output_validator=OutputValidator(schema=Amount))
+    assert "Completed so far: look." in end.answer and "not confirmed: pay" in end.answer, end.answer
+
+
+def test_a_job_is_not_started_again_over_a_lost_payment_of_its_helper(tmp_path):
+    ran = []
+
+    def lead(pays, key):
+        helper = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": key}), "I do not know"])], ToolRegistry([Tool("pay", "Pay.", Amount, pays, Risk.IRREVERSIBLE)]), approver=allow_all)
+        return Harness([FakeModel([("helper", {"task": "pay"}), "Paid."])], ToolRegistry([helper.as_tool("helper", "Pays.")]), budget=lambda: Budget(max_steps=1))
+    lead(lambda a: ran.append(1) or _raise(TimeoutError()), "k1").run("u", "s", "pay", checkpoint=tmp_path / "c.json")
+    end = lead(lambda a: ran.append(1) or "paid", "k2").run("u", "s", "pay", checkpoint=tmp_path / "c.json", structured=True)
+    assert ran == [1] and end.stop_reason == "error" and "outcome unknown" in end.unresolved[0]
+
+
 def _raise(e):
     raise e
 
@@ -843,6 +878,18 @@ def test_only_the_words_of_the_program_decide(command, text, state):
     assert one(command, text) == state
 
 
+def test_the_exit_of_the_last_command_is_not_the_one_of_the_check():
+    for command, text, state in (
+        ("npx tsc --noEmit | grep error", "Exit code 1", ""),
+        ("npm run build; ls missing", "Exit code 1\nbuilt in 2s\nls: missing: No such file or directory", ""),
+        ("npx tsc --noEmit && git commit -m x", "Exit code 1\nnothing to commit, working tree clean", ""),
+        ("npx tsc --noEmit && git commit -m x", "Exit code 2\nsrc/a.ts(1,2): error TS2322: no", "failed"),
+        ("npm run build && git push", "Exit code 1\nerror during build:\nsrc/a.ts: no such export", "failed"),
+        ("npx tsc --noEmit", "Exit code 2", "failed")):
+        assert [r["state"] for r in judged(checks(command), {"content": text, "is_error": True})] == [state], command
+    assert cart(("npx tsc --noEmit | grep error", "Exit code 1", True), ("npm test", JEST))["level"] == "warn"
+
+
 def cart(*steps):
     """The card of a made-up task: a file is changed, then each (command, what it printed, whether it failed); None is one more change."""
     events, t = [{"event": "run_start", "trace_id": "r", "ts": 0, "task": "Fix it", "cwd": "/p"}], 0
@@ -897,12 +944,15 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
         assert hidden not in _clean(text, 200), text
     assert "98765" not in redact(json.dumps("Call:\n+91 98765 43210"))[0] and "9876" not in redact("+919876543210")[0] and "123456" not in redact("Call +447911 123456")[0]
     assert "12345" not in _clean("mysql -u root -p12345 shop", 99) and "3306" in _clean("mysql -h db -P3306 -u root", 99)
+    def _undid(command, said):
+        return bool(UNDOES.search(_git_did(command, said)))
+    assert not MOVES.search(_git_did("git pull && python gen.py", "Already up to date.")) and MOVES.search(_git_did("git pull && python gen.py", "Updating a..b"))
     for command, times in (("git switch main", 1), ("git checkout main && pytest; git checkout -", 2), ("git switch -q -c fix", 0), ("git checkout -q -b fix", 0), ("git checkout main -- src/a.py", 0), ("git checkout README.md", 0), ("git switch release/2.x", 1), ("git checkout .", 0)):
         assert len(SWITCHES.findall(command)) == times, command
     assert not _undid("git -C sub stash", "No local changes to save") and not _undid("git stash", "No local changes to save") and _undid("git stash && git pull", "No local changes to save\nUpdating a..b") and _undid("git stash", "Saved working directory")
     for text in ("the password is required", "delta +123456789 bytes", "delta: +12345.6789", "mysql -h db -P3306 -u root", "docker run --name mysql -p3306:3306 mysql:8", "reset the password to continue", "pass the build +1 2026 10"):
         assert _clean(text, 200) == text
-    for command, moves in (("git checkout -b fix && sed -i s/a/b/ x.py", False), ("git switch -c fix", False), ("git checkout -b fix origin/main", True), ("git checkout -b fix 2>&1 && python gen.py", False), ("git switch -c fix -q && ls", False), ("git switch -c fix --discard-changes", True), ("git checkout -b fix -f", True), ("git switch -c fix origin/main && ls", True), ("git switch main", True), ("git checkout main", True)):
+    for command, moves in (("git checkout -b fix && sed -i s/a/b/ x.py", False), ("sed -i s/a/b/ src/checkout.ts && git add src/checkout.ts", False), ("git add reset-password.ts", False), ("git -C sub pull", True), ("git switch -c fix", False), ("git checkout -b fix origin/main", True), ("git checkout -b fix 2>&1 && python gen.py", False), ("git switch -c fix -q && ls", False), ("git switch -c fix --discard-changes", True), ("git checkout -b fix -f", True), ("git switch -c fix origin/main && ls", True), ("git switch main", True), ("git checkout main", True)):
         assert bool(MOVES.search(command)) is moves, command
     assert "hunter2" not in _clean("mysql -u root -phunter2 shop", 200) and "hunter2" not in _clean("docker login -u me -p hunter2 ghcr.io", 200)
 

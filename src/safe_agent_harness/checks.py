@@ -534,7 +534,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     if of_tests and len(of_tests) < len(found):           # a lint beside the tests does not answer for them
         other_bad = FAILED.search(TESTS_FAILED.sub("", plain))
     else:
-        other_bad = bad or not of_tests and BROKE.search(SCRIPT.sub("", text))
+        other_bad = bad or not of_tests and BROKE.search(SCRIPT.sub("", re.sub(r"\A(?:Error: )?Exit code \d+", "", text)))       # nor the exit of the whole command, which may be grep's
     out = []
     for c in found:
         go = c["name"].startswith("go ")
@@ -563,6 +563,8 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             state = "passed"
         elif error and good and not bad and c["_own"] and alone and c["_next"]:
             state = ""                  # a clean total, and something after && that may be what failed
+        elif error and not c["tests"] and c["_next"]:
+            state = ""                  # tsc && git commit: no word of trouble from the first, so it may be the second that failed
         elif error and (c["_own"] or len(c["_after"]) == 1 or all(a == "&&" for a in c["_after"][:-1]) and c["_after"][-1] == ""):
             state, beside = "failed", len(found) > 1 or len(c["_after"]) > 1
         else:

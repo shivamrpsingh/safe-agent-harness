@@ -170,7 +170,10 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **It is not green when a build or lint gave no readable result**, or when the last tests in a temporary copy failed. A log line, a commit message or a test name with "2 failed" in it no longer turns a clean run red.
 - **A payment asked for in a later job with an old key is named as not sent.** Only a repeat in the same job is silent. A new run no longer starts over a helper that stopped in the middle.
 - **A payment that another agent left unknown stays in `unresolved`**, also when that agent keeps its own keys and checkpoint.
-- **Tests that passed on other files do not count.** Edits put away with `git stash`, or left behind on another branch, are not what was tested. A source file that is deleted or moved after the tests undoes the check.
+- **The same payment with a new key waits for the first.** When a payment got no answer and the agent sends the same one again under another key, it is not sent until the first is known. A job is not started again over a lost payment of its helper either.
+- **"Completed so far" names only what worked.** What was denied or lost is told as not confirmed, also when the answer itself was blocked.
+- **`tsc | grep error` that finds nothing is no longer called failed**, and neither is a build that passed before a `git push` that did not.
+- **Tests that passed on other files do not count.** Edits put away with `git stash`, or left behind on another branch, are not what was tested. A source file or folder that is deleted or moved after the tests undoes the check.
 - **The same sessions give the same card on a slow computer.** `safe-agent-harness proof` waits for git up to 30 seconds; it gave up after 2, and a change after the tests could go unseen. The live page still waits 2.
 - **Your own tools count as a check only by a clear name**, such as `run_tests`, `lint` or `build_project`: not `verify_customer` or `build_report`.
 

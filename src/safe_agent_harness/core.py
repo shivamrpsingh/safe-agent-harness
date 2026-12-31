@@ -432,6 +432,7 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
 NOT_DONE = "it did not happen"
 DUPLICATE = "ERROR: duplicate idempotency_key"
 USED = "its key was used before, so it was not sent"
+TWIN = "the same one was sent before and is not confirmed, so it was not sent"
 UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
@@ -1114,6 +1115,7 @@ class _Run:
     moves: list[dict] = field(default_factory=list)
     trouble: list[str] = field(default_factory=list)    # reasons to move up, since the last move
     bad_calls: int = 0                   # calls in a row that were not valid
+    missed: list[int] = field(default_factory=list)     # which of `done` did not work, or nobody knows
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
     over: Exception | None = None        # the cost of the last call passed a limit
@@ -1416,7 +1418,7 @@ class Harness:
         Returns the result to give the model, or None when the action is confirmed not to
         have happened and is safe to run. `denied`: the tool itself says that it did not happen.
         """
-        sent = run.keys.submitted.setdefault(key, {"tool": t.name, "args": raw_args, "run": run.trace_id})
+        sent = run.keys.submitted.setdefault(key, {"tool": t.name, "args": raw_args, "run": run.trace_id, "job": run.job})
         if denied:
             sent["denied"] = True
         if t.reconcile is not None:
@@ -1693,6 +1695,11 @@ class Harness:
                     run.failed_result = True
                     return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
                               "did not run. Only if it is a different action, send it with a key of its own", USED)
+            for other, sent in list(run.keys.submitted.items()):        # the very same action, sent in this job under another key
+                if other != key and sent.get("job") == run.job and sent["tool"] in (name, t.fallback) and _keyless(sent["args"]) == _keyless(raw_args):
+                    settled = self._settle(run, *self._sender(sent, t, args), other)
+                    if settled is not None:
+                        return no(settled, TWIN) if run.failed_result else settled
         refused = self._refused(run, t, args, payload)
         if refused is not None:
             if key:
@@ -1713,7 +1720,7 @@ class Harness:
                 return no(f"BLOCKED: the agent was switched off, so '{name}' did not run")
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
-            run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id}
+            run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id, "job": run.job}
             run.keys.sent.add(key)
             self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
             self._persist(run)
@@ -1788,8 +1795,10 @@ class Harness:
         """End a run that did not complete, saying why."""
         # This text did not pass the output check. When that check is what stopped the run,
         # the results may hold what it blocked, so only the names of the tools are given.
-        done = ([d.split(" -> ")[0] for d in run.done] if stop_reason == "output_rejected"
-                else run.done)
+        done = run.done
+        if stop_reason == "output_rejected":
+            done, left = ([d.split(" -> ")[0] for n, d in enumerate(run.done) if (n in run.missed) is bad] for bad in (False, True))
+            reason += "; not confirmed: " + ", ".join(dict.fromkeys(left)) if left else ""
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
         run.unresolved = self._still_open(run)
         if run.began:                   # with what it spent and what it left open
@@ -1810,7 +1819,7 @@ class Harness:
         every action of this run that was sent and never confirmed, whatever stopped it."""
         left = [u for u in run.unresolved if run.keys.open(u)]
         named = {m[1] for u in left if (m := UNKNOWN.search(u))}
-        return left + [f"{c['tool']}: outcome unknown (idempotency_key {key})" for key, c in run.keys.submitted.items()
+        return left + [f"{c['tool']}: outcome unknown (idempotency_key {key})" for key, c in dict(run.keys.submitted).items()     # a copy: others may be paying
                        if c.get("run") == run.trace_id and key not in named]
 
     def _save(self, path: Path | None, state: dict) -> None:
@@ -1838,6 +1847,7 @@ class Harness:
             "messages": run.messages,
             "budget": run.budget.snapshot(),
             "done": run.done,
+            "missed": run.missed,
             "seen": {run.user_id: sorted(list(run.keys.seen))},        # this user's: not those of other people
             "submitted": {run.user_id: dict(run.keys.submitted)},
             "step": step,
@@ -1868,7 +1878,7 @@ class Harness:
             at = self.tools.get(str(going["tool"])) if going else None
             return "" if state.get("status") == "ok" else next((
                 str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
-                if going or c.get("run") in (None, state.get("trace_id"))), at.name if at and at.worker is not None else "")
+                if going or c.get("run") in (None, state.get("trace_id")) or c.get("job") == state.get("trace_id")), at.name if at and at.worker is not None else "")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return ""                   # not a checkpoint of ours
 
@@ -2085,6 +2095,7 @@ class Harness:
             run.moves = list(resumed.get("moves") or [])
             run.trouble = list(resumed.get("trouble") or [])
             run.bad_calls = int(resumed.get("bad_calls") or 0)
+            run.missed = list(resumed.get("missed") or [])
             run.untrusted = bool(resumed.get("untrusted")) or _OUTSIDE.get()
             run.told = str(resumed.get("told") or "")
             keys.take(resumed, *{user_id, session_id})      # before 0.7.0 they were kept by conversation
@@ -2182,6 +2193,7 @@ class Harness:
                     run.going = None
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
                     said = _cut(res.split("<tool_output ")[0].strip(), 60) or ("failed" if run.failed_result else "finished")
+                    run.missed += [len(run.done)] if run.failed_result else []
                     run.done.append(f"{call['name']} -> {said}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res, "is_error": run.failed_result})

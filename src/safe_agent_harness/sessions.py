@@ -47,12 +47,14 @@ READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet
          "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
-# Git itself writes files for these: they are not the agent's changes.
-MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
 GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
+# Git itself writes files for these: they are not the agent's changes.
+MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
+# A folder that is made again, not written: deleting it changes nothing that was tested.
+BUILT = re.compile(r"\$|(?:^|/)(?:\.[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
@@ -69,14 +71,14 @@ SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
 
 
-def _undid(command: str, said: str) -> bool:
-    """Whether this command put other files in place. A stash that found nothing to put away did not."""
+def _git_did(command: str, said: str) -> str:
+    """The command without what git said it had nothing to do for."""
     line = _plain(command)
     if "No local changes" in said:
         line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
     if re.search(r"Already up.to.date|Current branch \S+ is up to date", said):        # not "Your branch is up to date with", which a stash says too
         line = re.sub(GIT + r"(?:pull|merge|rebase)\b", "", line)
-    return bool(UNDOES.search(line))
+    return line
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -272,7 +274,8 @@ class Session:
                         done["doubt"] = True
                     elif command and not b.get("is_error") and test_like(command):
                         done["test_like"] = True
-                    moves = bool(MOVES.search(_plain(command)))
+                    did = _git_did(command, _prompt(b.get("content")))
+                    moves = bool(MOVES.search(did))
                     ran = not b.get("is_error") or not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content"))
                     if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]]} for c in test_changes(None, "", None, command)] \
@@ -289,12 +292,12 @@ class Session:
                         else:
                             done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:200]
                                              if not os.path.isdir(os.path.join(where, str(n)))]      # a repository inside this one is told as one name
-                    elif command and not isinstance(diff, dict) and not b.get("is_error") and _undid(command, _prompt(b.get("content"))):
+                    elif command and not isinstance(diff, dict) and not b.get("is_error") and UNDOES.search(did):
                         done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
-                        # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
-                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n))
+                        folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
+                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
