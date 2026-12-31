@@ -49,7 +49,7 @@ KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "des
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
 # Git itself writes files for these: they are not the agent's changes.
-MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
+MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b(?!-)")
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
@@ -77,8 +77,8 @@ def _git_did(command: str, said: str) -> str:
     if "No local changes" in said:
         line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
     # not "Your branch is up to date with", which a stash says too
-    if len(re.findall(r"Already up.to.date|Current branch \S+ is up to date", said)) >= len(re.findall(GIT + r"(?:pull|merge|rebase)\b", line)):
-        line = re.sub(GIT + r"(?:pull|merge|rebase)\b", "", line)
+    if len(re.findall(r"Already up.to.date|Current branch \S+ is up to date", said)) >= len(re.findall(GIT + r"(?:pull|merge|rebase)\b(?!-)", line)):
+        line = re.sub(GIT + r"(?:pull|merge|rebase)\b(?!-)", "", line)
     return line
 
 
