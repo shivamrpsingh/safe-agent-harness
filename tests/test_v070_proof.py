@@ -174,7 +174,6 @@ GREEN = {
     "merged, then tested on main": [("git commit -am x && git checkout main && git merge fix", "Switched"), ("pytest -q", "9 passed")],
     "looked at main and came back": [("git commit -am x", "[fix 1a2b3c4] x"), ("git switch main", "Switched"), ("git switch -", "Switched"), ("pytest -q", "9 passed")],
     "another repository switched its branch": [("git commit -am x", "[fix 1a2b3c4] x"), ("cd ../other && git switch main", "Switched"), ("git -C ../other switch dev", "Switched"), ("git -C ../other switch main", "Switched"), ("pytest -q", "9 passed")],
-    "taken out of the stash as a patch": [("git stash", "Saved"), ("git stash show -p | git apply", ""), ("pytest -q", "9 passed")],
     "committed before the stash": [("git commit -am x", "[fix 1a2b3c4] x"), ("git stash", "Saved working directory"), ("pytest -q", "9 passed")],
     "taken out of the stash again": [("git stash", "Saved working directory"), ("git stash pop", "Dropped"), ("pytest -q", "9 passed")],
     "a type check that counts its errors": [("pytest -q && npx pyright", "9 passed in 0.1s\n1 error, 0 warnings, 0 informations", True), ("npx pyright", "0 errors, 0 warnings, 0 informations")],

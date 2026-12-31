@@ -350,9 +350,10 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
                 if step == "commit":
                     committed = when
                 elif step == "stash":
-                    stashed |= {path: when for path, at in its.items() if at > committed}
+                    stashed = {path: when for path, at in its.items() if at > committed} | stashed
                 elif step == "pop":         # the latest one
-                    stashed = {path: at for path, at in stashed.items() if at < max(stashed.values())}
+                    latest = max((at for path, at in stashed.items() if path in its), default=-1)
+                    stashed = {path: at for path, at in stashed.items() if path not in its or at < latest}
                 elif step == "merge":       # a pull too: it may bring what was merged elsewhere
                     left.clear()
                 elif step == "switch":      # shortcut: the second one is taken for the way back. Ask for the branch when that is not enough

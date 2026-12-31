@@ -181,7 +181,7 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
                     v = f"[REDACTED:{found[0]}]"
             if names and not kinds and isinstance(k, str) and v and isinstance(v, (str, int, list, tuple)) and not isinstance(v, bool) \
                     and any(SECRET_NAME.search(n.replace("-", "_").lower()) for n in (k, re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", k))) \
-                    and not (k.lower() == "pwd" and "/" in str(v)) and not re.fullmatch(r"\[REDACTED:\w+\]", str(v)):
+                    and not (k.lower() == "pwd" and re.match(r"/\w|[A-Za-z]:\\", str(v))) and not re.fullmatch(r"\[REDACTED:\w+\]", str(v)):
                 v = "[REDACTED:secret]"
             while name in out:              # two addresses become one word: keep both values
                 name = f"{name} again"
