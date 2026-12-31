@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field
 Approver = Callable[..., "bool | str"]
 
 
+class NotTaken(Exception):
+    """A rule used a value that the model sent and the tool does not take."""
+
+
 class ApprovalRequest(BaseModel):
     """What a person needs to see before saying yes."""
 
@@ -95,14 +99,23 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
     """Auto-approve when a per-tool rule passes, otherwise escalate.
 
     Example: policy_approver({"refund": lambda a: a["amount"] <= 50}, escalate=cli_approver)
+
+    A rule gets every argument, a missing optional one as its default, which is often None. A rule
+    that breaks escalates, and so does one that returns text. When nobody approves, the agent and
+    the trace are told what broke, or that text.
     """
     def approve(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool | str:
-        rule = rules.get(tool)
+        rule, why = rules.get(tool), ""
         try:
-            if rule and rule(args):
+            said = rule(args) if rule else False
+            if isinstance(said, str):       # words are a no, as they are from an approver
+                why = said
+            elif said:
                 return True
-        except Exception:  # noqa: BLE001 - a broken rule escalates, never approves
-            pass
-        return ask(escalate, tool, args, request)
+        except NotTaken as e:
+            why = str(e)
+        except Exception as e:  # noqa: BLE001 - a broken rule escalates, never approves
+            why = f"the approval rule for {tool} broke ({type(e).__name__}: {str(e)[:150]})"
+        return ask(escalate, tool, args, request) or why or False
     approve.rules, approve.escalate = rules, escalate  # type: ignore[attr-defined]  # for the audit
     return approve

@@ -20,8 +20,8 @@ from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, Root
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
-from safe_agent_harness import (AnthropicClient, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
-                                NotExecuted, OutputValidator, Risk, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
+from safe_agent_harness import (AnthropicClient, Budget, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
+                                NotExecuted, OutputValidator, Risk, SessionMemory, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
                                 TransientError, allow_all, policy_approver, process_report, redact, tool)
 from safe_agent_harness.guards import wrap_tool_output
 from safe_agent_harness.models import _price
@@ -656,6 +656,80 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
     assert asked[0]["names"] == ["bob", "mallory"]
 
 
+def test_a_lite_trace_holds_no_argument_wherever_it_could_be_quoted():
+    class Note(BaseModel):
+        patient: str
+        note: str
+
+    def lost(a):
+        raise TransientError(f"timeout saving {a.note}")
+    class Text(BaseModel):
+        note: str
+    left = Tool("left", "Leaves something open.", Text, lambda a: ToolResult(summary="x", unresolved=[f"{a.note} is open"]), Risk.WRITE)
+    worker = Harness([FakeModel([("add_note", {"patient": "Meera", "note": "ill"}), "done"])],
+                     ToolRegistry([Tool("add_note", "Add.", Note, lost, Risk.WRITE)])).as_tool("helper", "Helps.")
+    calls = [("add_note", {"patient": "Meera", "note": "ill"}), ("left", {"note": "ill"}), ("helper", {"task": "Meera is ill"}), "done"]
+    record = MemorySink()
+    h = Harness([FakeModel(calls)], ToolRegistry([Tool("add_note", "Add.", Note, lost, Risk.WRITE), left, worker]), tracer=Tracer(record))
+    h.tracer.detail = "lite"
+    end = h.run("u", "s", "t", structured=True)
+    assert "Meera" in str(end.unresolved) and len(end.unresolved) >= 3          # the caller still gets it all
+    seen = json.dumps(record.events)
+    assert "Meera" not in seen and " ill" not in seen and "add_note: it may have happened" in seen
+
+
+def test_a_broken_rule_says_so_to_the_agent_and_the_trace():
+    class Refund(BaseModel):
+        amount: float
+        discount: float | None = None
+
+    def refund(rule, args, **kw):
+        ran = []
+        end, record, model = go([("refund", {**args, "idempotency_key": "k"}), "done"],
+                                [Tool("refund", "Refund.", Refund, lambda a: ran.append(a) or "ok", Risk.IRREVERSIBLE)],
+                                approver=policy_approver({"refund": rule}, **kw))
+        return ran, model.seen[1][1], str([e for e in record.events if e["event"] == "approval_denied"])
+    ran, told, trace = refund(lambda a: a.get("discount", 0) <= 10, {"amount": 5})
+    assert not ran and "rule for refund broke (TypeError" in told and "rule for refund broke (TypeError" in trace
+    ran, told, _ = refund(lambda a: a.get("currency", "USD") == "USD", {"amount": 5, "currency": "USD"})
+    assert not ran and "Send the call again without it" in told
+    ran, told, _ = refund(lambda a: "too much", {"amount": 5})
+    assert not ran and "too much" in told
+    assert refund(lambda a: a["nope"], {"amount": 5}, escalate=allow_all)[0]            # a person can still say yes
+    assert "a person said no" in refund(lambda a: a["nope"], {"amount": 5}, escalate=lambda t, a, r: "a person said no")[1]
+    assert refund(lambda a: (a.get("discount") or 0) <= 10, {"amount": 5})[0]
+
+
+def test_what_users_built_before_still_works():
+    @dataclass
+    class Mine(Budget):
+        def charge(self, tokens=0, dollars=0.0, gpu_minutes=0.0, count_step=True):
+            super().charge(tokens, dollars=dollars, gpu_minutes=gpu_minutes, count_step=count_step)
+
+    class Order(BaseModel):
+        qty: int = 0
+
+        @computed_field
+        @property
+        def each(self) -> float:
+            return 1 / self.qty
+    ran, shown = [], []
+    pay = Tool("pay", "Pay.", Order, lambda a: ran.append(a) or "paid", Risk.IRREVERSIBLE, dollars=5)
+    call = ("pay", {"idempotency_key": "k"})
+    end, _, _ = go([call, "done"], [pay], approver=lambda t, a, r: shown.append(a) or True, budget=lambda: Mine(max_dollars=100))
+    assert end.status == "ok" and len(ran) == 1 and "ZeroDivisionError" in shown[0]["each"]
+    end, _, _ = go([call, "done"], [pay], approver=allow_all, budget=lambda: Budget(max_dollars=1))
+    assert end.stop_reason == "budget" and "pay -> finished" in end.answer
+    h = Harness([Spy(["done"])], ToolRegistry([]))
+    h.memory.add(SessionMemory.key(7, "s"), {"role": "user", "content": "earlier"})
+    h.run(7, "s", "t")
+    assert "earlier" in h.models[0].seen[0][1]
+    many = [Tool(f"t{i}", f"Look up record {i} " + "in the archive of the company and give it back as text. " * 30, Order, str) for i in range(60)]
+    began = time.time()
+    assert any("similar-tools" in f.id for f in Harness([FakeModel(["x"])], ToolRegistry(many)).audit().findings)
+    assert time.time() - began < 5
+
+
 def test_a_name_the_tool_does_take_is_never_called_unused():
     class Cents(BaseModel):
         amount: float = 0
@@ -715,6 +789,16 @@ def test_a_name_the_tool_does_take_is_never_called_unused():
             self._note = str(data.get("note", ""))
     ran, seen = run(Pay, {"p": {"currencyCode": "USD"}, "note": "n", "junk": 1}, lambda a: a["p"]["currencyCode"] == "USD")
     assert ran == 2 and seen["note"] == "n" and "(sent, but" in f"{seen['junk']}."      # equal to the default, or kept out of sight
+
+    class Path(BaseModel):          # part of a value that is new each time
+        path: str
+
+        @model_validator(mode="before")
+        @classmethod
+        def fresh(cls, v):
+            return {"path": f"{v.get('dir', 'tmp')}/{uuid.uuid4().hex}"}
+    ran, seen = run(Path, {"dir": "/etc", "junk": 1}, lambda a: a["dir"] != "/etc")
+    assert ran == 0 and seen["dir"] == "/etc" and "(sent, but" in f"{seen['junk']}."
 
     class Once(Cents):              # its check cannot be repeated: what was sent is shown
         ref: str

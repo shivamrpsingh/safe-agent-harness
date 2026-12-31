@@ -32,7 +32,7 @@ from typing import Any, Callable, Literal, Protocol, get_type_hints
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, create_model
 from pydantic_core import to_jsonable_python
 
-from .approvers import ApprovalRequest, Approver, allow_all, ask
+from .approvers import ApprovalRequest, Approver, NotTaken, allow_all, ask
 from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
@@ -120,8 +120,12 @@ class Tracer:
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
         if self.detail == "lite":
             data = {k: v for k, v in data.items() if k not in ("args", "result", "answer")}
-            if kind in ("tool_failed", "tool_retry"):
+            if "tool" in data:
                 data.pop("error", None)     # a tool's error text can quote what it was given
+            if kind == "approval_denied":
+                data.pop("reason", None)
+            if data.get("unresolved"):      # which tool and what kind, not what it was given
+                data["unresolved"] = [_which(str(u)) for u in data["unresolved"]]
             if "planned" in data:
                 data["planned"] = [{k: v for k, v in p.items() if k != "args"}
                                    for p in data["planned"]]
@@ -130,6 +134,13 @@ class Tracer:
             data = _scrub(data)
         rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data, **ids}
         self.sink(json.dumps(rec, default=str))
+
+
+def _which(open_item: str) -> str:
+    """An open item without the arguments and the words of a tool that it may quote."""
+    name = re.match(r"[\w-]+(?=:| \{)", open_item)
+    kind = next((k for k in (MAYBE, TWICE, "approval denied") if open_item.endswith(k)), "left something open")
+    return f"{name[0] if name else 'the run'}: {kind}"
 
 
 def _private(path: str, flags: int) -> int:
@@ -224,10 +235,6 @@ def _keep(value: Any, seen: dict | None = None) -> Any:
     return value
 
 
-class NotTaken(Exception):
-    """A rule used a value that the model sent and the tool does not take."""
-
-
 class _Unused(str):
     """Stands where the model sent a name that changes nothing. A person can print it, whole or
     shortened; a rule that compares it raises. With the sent value there, a made-up
@@ -279,6 +286,13 @@ def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
     return out
 
 
+class _Odd:
+    """Nonsense put under a name to see where it comes out."""
+
+    def __repr__(self) -> str:
+        return "(odd one out)"
+
+
 def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tuple]:
     """Which of these names the tool takes: those without which, or with nonsense in which, the
     call is another one. When that cannot be told, because the check does not repeat, all of
@@ -298,7 +312,7 @@ def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tupl
             at = less
             for step in path[:-1]:
                 at = at[step]
-            at[path[-1]] = object()
+            at[path[-1]] = _Odd()
         try:
             args = _keep(model(**less))
             return [_will_run(args, plain=True), _will_run(args.__pydantic_private__ or {}, plain=True)]
@@ -327,12 +341,14 @@ def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tupl
 
 def _same(a: Any, whole: Any, again: Any) -> bool:
     """Is `a` the same call as `whole`? What differs between two equal calls (a new id, the time)
-    is not looked at."""
+    is not looked at, unless the nonsense of `_counts` comes out there."""
     if isinstance(whole, dict) and isinstance(again, dict) and whole.keys() == again.keys():
         return isinstance(a, dict) and a.keys() == whole.keys() and all(_same(a[k], whole[k], again[k]) for k in whole)
     if isinstance(whole, list) and isinstance(again, list) and len(whole) == len(again):
         return isinstance(a, list) and len(a) == len(whole) and all(map(_same, a, whole, again))
-    return whole != again or (type(a) is type(whole) and a == whole)
+    if whole != again:
+        return repr(_Odd()) not in str(a)
+    return type(a) is type(whole) and a == whole
 
 
 def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
@@ -356,7 +372,14 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
         known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
         worked_out = getattr(getattr(kind, "__pydantic_decorators__", None), "computed_fields", {})
         out = _will_run(value.model_extra or {}, plain, inside) if model else {}
-        real = {n: _will_run(value.__dict__[n] if model and n in value.__dict__ else getattr(value, n), plain, inside)
+        def read(n: str) -> Any:
+            if model and n in value.__dict__:
+                return value.__dict__[n]
+            try:
+                return getattr(value, n)
+            except Exception as e:  # noqa: BLE001 - a computed field that breaks must not stop the call
+                return f"(could not be worked out: {type(e).__name__})"
+        real = {n: _will_run(read(n), plain, inside)
                 for n in (*(known if model else (f.name for f in fields(value))), *worked_out)}
         for name, info in known.items():
             for path in _names(info) if name in real else ():    # an InitVar is not kept
@@ -410,8 +433,13 @@ class SessionMemory:
     """Bounded history of each user's session. Swap for Redis in multi-instance setups.
 
     The harness passes one name made of the user and the session, so nobody is shown
-    another user's conversation.
+    another user's conversation. To put an earlier conversation in, or to read one:
+    `memory.history(SessionMemory.key(user_id, session_id))`.
     """
+
+    @staticmethod
+    def key(user_id: Any, session_id: Any) -> str:
+        return _own(str(user_id), str(session_id))
 
     def __init__(self, max_turns: int = 20):
         self._store: dict[str, deque] = defaultdict(lambda: deque(maxlen=max_turns))
@@ -1090,7 +1118,8 @@ class Harness:
         with _CHARGING:                         # helpers may run in several threads
             for b in {id(b): b for b in (run.budget, *_OPEN.get())}.values():
                 try:
-                    b.charge(tokens, **kw, helper=b is not run.budget)
+                    # `helper` only when it is one: a Budget of your own may not know the word
+                    b.charge(tokens, **kw, **({} if b is run.budget else {"helper": True}))
                 except BudgetExceeded as e:
                     over = over or e
         if over:
@@ -1249,7 +1278,8 @@ class Harness:
         finally:
             _waited(asked)
         if ok is not True:
-            self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args)
+            self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args,
+                              **({"reason": ok[:300]} if ok else {}))
             run.note(f"{t.name}: approval denied")
             return ("DENIED: this action requires human approval and was not approved."
                     + (f" Reason: {ok[:300]}" if ok else ""))
@@ -1394,7 +1424,11 @@ class Harness:
             self._submitted[sid].pop(key, None)
             self._seen[sid].add(key)
         if t.dollars or t.gpu_minutes:
-            self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+            try:
+                self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+            except BudgetExceeded:              # the run stops here, and this did happen
+                run.done.append(f"{t.name} -> finished, and its cost reached the limit")
+                raise
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)

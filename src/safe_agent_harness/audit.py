@@ -156,7 +156,9 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         for other, its in zip(tools[i + 1:], bags[i + 1:]):
             if len(bags[i] & its) < 0.5 * max(len(bags[i]), len(its)):   # skip the slow look
                 continue
-            if SequenceMatcher(None, t.description.lower(), other.description.lower()).ratio() > 0.8:
+            # shortcut: the first 400 letters, or a hundred long descriptions take most of a minute
+            alike = SequenceMatcher(None, t.description.lower()[:400], other.description.lower()[:400])
+            if alike.quick_ratio() > 0.8 and alike.ratio() > 0.8:
                 add(f"R2.similar-tools:{t.name},{other.name}", "advice",
                     f"{t.name} and {other.name} have nearly the same description.",
                     "Say in each when to use it and not the other, or merge them.")
