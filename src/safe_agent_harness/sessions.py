@@ -48,7 +48,7 @@ KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "des
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 # Git itself writes files for these: they are not the agent's changes.
 MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
-UNDOES = re.compile(r"\bgit(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
+UNDOES = re.compile(r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
@@ -56,8 +56,8 @@ ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
                     r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
-                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d+:\d+\b)[^\s:\"']+:[^\s\"']+)"
-                    r"|\b(?:set-)?cookie\s*:\s*[\w.-]+=[^\s;\"']+(?:;\s*[\w.-]+(?:=[^\s;\"']*)?)*"
+                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d{1,5}:\d{1,5}(?:\s|$))[^\s:\"']+:[^\s\"']+)"
+                    r"|\bcookie\s*:\s*(?:(?:[^\"'\s=;]+;\s*)*[^\"'\s=;]+=(?:\"[^\"]*\"|[^\"'\s]*)\s*)+"
                     r"|[\w-]*key[\w-]*=\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)

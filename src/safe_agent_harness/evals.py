@@ -114,7 +114,7 @@ def _yes(said: Any) -> bool:
     if isinstance(said, (tuple, list)) and said and (isinstance(said, tuple) or isinstance(said[0], bool)):
         said = all(said) if all(isinstance(x, bool) for x in said) else said[0]
     if isinstance(said, dict):
-        said = next((said[k] for k in ("passed", "ok", "success") if k in said), said)
+        said = next((said[k] for k in ("passed", "pass", "ok", "success") if k in said), str(said))      # any other is not an answer
     said = getattr(said, "passed", said)
     if isinstance(said, str):
         raise TypeError(f"the check returned the text {said[:40]!r}: return True or False")

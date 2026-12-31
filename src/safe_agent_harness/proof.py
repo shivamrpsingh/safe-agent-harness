@@ -36,7 +36,7 @@ NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
 CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
-WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
+WORDS = re.compile(r"\.(?:md|rst|adoc)$|^(?!.*(?:requirements|constraints|CMakeLists)[^\n]*$).*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
 LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome)\b|\blint\b")
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
@@ -258,7 +258,9 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
         if aside(where):
-            return
+            if not folder or folder + "/" not in only + "/":
+                return
+            where = folder              # cd /tmp && pytest /the/project/tests
         row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
         row.update(runs=row["runs"] + 1, broke=broke, by="")
         if state == "failed":
@@ -274,7 +276,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             row["failed"].clear()
             for (there, name), other in checks.items():
                 if other is not row and other["tests"] and row["tests"] and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
-                    other.update(whole=began, by=str(c.get("name")))
+                    other.update(whole=began, by=str(c.get("name")), skipped=None)
                     other["failed"].clear()
 
     for i, e in enumerate(mine):
@@ -359,7 +361,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     answer = str((end or {}).get("answer") or "")
     helpers = [rid for rid in family if rid != root]
 
-    lint = [r for r in rows if r["state"] == "failed" and not r["tests"] and LINT.search(r["name"])]     # style, not a break
+    lint = [r for r, (_, name) in zip(rows, checks) if r["state"] == "failed" and not r["tests"] and LINT.search(name)]     # style, not a break
     level = "warn"
     if any(r["state"] == "failed" and r not in lint for r in rows):
         level, verdict = "bad", "Checks failed"

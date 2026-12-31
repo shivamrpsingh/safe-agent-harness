@@ -194,6 +194,8 @@ def test_a_failure_in_a_copy_or_in_the_style_is_not_a_failed_test(shop):
     assert (c["level"], c["verdict"]) == ("warn", "Tests passed, but a lint check did not") and "❌ `ruff check`" in c["markdown"]
     c, _ = shop(*step(32, "t", "Bash", answer(33, "t", "error TS2322", True), command="npx tsc --noEmit"))
     assert c["verdict"] == "Checks failed"
+    c, _ = shop(*step(33, "l", "Bash", answer(33, "l", "0 errors"), command="npx tsc --noEmit"), *step(33, "m", "Bash", answer(33, "m", "error TS2322", True), command="cd packages/lint && npx tsc --noEmit"))
+    assert c["verdict"] == "Checks failed"              # a build in a folder named lint is a build
     sub = shop.folder / "api"
     c, _ = shop(*step(34, "s", "Bash", answer(35, "s", "1 failed", True), command=f"S={sub}; cd $S && pytest -q"))
     assert "pytest in api" in [r["name"] for r in c["checks"]]

@@ -56,7 +56,7 @@ FIXES = re.compile(r"--(?:fix|write|apply|update|snapshot-update|updateSnapshot|
 # Programs that show only some of what they are given, so that a total may be missing its worse half.
 SIFTS = {"grep", "egrep", "rg", "awk", "sed", "cut", "head", "jq"}
 QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "date", "wc", "wait", "fi", "done", "}", *SIFTS}      # these change no file
-ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|^(?!.*(?:requirements|constraints|CMakeLists)[\w.-]*$).*\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
+ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|^(?!.*(?:requirements|constraints|CMakeLists)[^\n]*$).*\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
 TEMPORARY = re.compile(r"^(?:TMP|TEMP)(?:DIR)?$|_JOB_DIR$")
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
@@ -366,10 +366,17 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
     out: list[dict] = []
     line = parts(command)
     stands: dict[tuple[int, ...], str] = {(): where}
-    known = {"HOME": os.path.expanduser("~"), "PWD": where}     # T=/tmp/copy; cd $T && pytest: a run in a copy is not about the work
+    start, inner = where, []
+    known = {"HOME": os.path.expanduser("~")}     # T=/tmp/copy; cd $T && pytest: a run in a copy is not about the work
 
     def filled(text: str) -> str:
-        return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1]) or ("/tmp/made" if TEMPORARY.search(m[1]) else m[0]), text)
+        quoted = re.fullmatch(r"\$\((.*)\)", text, re.DOTALL)          # "$(git rev-parse --show-toplevel)"
+        ran = quoted[1].split() if quoted else inner if text == "$" else []
+        if ran[:1] == ["mktemp"]:
+            return "/tmp/made"
+        if ran[:3] == ["git", "rev-parse", "--show-toplevel"]:
+            return start
+        return re.sub(r"\$\{?(\w+)\}?", lambda m: where if m[1] == "PWD" else known.get(m[1]) or ("/tmp/made" if TEMPORARY.search(m[1]) else m[0]), text)
 
     maybe: int | None = None                              # after ||: it runs only when what stands before it fails
     for n, p in enumerate(line):
@@ -382,13 +389,14 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
             group = group[:-1]
         where = stands[group]
         words, cond = _bare(p)
+        inner = line[n - 1].words if n and line[n - 1].inner else []        # what stands in this command's $( )
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
-            stands[p.group] = os.path.normpath(os.path.join(where, os.path.expanduser("/tmp/made" if words[1] == "$" and "mktemp" in command else filled(words[1]))))
+            stands[p.group] = os.path.normpath(os.path.join(where, os.path.expanduser(filled(words[1]))))
             continue
         if all(re.match(r"[A-Za-z_]\w*=|-\w+$", w) or w in ("export", "declare", "typeset") for w in words):
             handed = handed or any(w.startswith(SETS) for w in words)
             for m in filter(None, (re.match(r"([A-Za-z_]\w*)=(.+)", w, re.DOTALL) for w in words)):
-                known[m[1]] = "/tmp/made" if m[2] == "$" and "mktemp" in command else filled(m[2])
+                known[m[1]] = filled(m[2])
         after = [q.after for q in line[n:]]
         own = not (p.inner or cond or maybe is not None) and all(a == "&&" for a in after[:-1]) and after[-1] == ""
         piped = []
@@ -445,8 +453,10 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
                           for word in ("total|tests", "passed", "skipped"))       # {"passed": 8, "total": 10}, tests=10 passed=8
     if totals and done:
         if len(totals) != len(done):                    # which belongs to which is not known
-            totals, done, left = [max(totals)], [max(done)], left if len(left) == 1 else []
-        counts += [(n + skip, of) for n, of, skip in zip(done, totals, left if len(left) == len(done) else [0] * len(done))]
+            totals, done, left = [max(totals)], [max(done)], left[:1]
+        if left and len(left) != len(done):             # skipped is told for some suites only: hold the sums together
+            totals, done, left = [sum(totals)], [sum(done)], [sum(left)]
+        counts += [(n + skip, of) for n, of, skip in zip(done, totals, left or [0] * len(done))]
     if counts:
         passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed

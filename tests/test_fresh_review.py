@@ -547,24 +547,32 @@ def test_a_name_that_is_there_twice_and_a_new_line_do_not_hide_private_data():
     assert json.loads(check('{"note": "Contact:\\nbob@example.com for details"}'))["note"] == "Contact:\n[REDACTED:email] for details"
     with pytest.raises(OutputRejected, match="aws_key"):
         check('{"note": "key:\\nAKIAABCDEFGHIJKLMNOP"}')
+
+    class Head(BaseModel):
+        authorization: str
+    with pytest.raises(OutputRejected, match="token"):
+        OutputValidator(schema=Head, block_on=["token"], redact_kinds=[])('{"authorization": "\\u0042earer abcdefghijklmnopqrst"}')
     assert json.loads(check('{"note": "x", "mobile_downloads": 5000000, "phone_numbers": [5551234567]}')) == {"note": "x", "mobile_downloads": 5000000, "phone_numbers": ["[REDACTED:phone]"]}
-    for name, private in (("customerPhone", True), ("tel_no", True), ("iphone_units_sold", False), ("hotel", False)):
+    for name, private in (("customerPhone", True), ("tel_no", True), ("homephone", True), ("phone2", True), ("phone_home", True), ("iphone_units_sold", False), ("mobile_users", False), ("hotel", False), ("cells", False)):
         assert (redact_values({name: 521234567})[name] != 521234567) is private, name
 
 
 def test_the_small_print_of_test_commands():
     for command, part in (("docker compose exec -e PYTEST_ADDOPTS=-kone web pytest", True), ("ctest -V", False), ("mvn -T 4 test", False), ("mvn test -T 1C", False), ("ctest -R cart", True)):
         assert [c["part"] for c in checks(command)] == [part], command
-    assert [last_words(c) for c in ("pytest && echo x >> requirements.txt", "pytest && echo x > notes.txt", "pytest > log.txt")] == [False, True, True]
+    assert [last_words(c) for c in ("pytest && echo x >> requirements.txt", "pytest && echo x > requirements/base.txt", "pytest && echo x > notes.txt", "pytest > log.txt")] == [False, False, True, True]
+    assert [checks(c, "/repo")[0]["folder"] for c in ("cd /tmp/copy && make -C $PWD test", 'L=$(mktemp); cd "$(git rev-parse --show-toplevel)" && pytest > $L', "D=$(mktemp -d); cd $D && pytest", 'cd "$(mktemp -d)" && pytest', "cd $(git rev-parse --show-toplevel) && pytest")] == ["/tmp/copy", "/repo", "/tmp/made", "/tmp/made", "/repo"]
+    assert said("total=10 passed=8 skipped=2\ntotal=5 passed=5") == said("total=10 passed=10", "ok") == "passed" and said("total=10 passed=8 skipped=2\ntotal=5 passed=4") == ""
     assert said('[{"total": 2, "passed": 2}, {"total": 10, "passed": 8}]') == "" and said("3 passed\n2 failed retries") == "passed"
-    for command, moves in (('git commit -am "fix"', False), ("git config pull.rebase false", False), ("git -c core.editor=true cherry-pick abc", True), ("cd src && patch -p1 < fix.diff", True), ("git apply --check x", False), ("git checkout -- a.py", True)):
+    for command, moves in (('git commit -am "fix"', False), ("git config pull.rebase false", False), ("git -c core.editor=true cherry-pick abc", True), ("cd src && patch -p1 < fix.diff", True), ("git apply --check x", False), ("git checkout -- a.py", True), ("git --git-dir /r/.git --work-tree /r reset --hard", True)):
         assert bool(UNDOES.search(command)) is moves, command
-    for text, hidden in (("Fix Set-Cookie: header dropped on redirect", ""), ("cookie: sid=abc123; theme=x", "abc123"), ('curl -u "alice:correct horse" https://x', "horse"), ("docker run -u 1000:1000 x", "")):
+    for text, hidden in (("Fix Set-Cookie: header dropped on redirect", ""), ("cookie: sid=abc123; theme=x", "abc123"), ("-H 'Cookie: a=; session=9f8e7d'", "9f8e7d"), ("Cookie: session=\"9f8e7d\"", "9f8e7d"), ("Cookie: cart[id]=5; Secure; session=9f8e7d", "9f8e7d"), ("curl -u 100234:483920 x", "483920"), ('curl -u "alice:correct horse" https://x', "horse"), ("docker run -u 1000:1000 x", "")):
         out = _clean(text, 200)
         assert (hidden not in out) if hidden else out == text, out
 
 
 def test_what_an_eval_check_may_return():
-    for back, passed in (([True, False], 0), ([True, True], 1), ({"tool": "refund"}, 1), ({"ok": False}, 0), ({}, 0)):
+    for back, passed in (([True, False], 0), ([True, True], 1), ({"tool": "refund"}, 0), ({"pass": False}, 0), ({"pass": True}, 1), ({"ok": False}, 0), ({}, 0)):
         assert run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: back)], threshold=0).pass_rate == passed, back
+    assert hosts(NS(name="gpt-oss:120b-cloud", client=NS(base_url="http://localhost:11434/v1"))) == ["ollama.com"]
     assert hosts(NS(name="support-cloud", client=NS(base_url="http://llm.internal:8000/v1"))) == ["llm.internal"]

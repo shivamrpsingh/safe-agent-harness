@@ -127,8 +127,9 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
     return text, found
 
 
-# A name that says that its number is a phone's: phone, customerPhone, tel_no; not iphone_units or mobile_downloads.
-PHONE_NAME = re.compile(r"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:tele|cell)?phone|mobile|whatsapp|tel|fax|cell)(?:[_ -]?(?:numbers?|nos?|nums?|nrs?))?s?$", re.IGNORECASE)
+# A name that says that its number is a phone's: phone2, homePhone, tel_no. Not iphone_units or mobile_downloads.
+PHONE_NAME = re.compile(r"(?!.*(?:count|units?|sold|sales|downloads?|views?|users?|visits?|price|revenue|total|sessions?|clicks?)$)"
+                        r"(?:.*(?<!i)(?<!head)(?<!micro)(?:phone|mobile|whatsapp)|.*(?<![a-z])(?:tel|fax|cell)(?![a-z]))", re.IGNORECASE)
 
 
 def _phones(v: Any) -> Any:
@@ -139,7 +140,7 @@ def _phones(v: Any) -> Any:
 
 def _strings(v: Any) -> list[str]:
     if isinstance(v, dict):
-        return [s for k, x in v.items() for s in (str(k), *_strings(x))]
+        return [s for k, x in v.items() for s in (f"{k}: {x}" if isinstance(x, str) else str(k), *_strings(x))]     # a value is read with its name
     return [s for x in v for s in _strings(x)] if isinstance(v, list) else [v] if isinstance(v, str) else []
 
 
@@ -150,7 +151,7 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
         out: dict = {}
         for k, v in value.items():
             name = redact(k, kinds)[0] if isinstance(k, str) else k
-            if isinstance(k, str) and PHONE_NAME.search(k) and (not kinds or "phone" in kinds):
+            if isinstance(k, str) and PHONE_NAME.match(k) and (not kinds or "phone" in kinds):
                 v = _phones(v)
             if isinstance(k, str) and isinstance(v, str):
                 v = redact(v, kinds)[0]     # first by itself: written as JSON, a new line before an address is a letter
