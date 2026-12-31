@@ -72,10 +72,10 @@ def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[t
     return out
 
 
-def _ruled(harness: Harness, approver: Any) -> set[str]:
-    """The tools this approver decides about, in the agent and in workers that share it."""
-    names = {t.name for t in harness.tools} if harness.approver is approver else set()
-    return names.union(*(_ruled(t.worker, approver) for t in harness.tools if t.worker is not None))
+def _team(harness: Harness, where: str = "") -> list[tuple[str, Harness]]:
+    """The agent and every worker below it, each with the end of its finding ids."""
+    return [(where, harness)] + [one for t in harness.tools if t.worker is not None
+                                 for one in _team(t.worker, f"@{t.name}{where}")]
 
 
 class Finding(BaseModel):
@@ -173,7 +173,9 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                 "changes something.",
                 "Tag it Risk.WRITE or Risk.IRREVERSIBLE. If it only reads, rename it or "
                 "ignore this finding by id.")
-        if t.risk is Risk.WRITE and not t.undo and t.name.split("_")[0].lower() in FINAL_VERBS:
+        parts = t.name.lower().split("_")       # "email" at the end is a noun: update_email
+        if t.risk is Risk.WRITE and not t.undo and (
+                parts[0] in FINAL_VERBS or parts[-1] in FINAL_VERBS - {"email"}):
             add(f"P4.write-named-final:{t.name}", "advice",
                 f"{t.name} is tagged write, so it runs with no approval, but its name says it "
                 "cannot be taken back.",
@@ -203,10 +205,14 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     if allow_all in (harness.approver, getattr(harness.approver, "escalate", None)):
         add("P4.allow-all", "blocking", "The approver approves every irreversible action.",
             "Use policy_approver with a human escalate=. allow_all is for tests only.")
-    known = _ruled(harness, harness.approver)
-    for name in getattr(harness.approver, "rules", None) or ():
-        if name not in known:
-            add(f"P4.rule-for-unknown-tool:{name}", "advice",
+    team, seen = _team(harness), []
+    for where, agent in team:               # an approver can be shared, so its rules are looked at once
+        if any(agent.approver is a for a in seen):
+            continue
+        seen.append(agent.approver)
+        known = {t.name for _, other in team if other.approver is agent.approver for t in other.tools}
+        for name in sorted(set(getattr(agent.approver, "rules", None) or ()) - known):
+            add(f"P4.rule-for-unknown-tool:{name}{where}", "advice",
                 f"The approver has a rule for '{name}', and no tool has that name, so the rule "
                 "never applies.",
                 "Correct the name, or remove the rule.")
@@ -227,8 +233,8 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         if t.worker is None:
             continue
         for f in audit(t.worker).findings:
-            if f.id.startswith("P4.rule-for-unknown-tool") and t.worker.approver is harness.approver:
-                continue                    # one shared approver, already looked at above
+            if f.id.startswith("P4.rule-for-unknown-tool"):
+                continue                    # looked at above, for the whole team
             if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5"):
                 add(f"{f.id}@{t.name}", f.severity, f"In the worker {t.name}: {f.message}", f.fix)
 

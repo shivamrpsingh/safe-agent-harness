@@ -353,3 +353,25 @@ def test_the_audit_sees_a_final_action_tagged_as_a_write_and_outside_text_that_c
     assert "P4.write-named-final:send_contract" in found and "P5.outside-text-can-act" in found
     assert found["P4.allow-all"] == "blocking"              # behind a policy it still says yes to everything
     assert "P5.outside-text-can-act" not in ids([refund, page], before_tool=lambda *a: None)
+
+
+def test_the_audit_sees_a_final_verb_at_the_end_of_a_write_tool_name_but_not_in_the_middle():
+    @tool(risk=Risk.WRITE)
+    def customer_refund(order: str):
+        """Refund an order in full to the card it was paid with."""
+
+    @tool(risk=Risk.WRITE)
+    def order_Delete(order: str):
+        """Delete an order and all of its lines from the shop."""
+
+    @tool(risk=Risk.WRITE)
+    def mark_refund_seen(order: str):
+        """Note on an order that someone has looked at its refund."""
+
+    @tool(risk=Risk.WRITE)
+    def update_email(address: str):
+        """Change the address we write to in a customer's profile."""
+
+    report = Harness([FakeModel([])], ToolRegistry([customer_refund, order_Delete, mark_refund_seen, update_email])).audit()
+    found = {f.id for f in report.findings if f.id.startswith("P4.write-named-final")}
+    assert found == {"P4.write-named-final:customer_refund", "P4.write-named-final:order_Delete"}

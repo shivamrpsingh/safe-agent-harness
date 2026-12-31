@@ -63,6 +63,12 @@ def test_the_audit_looks_inside_a_worker_and_at_the_names_in_a_policy():
     team = policy_approver({"refund": lambda a: True, "look": lambda a: True, "refnud": lambda a: True})
     lead = make(tools=[refund, make(tools=[look], approver=team).as_tool("helper", "Helps.")], approver=team)
     assert [f.id for f in lead.audit().advice if "unknown" in f.id] == ["P4.rule-for-unknown-tool:refnud"]
+    # lead and grandchild share one approver; the worker between them has its own, with a mistake in it
+    low = make(tools=[look], approver=team)
+    mid = make(tools=[refund, low.as_tool("low", "Helps.")], approver=policy_approver({"lok": lambda a: True}))
+    lead = make(tools=[refund, mid.as_tool("mid", "Helps.")], approver=team)
+    assert sorted(f.id for f in lead.audit().advice if "unknown" in f.id) == [
+        "P4.rule-for-unknown-tool:lok@mid", "P4.rule-for-unknown-tool:refnud"]
 
 
 def test_the_page_says_who_decides():
