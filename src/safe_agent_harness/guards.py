@@ -105,7 +105,7 @@ PII_PATTERNS: dict[str, str] = {
     "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
                 r"|\bgithub_pat_\w{30,}|\bglpat-[\w-]{20,}|\bxox[abeoprs]-[\w-]{10,}|\bAIza[\w-]{30,}"),
     "token": (r"\beyJ(?:(?!-eyJ)[\w-]){8,}\.[\w-]{8,}\.[\w-]*"    # a signed web token
-              r"|(?P<keep>(?i:\bauthorization\W{1,8}(?=bearer)))(?i:bearer\s+)[\w.~+/-]{16,}=*"
+              r"|(?P<keep>(?i:(?<![a-z0-9])authorization[\"']?\s{0,3}[:=][\s\"'\[(]{0,6}(?=bearer)))(?i:bearer\s+)[\w.~+/-]{16,}=*"
               # on its own it must be long or mixed: "bearer responsibilities" is not one
               r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
     "private_key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",

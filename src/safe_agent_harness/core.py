@@ -19,13 +19,14 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field, fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, ValidationError, create_model
 from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, allow_all, ask
@@ -151,38 +152,61 @@ class FailureLog:
 
 
 # ---------------------------------------------------------------- memory
-def _names(field: Any, inside: bool = False) -> set[str]:
-    """Every other name a value of this field can be given under. `inside`: the names of the
-    larger values it is taken out of (AliasPath)."""
+def _names(field: Any) -> list[tuple]:
+    """Every other name a value of this field can be given under, each as the path to it."""
     also = getattr(field.validation_alias, "choices", [field.validation_alias])
-    if inside:
-        return {a.path[0] for a in also if isinstance(a, AliasPath) and isinstance(a.path[0], str)}
-    return {a for a in (field.alias, *also) if isinstance(a, str)}
+    return [tuple(a.path) if isinstance(a, AliasPath) else (a,) for a in (field.alias, *also) if a]
 
 
-def _will_run(value: Any, given: dict | None = None, plain: bool = False) -> Any:
+def _keep(value: Any) -> Any:
+    """Turn values that can be read only once (an `Iterable` argument) into lists, in place. Whoever
+    looks at the arguments first would otherwise leave the tool with nothing."""
+    if isinstance(value, Iterator):
+        return [_keep(v) for v in value]
+    if isinstance(value, dict):
+        for k, v in value.items():
+            value[k] = _keep(v)
+    elif isinstance(value, list):
+        value[:] = [_keep(v) for v in value]
+    elif isinstance(value, tuple):
+        new = [_keep(v) for v in value]
+        return type(value)(*new) if hasattr(value, "_fields") else tuple(new)
+    elif isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
+        for name in type(value).model_fields if isinstance(value, BaseModel) else [f.name for f in fields(value)]:
+            object.__setattr__(value, name, _keep(getattr(value, name)))    # frozen ones too
+    return value
+
+
+def _will_run(value: Any, plain: bool = False) -> Any:
     """What a call will really do: each checked value under its name and all its aliases, defaults
     and hidden fields included, at every depth. A rule sees the same value whichever name it reads,
     and never one the model wrote beside it, not even a key that the tool does not take. The real
     value, not what a serializer makes of it. `plain` is for people and policies: text, numbers,
     lists and dicts only."""
+    if isinstance(value, RootModel):
+        return _will_run(value.root, plain)
     if isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
         kind = type(value)
         model = isinstance(value, BaseModel)
         known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
+        worked_out = getattr(getattr(kind, "__pydantic_decorators__", None), "computed_fields", {})
         out = dict(value.model_extra or {}) if model else {}
-        real = {n: _will_run(getattr(value, n), None, plain) for n in (
-            (*known, *kind.model_computed_fields) if model else (f.name for f in fields(value)))}
+        real = {n: _will_run(getattr(value, n), plain)
+                for n in (*(known if model else (f.name for f in fields(value))), *worked_out)}
         for name, info in known.items():
-            out.update({k: given[k] for k in _names(info, inside=True) if k in (given or {})})
-        for name, info in known.items():
-            out.update(dict.fromkeys(_names(info), real[name]))
+            for *into, last in _names(info) if name in real else ():    # an InitVar is not kept
+                at = out
+                for step in into:
+                    if not isinstance(at.get(step), dict):
+                        at[step] = {}
+                    at = at[step]
+                at[last] = real[name]
         out.update(real)
         return to_jsonable_python(out, fallback=str) if plain else out
     if isinstance(value, dict):
-        return {k: _will_run(v, None, plain) for k, v in value.items()}
+        return {k: _will_run(v, plain) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        shown = [_will_run(v, None, plain) for v in value]
+        shown = [_will_run(v, plain) for v in value]
         if plain or isinstance(value, list) or any(isinstance(v, BaseModel) for v in value):
             return shown
         return value if isinstance(value, (set, frozenset)) else tuple(shown)
@@ -202,9 +226,9 @@ TWICE = "it may have happened twice: the first call got no answer, and the secon
 
 # By name, because each HTTP library has its own. The first list holds only names that surely mean
 # "never connected"; every other connection error may have been cut off after it was sent.
-NOT_SENT = re.compile(r"connecttimeout|connecterror|connectorerror|connectionrefused|newconnection"
+NOT_SENT = re.compile(r"connecttimeout|(?<!dis)connecterror|connectorerror|connectionrefused|newconnection"
                       r"|endpointconnection|nameresolution|pooltimeout", re.I)
-CUT_OFF = re.compile(r"timeout|connection|disconnected|(read|write|protocol)error|incompleteread", re.I)
+CUT_OFF = re.compile(r"timeout|connection|disconnect|chunkedencoding|payloaderror|(read|write|protocol)error|incompleteread", re.I)
 
 
 def _no_answer(e: Exception) -> bool:
@@ -1029,7 +1053,7 @@ class Harness:
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
-    def _refused(self, run: _Run, t: Tool, args: BaseModel, payload: dict) -> str | None:
+    def _refused(self, run: _Run, t: Tool, args: BaseModel) -> str | None:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
@@ -1038,7 +1062,7 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, _will_run(args, payload), view)
+            why = self.before_tool(t.name, _will_run(args), view)
         except Exception as e:  # noqa: BLE001
             why = f"the rule for this tool failed ({type(e).__name__})"
         if why is None:
@@ -1239,7 +1263,7 @@ class Harness:
         if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
             payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
         try:
-            args = t.args_model(**payload)
+            args = _keep(t.args_model(**payload))   # an item of an Iterable is checked only here
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
@@ -1262,12 +1286,12 @@ class Harness:
                 settled = self._settle(run, t, args, raw_args, key)
                 if settled is not None:
                     return settled
-        refused = self._refused(run, t, args, payload)
+        refused = self._refused(run, t, args)
         if refused is not None:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**_will_run(args, payload, plain=True), "idempotency_key": key})
+            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key})
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash

@@ -5,13 +5,14 @@ import os
 import stat
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from decimal import Decimal
 from types import SimpleNamespace as NS
-from typing import Any
+from typing import Any, Iterable
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from safe_agent_harness import (AnthropicClient, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
                                 NotExecuted, OutputValidator, Risk, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
@@ -461,6 +462,18 @@ class Box:
     size: int
 
 
+@pydantic_dataclass
+class Order:
+    qty: int
+    price: int
+    token: InitVar[str] = ""
+
+    @computed_field
+    @property
+    def total(self) -> int:
+        return self.qty * self.price
+
+
 def test_no_name_and_no_depth_hides_what_a_call_will_do():
     class Bank(BaseModel):
         limit: int = Field(validation_alias=AliasChoices("limitUsd", "limit_usd"))
@@ -472,13 +485,15 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
         note: bytes = b"\xff"
         box: Box
         x: int = Field(validation_alias=AliasPath("deep", "x"))
+        z: int = Field(validation_alias=AliasChoices("z", AliasPath("far", "z")))
+        order: Order = Order(2, 3)
 
     class Open(BaseModel):
         model_config = ConfigDict(extra="allow")
         amount: int = Field(alias="amountUsd")
 
     seen = []
-    for model, args in ((Choices, {"amount_usd": 900, "amountUsd": 900, "approved": True, "box": {"size": 3}, "deep": {"x": 7}, "to": [{"limit_usd": 900, "iban": "thief"}]}),
+    for model, args in ((Choices, {"amount_usd": 900, "amountUsd": 900, "approved": True, "box": {"size": 3}, "deep": {"x": 7, "y": 1}, "z": 5, "far": {"z": 1}, "to": [{"limit_usd": 900, "iban": "thief"}]}),
                         (Open, {"amountUsd": 900, "amount": 5, "memo": "hi"})):
         t = Tool("pay", "Pay.", model, lambda a: "paid", Risk.IRREVERSIBLE)
         Harness([FakeModel([("pay", {**args, "idempotency_key": "k"}), "done"])], ToolRegistry([t]), before_tool=lambda t, a, v: seen.append(a),
@@ -488,7 +503,34 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
         assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
     assert "approved" not in seen[0] and "approved" not in seen[1]      # a key the tool does not take
     assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"] == {"x": 7}
+    assert seen[0]["far"] == {"z": 5} and seen[1]["order"] == {"qty": 2, "price": 3, "total": 6}
     assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
+
+
+def test_looking_at_the_arguments_does_not_use_them_up():
+    class Names(RootModel[list[str]]):
+        pass
+
+    class Part(BaseModel):
+        model_config = ConfigDict(frozen=True)
+        to: Iterable[int]
+
+    class Mail(BaseModel):
+        to: Iterable[int]
+        parts: list[Part] = []
+        pair: tuple[Part, Iterable[int]] | None = None
+        names: Names = Names([])
+
+    args = {"to": [1, 2], "parts": [{"to": [3]}], "pair": [{"to": [4]}, [5]], "names": ["a", "b"]}
+    for risk in Risk:
+        got, seen = [], []
+        t = Tool("mail", "Mail.", Mail, lambda a: got.append((list(a.to), list(a.parts[0].to), list(a.pair[0].to), list(a.pair[1]))) or "sent", risk)
+        Harness([FakeModel([("mail", {**args, "idempotency_key": "k"} if risk is Risk.IRREVERSIBLE else args), "done"])], ToolRegistry([t]),
+                before_tool=lambda t, a, v: seen.append(a) and None, approver=lambda t, a, r: seen.append(a) or True).run("u", "s", "t")
+        assert got == [([1, 2], [3], [4], [5])], risk
+        assert all(a["to"] == [1, 2] and a["names"] == ["a", "b"] and a["parts"][0]["to"] == [3] for a in seen) and seen
+    wrong = Harness([FakeModel([("mail", {"to": ["x"]}), "done"])], ToolRegistry([t]), approver=allow_all).run("u", "s", "t", structured=True)
+    assert wrong.status == "ok" and len(got) == 1           # a wrong item is refused like any wrong argument
 
 
 def test_a_number_is_shown_only_when_it_is_the_exact_amount():
@@ -516,9 +558,9 @@ def test_only_a_call_that_was_sent_may_have_happened():
         script = [("save", {"x": 1})] * len(steps)
         return Harness([FakeModel([*script, "done"])], ToolRegistry([save])).run("u", "s", "t", structured=True).unresolved
     made = lambda name: type(name, (Exception,), {})("x")       # as httpx, requests and botocore name them
-    for name in ("ConnectTimeout", "ConnectError", "NewConnectionError", "EndpointConnectionError", "PoolTimeout", "ConnectionRefusedError"):
+    for name in ("ConnectTimeout", "ConnectError", "NewConnectionError", "EndpointConnectionError", "PoolTimeout", "ConnectionRefusedError", "ClientConnectorError"):
         assert "may have" not in str(left(made(name))), name
-    for name in ("ReadTimeout", "ReadTimeoutError", "ConnectionError", "ReadError", "RemoteProtocolError", "ConnectionClosedError", "ClientConnectionError", "BrokenConnectionError"):
+    for name in ("ReadTimeout", "ReadTimeoutError", "ConnectionError", "ReadError", "RemoteProtocolError", "ConnectionClosedError", "ClientConnectionError", "BrokenConnectionError", "DisconnectError", "ChunkedEncodingError", "ClientPayloadError"):
         assert "may have happened" in str(left(made(name))), name
     no = ToolResult(status="failed", summary="not created", retryable=False)
     assert "twice" in str(left(TimeoutError(), "saved", no))
@@ -534,11 +576,11 @@ def test_a_run_moved_to_production_is_told_so(tmp_path):
 
 
 def test_words_that_only_look_like_keys_stay_and_passwords_in_addresses_go():
-    for kept in ("pk_order_line_items_product", "bearer responsibilities", "Bearer Responsibilities"):
+    for kept in ("pk_order_line_items_product", "bearer responsibilities", "For authorization, bearer responsibilities apply.", "Bearer Responsibilities"):
         assert redact(kept) == (kept, [])
     header = json.loads(redact('{"Authorization": "Bearer qwhzkdjrmnvbxlpatyse"}')[0])
     assert header == {"Authorization": "[REDACTED:token]"}
-    for name in ("Authorization=%s", "Authorization:  %s", "{'authorization':'%s'}", '"Authorization": ["%s"]'):
+    for name in ("Authorization=%s", "Authorization:  %s", "{'authorization':'%s'}", '"Authorization": ["%s"]', "HTTP_AUTHORIZATION: %s"):
         assert redact(name % "Bearer abcdefghijklmnopqrs")[0] == name % "[REDACTED:token]"
     assert redact("session-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl")[0] == "session-[REDACTED:token]"
     for gone in ("Bearer qwhzkdjrmnvbxlpatyseqwhz", "Bearer qwerty-asdfgh-zxcvbn-poiuyt", "sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
