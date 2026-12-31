@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from safe_agent_harness import (Budget, EvalCase, FailureLog, FakeModel, Harness, MemorySink, OllamaClient, OpenAIClient,
+from safe_agent_harness import (Budget, CostBudget, EvalCase, FailureLog, FakeModel, Harness, MemorySink, NotExecuted, OllamaClient, OpenAIClient,
                                 OutputRejected, OutputValidator, Risk, Tool, ToolRegistry, ToolResult, Tracer,
                                 TransientError, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox)
 from safe_agent_harness.approvers import ApprovalRequest
@@ -202,7 +202,7 @@ def test_a_key_counts_for_the_customer_and_for_every_agent_on_the_work():
 
 
 @pytest.mark.parametrize("status,happened,times,told", [
-    ("environment_failure", True, 1, False), ("failed", True, 1, False), ("environment_failure", None, 2, False), ("environment_failure", [], 1, True), ("environment_failure", "no lookup", 1, True)])
+    ("environment_failure", True, 1, False), ("failed", True, 1, True), ("failed", None, 2, False), ("environment_failure", None, 2, False), ("environment_failure", [], 1, True), ("environment_failure", "no lookup", 1, True)])
 def test_no_answer_is_no_answer_whether_it_is_raised_or_returned(status, happened, times, told):
     ran = []
 
@@ -318,3 +318,115 @@ def test_a_sandbox_that_runs_out_of_time_takes_its_container_down(tmp_path, monk
         run_in_sandbox("while True: pass", timeout=1)
     started, stopped = log.read_text().splitlines()
     assert stopped.split()[-1] in started and stopped.startswith("rm -f")
+
+
+# ---------------------------------------------------------------- what the third reviewer found, on the same day
+def key(name, **args):
+    return ("pay", {**args, "idempotency_key": name})
+
+
+def test_a_busy_service_does_not_block_the_payment():
+    ran = []
+
+    def busy(a):
+        ran.append(1)
+        return ToolResult(status="failed", category="transient", retryable=True, summary="429") if len(ran) == 1 else "paid"
+    end = run([key("k", amount=5)] * 2, [Tool("pay", "Pay.", Amount, busy, Risk.IRREVERSIBLE)], approver=allow_all)
+    assert len(ran) == 2 and end.unresolved == []
+
+
+def test_a_job_that_did_not_start_does_not_answer_with_the_job_before_it(tmp_path):
+    def down(*a):
+        raise KeyboardInterrupt
+    file, monday = tmp_path / "run.json", FakeModel(["Monday: all paid"])
+    Harness([monday], ToolRegistry()).run("u", "s", "Report for Monday", checkpoint=file)
+    monday.step = down
+    with pytest.raises(KeyboardInterrupt):
+        Harness([monday], ToolRegistry()).run("u", "s", "Report for Tuesday", checkpoint=file)
+    assert Harness([FakeModel(["Tuesday"])], ToolRegistry()).resume(file) == "Tuesday"
+
+
+def test_every_payment_that_did_not_happen_is_named(tmp_path):
+    def one(a):
+        if a.amount == 2:
+            raise NotExecuted("card declined")
+        return ToolResult(status="failed", summary="no") if a.amount == 3 else "paid"
+    tool = Tool("pay", "Pay.", Amount, one, Risk.IRREVERSIBLE)
+    batch = [key(f"k{n}", amount=n) for n in range(1, 6)]
+    end = run([batch], [tool], approver=allow_all, before_tool=lambda n, a, v: "too much" if a["amount"] == 4 else None)
+    assert [u.split(",")[0] for u in end.unresolved] == ['pay {"amount": 2', 'pay {"amount": 3', 'pay {"amount": 4']
+
+
+def test_a_tool_that_breaks_after_an_hour_of_work_has_a_price():
+    def broke(a):
+        raise RuntimeError("out of memory")
+    for risk, call in ((Risk.READ, ("pay", {"amount": 1})), (Risk.IRREVERSIBLE, key("k"))):
+        end = run([call] * 5, [Tool("pay", "Pay.", Amount, broke, risk, dollars=20)], approver=allow_all, budget=lambda: CostBudget(max_dollars=50))
+        assert end.cost == (60 if risk is Risk.READ else 20)        # the second one is sent once: nobody knows how it ended
+
+    def nothing(a):
+        raise NotExecuted("closed")
+    assert run([key("k")], [Tool("pay", "Pay.", Amount, nothing, Risk.IRREVERSIBLE, dollars=20)], approver=allow_all).cost == 0
+
+
+def test_what_a_helper_left_unknown_stays_open_until_a_lookup_settles_it():
+    for known in (False, True):
+        sent = []
+
+        def lost(a):
+            sent.append(1)
+            raise TimeoutError
+        tool = Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE, reconcile=lambda a: "paid" if known and looked.append(1) or len(looked) > 1 else 1 / 0)
+        looked = []
+        helper = Harness([FakeModel([key("k", amount=5), "sent", key("k", amount=5) if known else "looks settled", "ok"])], ToolRegistry([tool]), approver=allow_all)
+        end = run([("helper", {"task": "pay Bob"})] * 2, [helper.as_tool("helper", "Pays.")])
+        assert len(sent) == 1 and any("outcome unknown" in u for u in end.unresolved) is not known
+
+
+def test_an_async_tool_is_refused_and_never_counts_as_done():
+    async def later(a):
+        return "paid"
+
+    class Later:
+        async def __call__(self, a):
+            return "paid"
+    for kw in ({"fn": later}, {"fn": Later()}, {"fn": lambda a: 1, "reconcile": later}):
+        with pytest.raises(TypeError, match="plain function"):
+            Tool("pay", "Pay.", Amount, risk=Risk.IRREVERSIBLE, **kw)
+    end = run([key("k")], [Tool("pay", "Pay.", Amount, lambda a: later(a), Risk.IRREVERSIBLE)], approver=allow_all)
+    assert "it did not happen" in end.unresolved[0]
+
+
+def test_resume_remembers_what_every_stopped_run_spent_and_what_was_verified(tmp_path):
+    class Cut(FakeModel):
+        def step(self, *a, **k):
+            return {**super().step(*a, **k), "stop": "max_tokens", "dollars": 1}
+    file, agent = tmp_path / "r", Harness([Cut(["half"] * 9)], ToolRegistry(), budget=lambda: CostBudget(max_dollars=2.5))
+    ends = [agent.run("u", "s", "t", checkpoint=file, structured=True)] + [agent.resume(file, structured=True) for _ in range(4)]
+    assert [e.cost for e in ends] == [1, 2, 3, 3, 3] and ends[-1].stop_reason == "budget"
+    agent = Harness([FakeModel(["fine"])], ToolRegistry(), verifier=lambda text, view: True)
+    agent.run("u", "s", "t", checkpoint=file)
+    assert agent.resume(file, structured=True).verified is True
+
+
+def test_a_job_that_is_given_twice_pays_once_also_in_a_new_process(tmp_path):
+    ran, file = [], tmp_path / "job"
+
+    def stop(a):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        Harness([FakeModel([key("k", amount=5), ("look", {})])], ToolRegistry([pay(ran), Tool("look", "Look.", Amount, stop)]), approver=allow_all).run("u", "s", "t", checkpoint=file)
+    again = Harness([FakeModel([key("k", amount=5), "done"])], ToolRegistry([pay(ran)]), approver=allow_all)
+    again.run("u", "s", "t", checkpoint=file)
+    assert len(ran) == 1
+
+
+def test_a_backup_does_not_write_after_the_switch_and_a_broken_limiter_does_not_raise(monkeypatch):
+    wrote = []
+
+    def down(a):
+        monkeypatch.setenv("AGENT_KILL_SWITCH", "1")
+        raise NotExecuted("down")
+    run([("send", {})], [Tool("send", "Send.", Amount, down, Risk.WRITE, fallback="post"), Tool("post", "Post.", Amount, wrote.append, Risk.WRITE)])
+    monkeypatch.delenv("AGENT_KILL_SWITCH")
+    assert not wrote and run([], [], rate_limiter=NS()).stop_reason == "error"

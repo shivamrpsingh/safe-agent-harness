@@ -159,6 +159,19 @@ If the run died while an irreversible tool was in flight, `resume()` does not se
 Give the tool a `reconcile=` function that asks the external system whether the action
 happened; without one, the outcome is reported as unknown and listed in `unresolved`.
 
+A payment needs three things from you:
+
+- **Take the key and pass it on.** Name `idempotency_key` as an argument of the tool, hand it to the payment
+  service, and look the payment up by it. An order can have two refunds, and a payment can arrive after
+  `reconcile` has already said no. Only the service can refuse the second one.
+- **Read `unresolved`, not only the answer.** Every irreversible call that did not happen is named there, also
+  when the model says "all paid".
+- **Use one checkpoint file for each job.** `run()` on a file that exists starts over. It knows the keys that
+  are saved there, so it does not pay again, but it does repeat other writes. To go on, use `resume()`.
+
+`RateLimiter` lets one user start 10 runs a minute unless you pass your own. A `before_tool` rule holds for the
+agent it is given to: give a helper its own.
+
 To see runs as they happen, read [The live view](live-view.md).
 
 ### Choose the model for each step

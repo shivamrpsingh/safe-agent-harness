@@ -52,7 +52,7 @@ def test_a_rule_holds_the_order_and_no_one_is_asked_to_approve_what_it_refuses()
 
     result = Harness([FakeModel([("deploy", key("1")), "released"])], ToolRegistry([deploy]),
                      before_tool=after_tests, approver=lambda n, a: True).run("u", "s", "t", structured=True)
-    assert result.unresolved == ["deploy: the last call did not succeed"]
+    assert result.unresolved == ['deploy {"idempotency_key": "1", "version": "1"}: it did not happen']
 
 
 def test_a_broken_rule_refuses_and_a_broken_clean_up_keeps_the_result():

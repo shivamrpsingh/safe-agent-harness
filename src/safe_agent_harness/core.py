@@ -427,6 +427,8 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
     return to_jsonable_python(value, fallback=str) if plain and not isinstance(value, _Unused) else value
 
 
+NOT_DONE = "it did not happen"
+UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
 
@@ -436,6 +438,16 @@ TWICE = "it may have happened twice: the first call got no answer, and the secon
 NOT_SENT = re.compile(r"connecttimeout|(?<!dis)connecterror|connectorerror|connectionrefused|newconnection"
                       r"|endpointconnection|nameresolution|pooltimeout", re.I)
 CUT_OFF = re.compile(r"timeout|connection|disconnect|chunkedencoding|payloaderror|(read|write|protocol)error|incompleteread", re.I)
+
+
+def _ran(out: Any) -> Any:
+    """A coroutine that nobody awaits is not a result."""
+    if inspect.iscoroutine(out):
+        out.close()
+        raise NotExecuted("it is async, so it did not run: write it as a plain function")
+    if inspect.isawaitable(out):
+        raise RuntimeError("it returned something to wait for, so its result was not seen")
+    return out
 
 
 def _no_answer(e: Exception) -> bool:
@@ -663,11 +675,19 @@ class Tool:
     dollars: float = 0.0
     gpu_minutes: float = 0.0
     # R5: asks the external system whether an irreversible action already happened.
-    # Return None if it did not, or a description of what exists if it did.
+    # Return None if it did not, or a description of what exists if it did. Look it up by the key:
+    # an order can have two refunds. A tool with an `idempotency_key` argument is given the key.
     reconcile: Callable[[BaseModel], Any] | None = None
     undo: str = ""  # how to reverse the action; shown to the approver
     envs: tuple[str, ...] = ()  # O1: environments the tool may run in; empty means all
     worker: Any = field(default=None, repr=False)   # the agent behind this tool, set by as_tool
+
+    def __post_init__(self) -> None:
+        for f in filter(None, (self.fn, self.reconcile)):
+            f = inspect.unwrap(f)
+            if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
+                raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
+                                "function, for example one that calls asyncio.run")
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -675,13 +695,12 @@ class Tool:
 
     def spec(self) -> dict:
         schema = self.args_model.model_json_schema()
-        if self.risk is Risk.IRREVERSIBLE and not self.takes_key():
+        if self.risk is Risk.IRREVERSIBLE:
             # The model can only send a key it has been told about.
-            schema = dict(schema)
-            schema["properties"] = {**schema.get("properties", {}),
-                                    "idempotency_key": {"type": "string", "minLength": 4,
-                                                        "description": KEY_HELP}}
-            schema["required"] = [*schema.get("required", []), "idempotency_key"]
+            own = schema.get("properties", {})
+            schema = {**schema, "properties": {**own, "idempotency_key": {
+                "description": KEY_HELP, **own.get("idempotency_key", {"type": "string", "minLength": 4})}},
+                "required": [*(r for r in schema.get("required", []) if r != "idempotency_key"), "idempotency_key"]}
         return {"name": self.name, "description": self.description, "input_schema": schema}
 
 
@@ -1034,6 +1053,13 @@ class _Keys:
     submitted: dict[str, dict] = field(default_factory=dict)    # sent, not confirmed
     held: dict[str, Any] = field(default_factory=dict)          # the run that is acting on it now
 
+    def take(self, saved: dict, *owners: str) -> None:
+        """What a checkpoint knows of this customer, also when another process wrote it."""
+        for own in owners:
+            seen, sent = (saved.get("seen") or {}).get(own) or (), (saved.get("submitted") or {}).get(own) or {}
+            self.seen.update(seen)
+            self.submitted.update({k: v for k, v in sent.items() if k not in self.seen})
+
 
 @dataclass
 class _Run:
@@ -1065,6 +1091,7 @@ class _Run:
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
     over: Exception | None = None        # the cost of the last call passed a limit
+    began: bool = False                  # it was let in: from here on it is saved, also when it stops
     going: dict | None = None            # the write that was sent and has not answered yet
     told: str = ""                       # resume(note=), given once the step in flight is done
     keys: _Keys = field(default_factory=_Keys)
@@ -1347,15 +1374,18 @@ class Harness:
         return None
 
     def _settle(self, run: _Run, t: Tool, args: BaseModel, raw_args: dict, key: str,
-                error: Exception | None = None) -> str | None:
+                error: Exception | None = None, denied: bool = False) -> str | None:
         """Decide what happened to a submitted irreversible call (R5).
 
         Returns the result to give the model, or None when the action is confirmed not to
-        have happened and is safe to run.
+        have happened and is safe to run. `denied`: the tool itself says that it did not happen.
         """
+        sent = run.keys.submitted.setdefault(key, {"tool": t.name, "args": raw_args, "run": run.trace_id})
+        if denied:
+            sent["denied"] = True
         if t.reconcile is not None:
             try:
-                found = t.reconcile(_keep(args))
+                found = _ran(t.reconcile(_keep(args)))
                 if found is not None and found is not False and not found:
                     raise ValueError(f"it returned {found!r}: return the record, or None when it did not happen")
             except Exception as e:  # noqa: BLE001 - a failed lookup leaves the outcome unknown
@@ -1364,15 +1394,24 @@ class Harness:
                 happened = found is not None and found is not False
                 self.tracer.event(run.trace_id, "reconciled", tool=t.name, key=key,
                                   happened=happened)
-                run.keys.submitted.pop(key, None)
                 if not happened:
+                    run.keys.submitted.pop(key, None)
                     return None
-                return self._finish_tool(run, t, raw_args, found, key)
+                if not sent.get("denied"):
+                    if not sent.get("charged"):     # the run was stopped before its cost was written down
+                        self._cost(run, t)
+                    return self._finish_tool(run, t, raw_args, found, key)
+                denied = False      # the tool says no and the lookup says yes, perhaps of an earlier action like it
+        if denied:                  # nothing speaks against what the tool says
+            run.keys.submitted.pop(key, None)
+            return None
         self.tracer.event(run.trace_id, "outcome_unknown", tool=t.name, key=key,
                           error=str(error) if error else "")
         run.note(f"{t.name}: outcome unknown (idempotency_key {key})")
-        return (f"OUTCOME UNKNOWN: '{t.name}' was submitted with idempotency_key '{key}' but no "
-                "result was confirmed. It was not sent again. Check whether it happened before "
+        why = ("but the tool says that it did not happen, and the lookup found something like it"
+               if sent.get("denied") else "but no result was confirmed")
+        return (f"OUTCOME UNKNOWN: '{t.name}' was submitted with idempotency_key '{key}' {why}. "
+                "It was not sent again. Check whether it happened before "
                 "retrying, and do not retry with a new key.")
 
     def _tool_failed(self, run: _Run, t: Tool, raw_args: dict, error: Exception, depth: int,
@@ -1389,6 +1428,10 @@ class Harness:
         then = self.tools.get(backup) if backup and unsure else None
         if then is not None and then.risk is not Risk.READ:
             backup = None
+        if backup and _killed():
+            backup = None
+        if t.risk is Risk.IRREVERSIBLE and not backup:
+            run.note(self._label(t.name, raw_args) + NOT_DONE)
         maybe = ""
         if unsure and _no_answer(error):
             run.note(self._label(t.name, raw_args) + MAYBE)
@@ -1456,7 +1499,9 @@ class Harness:
         # settle a write that may have happened: it may now have happened twice.
         label = self._label(t.name, raw_args)
         before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
-        run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
+        # Nor does the same work given to a helper again settle what the helper left unknown.
+        run.unresolved = [u for u in run.unresolved if not u.startswith(label)
+                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE))]
         if before:      # a call that says it did not work leaves the earlier ones as open as before
             worked = said is None or said.status == "ok"
             run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
@@ -1480,11 +1525,12 @@ class Harness:
                                      (told.summary if told else "") or status, raw_args, task=run.task)
         if said is not None and said.status != "ok":
             run.keys.submitted.pop(key, None)     # the tool reports that it did not happen
+            if key:
+                run.note(label + NOT_DONE)
             key = ""
         if key:
             run.keys.submitted.pop(key, None)
             run.keys.seen.add(key)
-        self._cost(run, t)
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)
@@ -1500,7 +1546,9 @@ class Harness:
         self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=shown[:keep], **meta)
         return result
 
-    def _cost(self, run: _Run, t: Tool) -> None:
+    def _cost(self, run: _Run, t: Tool, key: str = "") -> None:
+        if key in run.keys.submitted:
+            run.keys.submitted[key]["charged"] = True
         if t.dollars or t.gpu_minutes:
             try:
                 self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
@@ -1579,6 +1627,8 @@ class Harness:
                     return settled
         refused = self._refused(run, t, args, payload)
         if refused is not None:
+            if key:
+                run.note(self._label(name, raw_args) + NOT_DONE)
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
@@ -1605,14 +1655,16 @@ class Harness:
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
         began, outside = time.time(), _OUTSIDE.set(run.untrusted)
         try:
-            out = (self._retry(run, lambda: t.fn(_keep(args)), tool=name) if t.risk is Risk.READ
-                   else t.fn(_keep(args)))
+            out = _ran(self._retry(run, lambda: t.fn(_keep(args)), tool=name) if t.risk is Risk.READ
+                       else t.fn(_keep(args)))
         except NotExecuted as e:
             self._mark(f"tool:{name}", _access_refused(e))
             run.keys.submitted.pop(key, None)
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
             self._mark(f"tool:{name}", _access_refused(e))      # the service answered: it is up
+            if not _access_refused(e):          # it worked for a while before it failed
+                self._cost(run, t, key)
             if t.risk is not Risk.IRREVERSIBLE:
                 return self._tool_failed(run, t, raw_args, e, _depth)
             self.failures.record(trace_id, f"tool:{name}", str(e), raw_args, task=run.task)
@@ -1623,16 +1675,16 @@ class Harness:
         finally:
             _OUTSIDE.reset(outside)
         self._mark(f"tool:{name}", True)
-        if key and isinstance(out, ToolResult) and out.status != "ok" and (
-                t.reconcile or out.status == "environment_failure" or out.category == "transient"):
-            # it did not get an answer either: returned or raised, the outcome is as unknown
-            settled = self._settle(run, t, args, raw_args, key, error=RuntimeError(out.summary or out.status))
+        self._cost(run, t, key)
+        if key and isinstance(out, ToolResult) and out.status != "ok":
+            # No answer, returned or raised, is no answer. "failed" is believed, unless a lookup finds the action.
+            settled = self._settle(run, t, args, raw_args, key, error=RuntimeError(out.summary or out.status),
+                                   denied=out.status == "failed")
             if settled is not None and key not in run.keys.submitted:
                 return settled              # looked up: it did happen
             if settled is not None:         # still unknown: keep what the tool said and what the call cost
                 for item in out.unresolved or ():
                     run.note(f"{self._label(name, raw_args)}{item}")
-                self._cost(run, t)
                 said = out.model_dump_json(exclude_none=True)
                 return f"{settled} The tool said: {wrap_tool_output(name, said) if t.untrusted_output else said}"
         return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
@@ -1673,8 +1725,19 @@ class Harness:
         done = ([d.split(" -> ")[0] for d in run.done] if stop_reason == "output_rejected"
                 else run.done)
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
+        run.unresolved = self._still_open(run)
+        if run.began:                   # with what it spent and what it left open
+            try:
+                self._persist(run)
+            except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped
+                self.tracer.event(run.trace_id, "run_error", error=f"{type(wrong).__name__}: {wrong}")
         self._end_event(run, "degraded", stop_reason, answer)
         return self._result(run, answer, "degraded", stop_reason)
+
+    @staticmethod
+    def _still_open(run: _Run) -> list[str]:
+        """Without the unknown outcomes that a later lookup settled, here or in a helper."""
+        return [u for u in run.unresolved if not (m := UNKNOWN.search(u)) or m[1] in run.keys.submitted]
 
     def _save(self, path: Path | None, state: dict) -> None:
         if path is None:
@@ -1714,16 +1777,20 @@ class Harness:
             "bad_calls": run.bad_calls,
             "untrusted": run.untrusted,
             "told": run.told,
+            "verified": run.verified,
+            "artifact": run.artifact,
             "status": status,
             "answer": answer,
             "stop_reason": stop_reason,
         }
 
     @staticmethod
-    def _left_open(path: Path | None) -> str:
-        """The irreversible action that the run saved here had sent, and never saw confirmed."""
+    def _left_open(path: Path | None, user_id: str, keys: _Keys) -> str:
+        """The irreversible action that the run saved here had sent, and never saw confirmed. What this file
+        knows of the customer's keys is taken over, so that a job that is given twice does not pay twice."""
         try:
             state = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+            keys.take(state, user_id)
             going = (state.get("step") or {}).get("going")          # then a helper of it may have sent the action
             return "" if state.get("status") == "ok" else next((
                 str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
@@ -1859,7 +1926,7 @@ class Harness:
         # shortcut: by tool, so a later success with other arguments clears it; a tool that
         # needs more says so itself in ToolResult.unresolved.
         gap = ": the last call did not succeed"
-        run.unresolved = [u for u in run.unresolved     # this run's own, from before a note
+        run.unresolved = [u for u in self._still_open(run)     # this run's own, from before a note
                           if not self.tools.get(u.removesuffix(gap))]
         last = {c["tool"]: c for c in finished_calls(run.messages)}
         for name, call in last.items():
@@ -1943,9 +2010,7 @@ class Harness:
             run.bad_calls = int(resumed.get("bad_calls") or 0)
             run.untrusted = bool(resumed.get("untrusted")) or _OUTSIDE.get()
             run.told = str(resumed.get("told") or "")
-            for own in {user_id, session_id}:       # before 0.7.0 they were kept by conversation
-                keys.seen.update((resumed.get("seen") or {}).get(own) or ())
-                keys.submitted.update((resumed.get("submitted") or {}).get(own) or {})
+            keys.take(resumed, *{user_id, session_id})      # before 0.7.0 they were kept by conversation
             step = resumed.get("step")
             if step:        # a step was in flight when the run stopped: finish it first
                 run.calls, run.results, run.going = list(step["calls"]), list(step["results"]), step.get("going")
@@ -1978,20 +2043,23 @@ class Harness:
                 self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
                 return self._stop(run, "preflight", "the agent's configuration is not safe "
                                   "for production: " + ", ".join(self._ready()))
-            if lost := self._left_open(checkpoint):     # a new run here would wipe the only record of it
+            if lost := self._left_open(checkpoint, user_id, keys):     # a new run here would wipe the only record of it
                 run.note(f"{lost}: outcome unknown")
-                return self._stop(run, "error", f"{checkpoint} holds an unfinished run in which nobody knows whether "
-                                  f"'{lost}' happened. Continue it with resume(), or look the action up and delete the file")
-            if not self.rate.allow(user_id):
-                return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
+                return self._stop(run, "error", "an unfinished run is saved here, and nobody knows whether its "
+                                  f"'{lost}' happened. Continue it with resume(), or look the action up and delete the checkpoint")
 
         trace_id, budget = run.trace_id, run.budget
         _CURRENT.set(trace_id)
         _KEYS.set(run.keys)
         _OPEN.set((*_OPEN.get(), budget))
         try:
+            if not resumed and not self.rate.allow(user_id):
+                return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
+            run.began = True
             if resumed:                     # a run that stopped at a limit does not get one more call
                 self._charge(run, count_step=False)
+            else:                           # or `resume` would give the answer of the run before this one
+                self._persist(run)
             while True:
                 if run.calls is None:
                     if _killed():           # also stops a run already going
@@ -2030,7 +2098,6 @@ class Harness:
                     call = run.calls[len(run.results)]
                     run.failed_result = False
                     if _killed():               # also between two calls of one reply
-                        self._persist(run)
                         return self._stop(run, "disabled", "agent temporarily disabled")
                     res = self._was_going(run) if run.going else self._run_tool(run, call["name"], call["input"])
                     run.going = None
@@ -2059,10 +2126,6 @@ class Harness:
 
         except BudgetExceeded as e:
             self.failures.record(trace_id, "budget", str(e), {"task": task}, task=task)
-            try:
-                self._persist(run)          # with what it spent
-            except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped
-                self.tracer.event(trace_id, "run_error", error=f"{type(wrong).__name__}: {wrong}")
             return self._stop(run, "budget", str(e))
         except Stalled as e:
             self.failures.record(trace_id, "stall", str(e), {"task": task}, task=task)
@@ -2170,7 +2233,8 @@ class Harness:
                                unresolved=state.get("unresolved") or [],
                                fallbacks=state.get("fallbacks") or [],
                                routes=state.get("routes") or [],
-                               corrections=state.get("corrections") or 0, env=self.env)
+                               corrections=state.get("corrections") or 0, verified=state.get("verified"),
+                               artifact=state.get("artifact"), env=self.env)
             return result if structured else result.answer
         result = self._execute(state["user_id"], state["session_id"], state["task"], file, state)
         return result if structured else result.answer

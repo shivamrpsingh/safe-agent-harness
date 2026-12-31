@@ -113,8 +113,15 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **The kill switch also stops an action that was approved after it was set**, and the calls left in the same reply.
 - **An idempotency key counts for the user, not for one conversation.** Before, the same refund with the same key ran again in a second chat, and once more through a helper agent. An operator who acts for many customers under one user id needs keys that name the order.
 - **`resume` does not repeat a write that was going when the run was stopped.** It is reported as "may have happened".
-- **A timeout that a tool returns is treated like one that it raises.** `ToolResult(status="environment_failure")` from an irreversible tool no longer frees its key: `reconcile` is asked, or the outcome is reported as unknown. `status="failed"` still means that it did not happen, unless `reconcile` says otherwise.
-- **`run()` does not start over on a checkpoint that holds an open payment.** It ends as `error` and points to `resume()`.
+- **A timeout that a tool returns is treated like one that it raises.** `ToolResult(status="environment_failure")` from an irreversible tool no longer frees its key: `reconcile` is asked, or the outcome is reported as unknown. `status="failed"` still means that it did not happen. If `reconcile` finds the action all the same, the outcome is unknown. A `reconcile` that returns an empty list or text says nothing: return `None` for "it did not happen".
+- **Every irreversible call that did not happen is named in `unresolved`**, with its arguments. Before, only the last call of a tool was, so one declined card in a batch went unnoticed.
+- **A run is saved when it starts and whenever it stops.** `resume` no longer gives the answer of the job before, and it knows what a stopped run has spent. `resume` of a finished run also says whether it was verified.
+- **`run()` on an existing checkpoint knows the keys saved there**, also in a new process, so a job that is given twice does not pay twice.
+- **A paid tool that breaks costs what it costs.** Only `NotExecuted` and a refused access are free.
+- **What a helper left unknown stays open** when it gets the same work again, until a lookup settles it. A payment that a later lookup found is no longer listed as unknown.
+- **An `async` tool or `reconcile` is refused** when the tool is made. It never ran, and counted as done.
+- **The example and the scaffold pass the key on** to the payment service and look the payment up by it. If you copied the earlier ones, change your `reconcile`: by the order alone, it takes an earlier refund for this one.
+- **`run()` does not start over on a checkpoint that holds an open payment.** It ends as `error` and points to `resume()`. A run that finished with an open payment keeps nobody from starting the next one.
 - **Private data is masked before a text is shortened**, so half an address is not left at the cut. Names of fields and card numbers sent as numbers are masked too. Ten digits that begin with 0 or 1, such as a timestamp, are no longer taken for a phone number.
 - **An answer with a `schema` stays valid JSON after masking.** If it cannot, it is sent back.
 - **What a helper spent counts before the next call of the same reply.** `max_steps=4` no longer pays for a fifth step.

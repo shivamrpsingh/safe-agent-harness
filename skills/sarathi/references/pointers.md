@@ -298,12 +298,14 @@ ends with a `run_end` trace event carrying the same fields.
 - Its key is recorded as submitted, and the checkpoint saved, before the tool runs.
 - If the tool then fails, or the run dies and is resumed, the call is settled, not sent again.
   Give the tool `reconcile=fn`: it asks the external system and returns `None` if the action did
-  not happen, or a description of what exists if it did.
+  not happen, or a description of what exists if it did. Look it up by `idempotency_key`, which a tool gets
+  when it names it as an argument: by the order alone, an earlier refund looks like this one.
 - Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is
   listed in `RunResult.unresolved` for a person to check.
 - Raise `NotExecuted` from a tool when the action definitely did not happen. That frees the key.
 - A timeout is a timeout, raised or returned: `ToolResult(status="environment_failure")` from an irreversible
-  tool is settled in the same way. `status="failed"` means that it did not happen, such as a declined card.
+  tool is settled in the same way. `status="failed"` means that it did not happen, such as a declined card. If
+  `reconcile` then finds the action all the same, the outcome is unknown.
 - A key counts for one user, in every conversation and for every helper agent, in one `Harness` object.
 - A different key for the same action is still a second action. Pass the key through to the
   external system so it can refuse the duplicate.
