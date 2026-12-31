@@ -1084,7 +1084,7 @@ class _Keys:
         """Whether this open point still stands: not when it is about a payment sent from here and settled since. One that
         another agent sent, with keys of its own, is not ours to settle."""
         m = UNKNOWN.search(note)
-        return not m or m[1] in self.submitted or m[1] not in self.sent
+        return not m or m[1] in self.submitted or m[1] not in self.sent and m[1] not in self.seen
 
 
 @dataclass
