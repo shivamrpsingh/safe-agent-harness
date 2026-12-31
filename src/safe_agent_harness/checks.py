@@ -660,6 +660,7 @@ def paths_removed(command: str) -> list[str]:
         return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1]) or ("/tmp/made" if TEMPORARY.search(m[1]) else m[0]), text)
     for p in parts(command):
         words = _bare(p)[0]
+        words = words[1:] if words[:1] == ["export"] else words
         if words and all(re.match(r"\w+=", w) for w in words):
             known |= {w.split("=", 1)[0]: filled(w.split("=", 1)[1]) for w in words}
         if words[:1] == ["cd"]:         # to a folder nobody can know: named as if it had stayed, so that it is still told
