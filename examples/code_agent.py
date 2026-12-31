@@ -98,11 +98,13 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
 
 
 def tested(answer: str, view: dict) -> Verdict:
-    """R6: the last edit is followed by a test run that passed. Not taken from the answer."""
+    """R6: something was changed, and the last edit is followed by a test run that passed. Not taken from the answer."""
     calls = finished_calls(view["messages"])
-    edits = [i for i, c in enumerate(calls) if c["tool"] == "edit_file" and c["ok"]]
+    edits = [i for i, c in enumerate(calls) if c["tool"] in ("edit_file", "write_file") and c["ok"]]
     passed = [i for i, c in enumerate(calls) if c["tool"] == "run_tests" and c["ok"]]
-    if not edits or passed and passed[-1] > edits[-1]:
+    if not edits:
+        return Verdict(passed=False, reasons=["nothing was changed yet: make the change that was asked for"])
+    if passed and passed[-1] > edits[-1]:
         return Verdict(passed=True)
     return Verdict(passed=False, reasons=["the tests have not passed since the last edit"])
 
