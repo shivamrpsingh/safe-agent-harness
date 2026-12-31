@@ -1068,6 +1068,7 @@ class _Keys:
 
     seen: set[str] = field(default_factory=set)                 # confirmed
     submitted: dict[str, dict] = field(default_factory=dict)    # sent, not confirmed
+    sent: set[str] = field(default_factory=set)                 # every key that was ever submitted here
     held: dict[str, Any] = field(default_factory=dict)          # the run that is acting on it now
     did: dict[str, tuple[str, str]] = field(default_factory=dict)       # the job that used a confirmed key, and for what, in this process
 
@@ -1077,6 +1078,13 @@ class _Keys:
             seen, sent = (saved.get("seen") or {}).get(own) or (), (saved.get("submitted") or {}).get(own) or {}
             self.seen.update(seen)
             self.submitted.update({k: v for k, v in sent.items() if k not in self.seen})
+            self.sent.update(sent)
+
+    def open(self, note: str) -> bool:
+        """Whether this open point still stands: not when it is about a payment sent from here and settled since. One that
+        another agent sent, with keys of its own, is not ours to settle."""
+        m = UNKNOWN.search(note)
+        return not m or m[1] in self.submitted or m[1] not in self.sent
 
 
 @dataclass
@@ -1706,6 +1714,7 @@ class Harness:
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
             run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id}
+            run.keys.sent.add(key)
             self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
             self._persist(run)
         elif t.risk is Risk.WRITE:              # the same evidence for a write: `resume` does not send it again
@@ -1799,7 +1808,7 @@ class Harness:
     def _still_open(run: _Run) -> list[str]:
         """Without the unknown outcomes that a later lookup settled, here or in a helper, and with
         every action of this run that was sent and never confirmed, whatever stopped it."""
-        left = [u for u in run.unresolved if not (m := UNKNOWN.search(u)) or m[1] in run.keys.submitted]
+        left = [u for u in run.unresolved if run.keys.open(u)]
         named = {m[1] for u in left if (m := UNKNOWN.search(u))}
         return left + [f"{c['tool']}: outcome unknown (idempotency_key {key})" for key, c in run.keys.submitted.items()
                        if c.get("run") == run.trace_id and key not in named]
@@ -1832,7 +1841,7 @@ class Harness:
             "seen": {run.user_id: sorted(list(run.keys.seen))},        # this user's: not those of other people
             "submitted": {run.user_id: dict(run.keys.submitted)},
             "step": step,
-            "unresolved": run.unresolved,
+            "unresolved": [u for u in run.unresolved if run.keys.open(u)],
             "fallbacks": run.fallbacks,
             "corrections": run.corrections,
             "rung": run.rung,

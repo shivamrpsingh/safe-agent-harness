@@ -38,9 +38,9 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import ASKS, asked
-from .checks import REFUSED, checks, doubtful, judged, last_words, outward, test_like, told
+from .checks import REFUSED, checks, doubtful, judged, last_words, outward, paths_removed, test_like, told
 from .guards import redact
-from .proof import LEFTOVERS, TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
+from .proof import CODE_FILE, LEFTOVERS, TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
          "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
@@ -51,6 +51,7 @@ MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|-
 GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
+SWITCHES = re.compile(GIT + r"(?:switch\s+(?!-[cC]\b|--(?:force-)?create\b)|checkout\s+(?!-[bB]\b|--(?:\s|$)|\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
@@ -72,7 +73,9 @@ def _undid(command: str, said: str) -> bool:
     line = _plain(command)
     if "No local changes" in said:
         line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
-    return "up to date" not in said and bool(UNDOES.search(line))
+    if re.search(r"Already up.to.date|Current branch \S+ is up to date", said):        # not "Your branch is up to date with", which a stash says too
+        line = re.sub(GIT + r"(?:pull|merge|rebase)\b", "", line)
+    return bool(UNDOES.search(line))
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -288,6 +291,12 @@ class Session:
                         done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
+                        # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
+                        gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(n.replace("*", "x"))]
+                        if gone:                                # git lists only what is still there
+                            done["files"] = gone[:200]
+                    if command and not isinstance(diff, dict) and not b.get("is_error"):
+                        done["switched"] = len(SWITCHES.findall(_plain(command)))
                     if found and last_words(command):
                         done["early"] = True                    # what it changed, it changed before it checked
                     out.append(done)
@@ -489,7 +498,7 @@ class Watcher:
                 # a file is shown as a fact; the pictures show it for the file.
                 wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:200]
                 if wrote:
-                    event["files"] = [_clean(name, 160) for name in wrote]
+                    event["files"] = [*event.get("files", ()), *(_clean(name, 160) for name in wrote)]
                     told = {c["file"] for c in event.get("tests", ())}
                     event["tests"] = [*event.get("tests", ()), *({"file": n, "gone": [], "new": [], "skips": 0, "asserts": 0, "settings": 0, "unseen": 1}
                                                                  for n in event["files"] if TEST_FILE.search(n) and not LEFTOVERS.search(n) and n not in told)]

@@ -745,6 +745,21 @@ def test_a_crash_in_the_payment_of_a_helper_is_not_forgotten_by_a_new_run(tmp_pa
     assert len(ran) == 1 and again.unresolved == ["cashier: outcome unknown"]
 
 
+def test_a_payment_left_open_by_an_agent_with_keys_of_its_own_stays_open(tmp_path):
+    ran = []
+
+    def lost(a):
+        ran.append(a)
+        raise TimeoutError("no answer from the bank")
+    worker = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k"}), "sent"])], ToolRegistry([Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)]), approver=allow_all)
+
+    def desk(a):
+        r = worker.run("u", "desk", "pay", checkpoint=tmp_path / "w.json", structured=True)
+        return ToolResult(summary=r.answer, unresolved=r.unresolved or None)
+    end = run([("desk", {"amount": 5})], [Tool("desk", "Pays.", Amount, desk, Risk.WRITE)])
+    assert len(ran) == 1 and "outcome unknown (idempotency_key k)" in end.unresolved[0]
+
+
 def _raise(e):
     raise e
 

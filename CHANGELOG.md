@@ -169,6 +169,8 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **The proof card says "Checks failed, then files changed"** when a failed check was not run again after the change that followed. A wider command settles a narrower one: `cargo test` after `cargo check`, `mvn verify` after `mvn test`, `npm run typecheck` after `tsc`.
 - **It is not green when a build or lint gave no readable result**, or when the last tests in a temporary copy failed. A log line, a commit message or a test name with "2 failed" in it no longer turns a clean run red.
 - **A payment asked for in a later job with an old key is named as not sent.** Only a repeat in the same job is silent. A new run no longer starts over a helper that stopped in the middle.
+- **A payment that another agent left unknown stays in `unresolved`**, also when that agent keeps its own keys and checkpoint.
+- **Tests that passed on other files do not count.** Edits put away with `git stash`, or left behind on another branch, are not what was tested. A source file that is deleted or moved after the tests undoes the check.
 - **Your own tools count as a check only by a clear name**, such as `run_tests`, `lint` or `build_project`: not `verify_customer` or `build_report`.
 
 ## 0.6.0

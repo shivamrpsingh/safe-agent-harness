@@ -111,6 +111,11 @@ RED_OR_UNSURE = {
     "jest does not settle npm test": [("npm test", "1 failed", True), ("npx jest", "9 passed")],
     "another folder's script does not settle it": [("cd web && npx jest", "1 failed", True), ("npm test", "9 passed")],
     "a tool that only sounds like a test": [("mcp__ci__run_tests", "3 failed, 2 passed")],
+    "it passed while the edits were stashed": [("pytest -q", "1 failed", True), ("git stash", "Saved working directory"), ("pytest -q", "9 passed"), ("git stash pop", "On branch main\nYour branch is up to date with 'origin/main'.\nDropped")],
+    "it passed on another branch": [("pytest -q", "1 failed", True), ("git switch main", "Switched"), ("pytest -q", "9 passed"), ("git switch fix", "Switched")],
+    "it passed on another branch, in one command": [("git checkout main && pytest -q; git checkout -", "9 passed")],
+    "a file was deleted after": [("pytest -q", "9 passed"), ("rm src/cart.py", "")],
+    "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {
     "plain": [("pytest -q", "9 passed")], "shown in part": [("pytest -q 2>&1 | tail -3", "9 passed in 1s")], "quiet": [("npm test", "")],
@@ -127,6 +132,10 @@ GREEN = {
     "behind env": [("env CI=1 pytest -q", "9 passed")],
     "refused once": [("pytest -q", "9 passed"), ("pytest -q", "The user doesn't want to proceed with this tool use.", True)],
     "inside its own folder": [("cd tests && pytest -q", "9 passed")],
+    "back to main when it is done": [("git checkout fix", "Switched"), "edit", ("pytest -q", "9 passed"), ("git commit -am x && git checkout main", "Switched")],
+    "tested, and looked at another branch": [("pytest -q", "9 passed"), ("git switch main", "Switched"), ("git switch -", "Switched")],
+    "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
+    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
 }
 

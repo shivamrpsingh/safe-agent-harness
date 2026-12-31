@@ -264,6 +264,7 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
     ended: dict[str, dict | None] = dict.fromkeys(family)
     guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
+    switched = tested = -1.0                # when it last went to another branch, and when checks last ran
     elsewhere: dict[str, tuple[str, int]] = {}      # a temporary folder -> how the tests came out there, and when
 
     def aside(path: str) -> bool:
@@ -334,6 +335,12 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
             guessed = guessed or bool(e.get("test_like"))
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
+            tested = tested if e.get("early") or not e.get("checks") else i
+            if e.get("switched"):               # to another branch: what passed there, with no edit there, is not about the edits before it
+                if -1 < max(files.values(), default=-1) < switched < tested or e["switched"] > 1 and tested == i and files:
+                    moved = i
+                switched = i if not e.get("early") else began - .5
+            tested = i if e.get("checks") else tested
             if e.get("doubt"):                  # tests failed in a command this does not know: no earlier pass stands
                 for row in checks.values():
                     row.update({"whole": -1, "part": -1} if row["tests"] else {})
