@@ -22,7 +22,8 @@ P-all Review checklist
 **API:** `Harness(models=[primary, backup], tools, ...)`, `TransientError`, `Tool(fallback=...)`.
 **Checklist:**
 - At least two models in the list for fallback
-- Tools raise `TransientError` only for retryable failures (timeout, 429, 5xx)
+- A tool that only reads raises `TransientError` for a timeout, 429 or 5xx, and is tried again
+- A tool that changes something is never tried again by the harness: a timeout does not say whether the change happened. It raises `NotExecuted` when it surely did not (refused, 429, could not connect); then the model or the fallback may go on
 - Flaky external tools declare a `fallback`
 - New providers implement `ModelClient.step()` returning `text`, `tool_calls`, `tokens`, `raw`, plus `dollars` and `gpu_minutes`. A client that sets `api` receives one history that is the same for every provider, so a run can move between vendors; `OpenAIClient` covers every server in the OpenAI format. `OllamaClient` is the local adapter (`pip install safe-agent-harness[ollama]`).
 **Mistake:** Safety rules that exist only in the system prompt.
@@ -60,7 +61,10 @@ Approvers: `deny_all` (default), `policy_approver(rules, escalate=...)`, `cli_ap
 Any approver exception is treated as a denial. An approver that returns text says no, and the
 agent is told why. `before_tool=rule` refuses a call before anyone is asked: `rule(tool, args, view)`
 returns the reason, or None to go on, and `view["calls"]` lists every finished call, so "no deploy
-before the tests passed" is five lines of code. A rule that breaks refuses.
+before the tests passed" is five lines of code. A rule that breaks refuses. `view["user_id"]` is who
+the work is for: "only this user's own orders" compares with it, never with an id the model sent.
+`view["untrusted"]`, and `request.untrusted` for an approver, say that the run has read outside text.
+An approver sees the checked arguments, defaults included.
 **Checklist:**
 - Every tool tagged
 - Production escalation goes to a real human channel (Slack, UI)
@@ -76,6 +80,7 @@ emits an `injection_suspected` trace event when `scan_injection` matches.
 **Checklist:**
 - Every external-content tool marked `untrusted_output=True`
 - Permissions never depend on content
+- An agent that reads outside text and can also send, pay or delete has a `before_tool` rule that narrows those tools once `view["untrusted"]` is true
 - Injection cases in the eval suite
 **Mistake:** Believing the scanner is a complete defense. It's a signal; P3 and P4 are the defense.
 
@@ -252,7 +257,8 @@ unverified:
 - Fast-changing facts (deployment config, live data) are looked up by a tool, not remembered
 - A decision about one task does not become a global rule automatically
 - Shared state has one owner; workers send proposed updates
-- The stable part of each request comes first (system prompt, tool list) and stays byte-identical, so it is served from the prompt cache; new facts are appended, never edited into the prompt
+- The stable part of each request comes first (system prompt, tool list) and stays byte-identical, so it is served from the prompt cache; new facts are appended, never edited into the prompt. The harness fixes the system prompt, record and lessons when a run starts
+- On Claude, `AnthropicClient(cache=True)` reuses the growing history too; `process_report` shows `cache_hit_rate`, and a rate of 0 over many steps means something in the prompt changes
 - Long runs use the provider's compaction or context editing, and a file the agent writes its own notes to, before anyone builds retrieval around the model
 - Large tool results are filtered by code the agent runs, so only what matters enters the context
 **Mistake:** Saving every observation, so old guesses can't be told from confirmed facts.

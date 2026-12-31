@@ -482,6 +482,8 @@ function reduce(r, e) {
       row(r, e, "warn", "The model route failed, so the run kept its model", short(e.error || "", 200)); break;
     case "model_skipped":
       row(r, e, "warn", "Model " + e.model + " is paused after repeated failures", "It will be tried again shortly."); break;
+    case "retry":
+      row(r, e, "warn", (e.tool ? t : "Model " + e.model) + " did not answer, asking again", short(e.error || "", 200)); break;
     case "tool_skipped":
       row(r, e, "warn", t + " is paused after repeated failures", "It will be tried again shortly."); break;
     case "env_blocked":

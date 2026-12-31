@@ -8,7 +8,8 @@ import re
 import uuid
 from typing import Any
 
-# Dollars per million tokens: (input, output, cache read). Cache writes bill at 1.25x input.
+# Dollars per million tokens: (input, output, cache read). A cache write bills at 1.25x input,
+# or 2x when it is kept for an hour. Read on 30 December 2026.
 # Anthropic first-party rates; check https://platform.claude.com/docs/en/about-claude/pricing.
 _PRICES = {
     "claude-fable-5-2": (8.0, 40.0, 0.20),
@@ -20,22 +21,23 @@ _PRICES = {
     "claude-opus-4-8": (5.0, 25.0, 0.50),
     "claude-opus-4-7": (5.0, 25.0, 0.50),
     "claude-opus-4-6": (5.0, 25.0, 0.50),
+    "claude-opus-4-5": (5.0, 25.0, 0.50),
+    "claude-opus-4-1": (15.0, 75.0, 1.50),
     "claude-sonnet-5-6": (2.0, 10.0, 0.10),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-sonnet-4-5": (3.0, 15.0, 0.30),
-    # Up to 100K prompt tokens. Its cache-read rate is not listed here, so a cache read is
-    # priced as fresh input: the budget over-counts, never under-counts.
-    "claude-haiku-5-5": (0.10, 0.50, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),     # up to 100K prompt tokens
     "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
 # An unknown model is priced at the most expensive known rate, so a budget errs on the safe side.
 _UNKNOWN = max(_PRICES.values(), key=lambda p: p[0] + p[1])
-# (prompt tokens, input, output): a prompt longer than this is billed at these rates. The
-# whole request is priced at them, which can over-count but never under-counts.
-_LONG = {"claude-haiku-5-5": (100_000, 0.50, 2.50)}
-CACHE_WRITE_X = 1.25
+# (prompt tokens, input, output, cache read): a longer prompt is billed at these rates.
+_LONG = {"claude-haiku-5-5": (100_000, 0.50, 2.50, 0.05)}
+CACHE_WRITE_X, CACHE_HOUR_X = 1.25, 2.0
+REGIONAL_X = 1.1        # US-only inference, and any Bedrock endpoint that is not global
+FAST_X = 2.0
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
@@ -44,14 +46,23 @@ class ModelRefused(RuntimeError):
 
 
 def _price(model: str, input_tokens: int, output_tokens: int, cache_read: int = 0,
-           cache_write: int = 0) -> float:
-    pin, pout, pread = _PRICES.get(model, _UNKNOWN)
-    limit, long_in, long_out = _LONG.get(model, (float("inf"), pin, pout))
+           cache_write: int = 0, hour_write: int = 0, times: float = 1.0) -> float:
+    """`hour_write` is the part of `cache_write` that is kept for an hour.
+
+    shortcut: a Google Cloud region is not part of the model name, so its 10% is not added;
+    give that agent a lower dollar limit.
+    """
+    # "us.anthropic.claude-haiku-4-5-20251001-v1:0" and "claude-haiku-4-5@20251001" are one model
+    name = re.sub(r"([-@]\d{8})?(-v\d+(:\d+)?)?$", "", re.split(r"anthropic[./]", model)[-1])
+    if "anthropic." in model and not model.startswith("global."):
+        times *= REGIONAL_X
+    pin, pout, pread = _PRICES.get(name, _UNKNOWN)
+    limit, *long = _LONG.get(name, (float("inf"),))
     if input_tokens + cache_read + cache_write > limit:
-        pin, pout, pread = long_in, long_out, long_in
-    dollars = input_tokens * pin + output_tokens * pout
-    dollars += cache_read * pread + cache_write * pin * CACHE_WRITE_X
-    return dollars / 1_000_000
+        pin, pout, pread = long
+    dollars = input_tokens * pin + output_tokens * pout + cache_read * pread
+    dollars += pin * (cache_write * CACHE_WRITE_X + hour_write * (CACHE_HOUR_X - CACHE_WRITE_X))
+    return dollars * times / 1_000_000
 
 
 def _field(obj: Any, key: str, default: Any = None) -> Any:
@@ -79,7 +90,9 @@ class AnthropicClient:
     """Claude via the Anthropic SDK. Needs `pip install safe-agent-harness[anthropic]`.
 
     effort:       "low" | "medium" | "high" | "xhigh" | "max"; sent as output_config.effort.
-    cache_system: mark the system prompt for prompt caching (it is the stable prefix).
+    cache:        reuse everything sent so far at the cheap cache rate, on every step after the
+                  first. Worth it for a run of two steps or more; writing costs a quarter extra.
+    cache_system: the same for the tools and the system prompt only.
     fallbacks:    "default" turns on the server-side refusal fallback (beta endpoint).
     params:       any other request field, sent as given. For output held to a JSON schema:
                   {"output_config": {"format": {"type": "json_schema", "schema": {...}}}}.
@@ -89,13 +102,14 @@ class AnthropicClient:
     """
 
     def __init__(self, model: str, max_tokens: int = 1024, client: Any = None, *,
-                 effort: str | None = None, cache_system: bool = False,
+                 effort: str | None = None, cache_system: bool = False, cache: bool = False,
                  fallbacks: str | None = None, params: dict | None = None):
         if client is None:
             import anthropic
             client = anthropic.Anthropic()
         self.client, self.name, self.max_tokens = client, model, max_tokens
-        self.effort, self.cache_system, self.fallbacks = effort, cache_system, fallbacks
+        self.effort, self.fallbacks, self.cache = effort, fallbacks, cache
+        self.cache_system = cache_system or cache
         self.params = dict(params or {})
 
     api = "anthropic"
@@ -125,6 +139,13 @@ class AnthropicClient:
         if self.cache_system and system:
             kwargs["system"] = [{"type": "text", "text": system,
                                  "cache_control": {"type": "ephemeral"}}]
+        if self.cache and kwargs["messages"]:   # a mark on the last block works on every platform
+            *before, last = kwargs["messages"]
+            said = last["content"]
+            blocks = [{"type": "text", "text": said}] if isinstance(said, str) else list(said)
+            if last["role"] == "user" and blocks and blocks != [{"type": "text", "text": ""}]:
+                blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+                kwargs["messages"] = [*before, {**last, "content": blocks}]
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
         for name, value in self.params.items():     # effort and a schema share output_config
@@ -132,7 +153,9 @@ class AnthropicClient:
                             and name in kwargs else value)
         if self.fallbacks:
             kwargs["betas"] = [FALLBACK_BETA, *kwargs.get("betas", [])]
-            resp = self.client.beta.messages.create(**kwargs, fallbacks=self.fallbacks)
+            kwargs["fallbacks"] = self.fallbacks
+        if "betas" in kwargs:
+            resp = self.client.beta.messages.create(**kwargs)
         else:
             resp = self.client.messages.create(**kwargs)
         if _field(resp, "stop_reason") == "refusal":
@@ -146,10 +169,18 @@ class AnthropicClient:
         read = _field(usage, "cache_read_input_tokens", 0) or 0
         write = _field(usage, "cache_creation_input_tokens", 0) or 0
         served = _field(resp, "model", None) or self.name  # a fallback model bills at its rate
+        # Bedrock answers with the plain name, so the endpoint is read from the one we asked for.
+        priced = self.name if "anthropic." in self.name and served in self.name else served
+        hour = _field(_field(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
+        times = ((REGIONAL_X if "us" in (_field(usage, "inference_geo"), kwargs.get("inference_geo"))
+                  else 1.0) * (FAST_X if _field(usage, "speed") == "fast" else 1.0))
         return {"text": text, "tool_calls": calls, "raw": resp.content,
                 "stop": _field(resp, "stop_reason"),    # core.UNFINISHED says which are not whole
                 "tokens": incoming + outgoing + read + write,
-                "dollars": _price(served, incoming, outgoing, read, write), "gpu_minutes": 0.0}
+                "served": served, "usage": {"input": incoming, "cache_read": read,
+                                            "cache_write": write, "output": outgoing},
+                "dollars": _price(priced, incoming, outgoing, read, write, hour, times),
+                "gpu_minutes": 0.0}
 
 
 def _as_dict(item: Any) -> dict:
@@ -274,6 +305,8 @@ class OpenAIClient:
         if isinstance(charged, (int, float)) and not isinstance(charged, bool):
             dollars = max(dollars, float(charged))
         return {"text": text, "tool_calls": calls, "raw": raw, "stop": stop,
+                "usage": {"input": incoming - cached, "cache_read": cached, "cache_write": 0,
+                          "output": outgoing},
                 "tokens": incoming + outgoing, "dollars": dollars, "gpu_minutes": 0.0}
 
     def step(self, system: str, messages: list[dict], tools: list[dict]) -> dict:

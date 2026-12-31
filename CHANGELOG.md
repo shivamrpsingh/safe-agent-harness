@@ -93,6 +93,15 @@ Any vendor's model, and moving between them:
 
 Towards the skills in the public Claude Certified Architect – Professional guide:
 
+- **A write is never repeated by the harness.** Before, a payment tool that paid and then raised `TransientError` ran three times for one call. Now only tools that read are tried again. After a write with no answer, the model is told that it may have happened, it stays in `unresolved`, and no fallback that also writes runs in its place. **To change in your tools:** raise `NotExecuted` when a write surely did not happen, and the fallback runs as before.
+- **The approver sees what will run**, defaults included. Before, a rule such as `amount <= 50` could approve a call whose missing amount became 900.
+- **A blocked answer no longer leaves by the stop message**, and stop messages are redacted. More secrets are recognised: Stripe, GitHub, GitLab, Slack and Google keys, web tokens, private keys, and passwords in URLs.
+- **Rules and approvers know who the work is for and whether outside text was read**: `view["user_id"]` and `view["untrusted"]` in `before_tool`, and the same on `ApprovalRequest`, also inside worker agents.
+- **Two users with the same session id no longer share a conversation.** A custom `SessionMemory` now receives one name made of the user and the session.
+- **The failure log is redacted, and it and checkpoints are readable by your account only.** `AGENT_KILL_SWITCH` also takes `true`, `yes` and `on`.
+- **Lower cost on long runs.** `AnthropicClient(cache=True)` reuses the history at the cache rate. The system prompt no longer changes when the agent updates its record. Prices now cover cache reads on the newer models, one-hour writes, US-only and Bedrock regional endpoints, fast mode, and dated or prefixed model names.
+- **Traces answer more questions**: each retry, the model that really answered, the time and cost of each call, and the cached share. `process_report` adds cost by model, waiting time by model and tool, and requests that the service refused as invalid. Those no longer count as an outage.
+- **The audit also looks for** a final action tagged as a plain write, outside text next to a tool that cannot be undone, and `allow_all` behind a policy.
 - **Compare two versions of an agent.** `compare_evals(old, new)` pairs the same cases and answers better, worse, not worse, or cannot tell. It gives no verdict on under 20 cases, on a scripted model, or when one side lost more answers.
 - **A suite says what it cannot see.** The summary names what no case measures, says when only a scripted model answered, and keeps outages apart from wrong answers. `max_cost=` and `max_seconds=` fail a case that is right but too dear or slow. `/sarathi-evals` now writes two suites: before, it offered a scripted suite for prompt changes, which such a suite cannot judge.
 - **A judge you can check.** `Judge` gives its reasons first, may say it cannot tell, does not reward length, and names a reply that was cut off. `judge_agreement` compares it with people. The audit points out a model that judges its own work, and `eval full` uses the last model in the list instead of the first.

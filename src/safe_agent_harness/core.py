@@ -36,6 +36,7 @@ _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", de
 # The budgets of the runs that are open here, outermost first: a wait in one is a wait for all that called it.
 _CHARGING = threading.Lock()
 _SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_scope", default="")
+_ASKER: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_asker", default="")
 _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets", default=())
 
 
@@ -45,6 +46,13 @@ def _waited(since: float) -> None:
         budget.waited(since)
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
+
+
+def _killed() -> bool:
+    """Anything but an empty value or a plain no stops the agent, so `true` works as well as 1."""
+    return os.getenv(KILL_SWITCH_ENV, "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 ENV_VAR = "AGENT_ENV"
 ENVS = ("dev", "staging", "production")
 
@@ -116,25 +124,40 @@ class Tracer:
         self.sink(json.dumps(rec, default=str))
 
 
+def _private(path: str, flags: int) -> int:
+    """Open a file that only this account may read, for what a run was given and did."""
+    return os.open(path, flags, 0o600)
+
+
 class FailureLog:
     """Feedback loop. Keeps failures in memory, optionally appends to a file."""
 
-    def __init__(self, path: str | None = None, env: str = ""):
-        self.path, self.items, self.env = path, [], env
+    def __init__(self, path: str | None = None, env: str = "", redact: bool = True):
+        self.path, self.items, self.env, self.redact = path, [], env, redact
 
     def record(self, trace_id: str, where: str, error: str, context: dict,
                task: str = "") -> None:
         item = {"ts": round(time.time(), 3), "env": self.env, "trace_id": trace_id,
-                "where": where, "error": error, "context": context, "task": task}
+                "where": where, **(_scrub if self.redact else dict)(
+                    {"error": error, "context": context, "task": task})}
         self.items.append(item)
         if self.path:
-            with open(self.path, "a") as f:
+            with open(self.path, "a", opener=_private) as f:
                 f.write(json.dumps(item, default=str) + "\n")
 
 
 # ---------------------------------------------------------------- memory
+def _own(user_id: str, session_id: str) -> str:
+    """The name a conversation is kept under. Two users may pick the same session id."""
+    return json.dumps([user_id, session_id])
+
+
 class SessionMemory:
-    """Per-session, bounded history. Swap for Redis in multi-instance setups."""
+    """Bounded history of each user's session. Swap for Redis in multi-instance setups.
+
+    The harness passes one name made of the user and the session, so nobody is shown
+    another user's conversation.
+    """
 
     def __init__(self, max_turns: int = 20):
         self._store: dict[str, deque] = defaultdict(lambda: deque(maxlen=max_turns))
@@ -432,18 +455,25 @@ def tool(name: str | Callable | None = None, description: str | None = None,
 
 # ---------------------------------------------------------------- P1 retry
 class TransientError(Exception):
-    """Raise for timeouts, 429s, 5xx: things worth retrying."""
+    """Raise for timeouts, 429s, 5xx: things that may pass.
+
+    A read is tried again. A tool that changes something is not, because a timeout does not
+    say whether the change happened. Raise NotExecuted when it surely did not.
+    """
+
+
+def _answered(error: Exception, *codes: int) -> bool:
+    """The service answered with one of these HTTP codes, in the forms the usual clients
+    raise it, also as the cause of another error."""
+    return any(getattr(at, name, None) in codes for e in (error, error.__cause__)
+               for at in (e, getattr(e, "response", None))
+               for name in ("status_code", "status", "code"))
 
 
 def _access_refused(error: Exception) -> bool:
-    """The caller may not do this: PermissionError, or an HTTP 401 or 403 in the forms the
-    usual clients raise it, also as the cause of another error."""
-    for e in (error, error.__cause__):
-        if isinstance(e, PermissionError) or any(
-                getattr(at, name, None) in (401, 403) for at in (e, getattr(e, "response", None))
-                for name in ("status_code", "status", "code")):
-            return True
-    return False
+    """The caller may not do this."""
+    return (any(isinstance(e, PermissionError) for e in (error, error.__cause__))
+            or _answered(error, 401, 403))
 
 
 class NotExecuted(Exception):
@@ -458,13 +488,19 @@ class Stalled(Exception):
     """The run repeated the same tool call with the same result and made no progress."""
 
 
-def call_with_retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.5) -> Any:
+class _Paused(NotExecuted, TransientError):
+    """The breaker is open, so nothing was sent."""
+
+
+def call_with_retry(fn: Callable[[], Any], attempts: int = 3, base: float = 0.5,
+                    told: Callable[[int, Exception], None] = lambda attempt, error: None) -> Any:
     for i in range(attempts):
         try:
             return fn()
-        except TransientError:
+        except TransientError as e:
             if i == attempts - 1:
                 raise
+            told(i + 1, e)
             time.sleep(base * (2 ** i) + random.uniform(0, base))
 
 
@@ -655,7 +691,9 @@ Monitor = Callable[[dict], "bool | Verdict | None"]
 Route = Callable[[dict], Any]       # see routing.py: picks the model for the next step
 Reviewer = Callable[[Correction], "bool | str | None"]
 # before_tool(tool, args, view) returns None to let the call go on, or the reason it may not.
-# `view` has the task, the environment, and `calls`: every finished call of this run, in order.
+# `view` has the task, the user, the environment, `untrusted` (the run has read text from
+# outside), and `calls`: every finished call of this run, in order. Compare an argument with
+# view["user_id"], never with an id the model supplied.
 BeforeTool = Callable[[str, dict, dict], "str | None"]
 AfterTool = Callable[[str, dict, Any], Any]     # (tool, args, result) -> the result to use
 
@@ -691,6 +729,8 @@ class _Run:
     failed_result: bool = False          # the call being run ended in a failure
     told: str = ""                       # resume(note=), given once the step in flight is done
     scope: str = ""                      # where idempotency keys are remembered: the session, or a lead's
+    asker: str = ""                      # who the work is for: the user, also inside a worker
+    system: str = ""                     # the system prompt, fixed when the run starts
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -771,8 +811,9 @@ class Harness:
         return (f"I couldn't fully complete this ({reason}). "
                 f"Completed so far: {summary}. Reference: {trace_id}")
 
-    def _retry(self, fn):
-        return call_with_retry(fn, base=self.retry_base)
+    def _retry(self, run: _Run, fn: Callable[[], Any], **what: str):
+        return call_with_retry(fn, base=self.retry_base, told=lambda n, e: self.tracer.event(
+            run.trace_id, "retry", attempt=n, error=f"{type(e).__name__}: {e}"[:300], **what))
 
     def _charge(self, run: _Run, tokens: int = 0, **kw: Any) -> None:
         """Charge this run, and every run it is working for: a lead's limit covers its helpers."""
@@ -866,7 +907,9 @@ class Harness:
         return self.models[choice:] + self.models[:choice][::-1]
 
     def _model_step(self, run: _Run) -> tuple[dict, str]:
-        system = self._system()
+        # Fixed for the run: a prompt that changes on the way is paid for in full at every step,
+        # and some models refuse to go on. What the agent notes now is already in its history.
+        system = run.system = run.system or self._system()
         specs = [t.spec() for t in self.tools if self._allowed(t)]
         last: Any = "every model is paused after repeated failures"
         order = self._pick(run) if self.route is not None else self.models
@@ -876,13 +919,17 @@ class Harness:
                 continue
             try:
                 history = run.messages if getattr(model, "api", None) else _legacy(run.messages)
-                out = self._retry(lambda: model.step(system, history, specs))
-                out["api"] = getattr(model, "api", None)
+                asked = time.time()
+                out = self._retry(run, lambda: model.step(system, history, specs), model=model.name)
+                out.update(api=getattr(model, "api", None), took=round(time.time() - asked, 2))
             except Exception as e:  # noqa: BLE001 - any model failure triggers fallback
                 last = e
-                self._mark(f"model:{model.name}", False)
+                ours = _answered(e, 400, 413, 422)      # our request is at fault, not the service
+                if not ours:
+                    self._mark(f"model:{model.name}", False)
                 self.tracer.event(run.trace_id, "model_failed", model=model.name,
-                                  error=f"{type(e).__name__}: {e}")
+                                  error=f"{type(e).__name__}: {e}",
+                                  **({"bad_request": True} if ours else {}))
                 continue
             self._mark(f"model:{model.name}", True)
             if model is not order[0]:           # O2: a backup answered; say so in the result
@@ -899,7 +946,8 @@ class Harness:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
-        view = {"task": run.task, "trace_id": run.trace_id, "env": self.env,
+        view = {"task": run.task, "user_id": run.asker, "trace_id": run.trace_id, "env": self.env,
+                "untrusted": run.untrusted,
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
@@ -916,7 +964,8 @@ class Harness:
         """None when approved, or the text that tells the model it was not."""
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
                                   description=t.description.split("\n")[0], task=run.task,
-                                  recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id)
+                                  recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id,
+                                  user_id=run.asker, untrusted=run.untrusted)
         self.tracer.event(run.trace_id, "approval_requested", tool=t.name, args=raw_args,
                           undo=t.undo)
         asked = time.time()
@@ -971,6 +1020,12 @@ class Harness:
         # A refusal is an answer, not an outage: a backup would hide it behind older data.
         refused = _access_refused(error)
         backup = t.fallback if t.fallback and depth < 2 and not refused else None
+        # Nobody knows whether this write happened, so nothing else may write in its place.
+        # (An irreversible tool gets here only once it is settled that it did not happen.)
+        unsure = t.risk is Risk.WRITE and not isinstance(error, NotExecuted) and not refused
+        then = self.tools.get(backup) if backup and unsure else None
+        if then is not None and then.risk is not Risk.READ:
+            backup = None
         run.failed_result = True
         self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=str(error)[:300],
                           fallback=backup)
@@ -990,6 +1045,7 @@ class Harness:
             return self._run_tool(run, t.fallback, raw_args, depth + 1)
         said = str(error)
         if t.untrusted_output:  # P5: an error can quote the page or file it came from
+            run.untrusted = True
             hits = scan_injection(said)
             if hits:
                 self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
@@ -997,11 +1053,24 @@ class Harness:
         advice = ""
         if refused:
             advice = " [permission, not retryable: say what access is missing, and do not guess]"
+        elif unsure and isinstance(error, TransientError):
+            run.note(f"{self._label(t, raw_args)}it may have happened: no answer came back")
+            advice = (" [it may have happened, and it was not sent again: look it up first, and "
+                      "repeat it only if it did not happen]")
         elif isinstance(error, TransientError):
             advice = " [transient, already retried: use another source, or report it as unknown]"
         return f"ERROR: tool '{t.name}' failed: {said}{advice}"
 
-    def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str) -> str:
+    @staticmethod
+    def _label(t: Tool, raw_args: dict) -> str:
+        """One call, as `unresolved` names it."""
+        sent = json.dumps(raw_args, default=str, sort_keys=True)
+        if len(sent) > 120:             # shortened to read, and still told apart
+            sent = f"{sent[:110]}... #{hashlib.sha256(sent.encode()).hexdigest()[:6]}"
+        return f"{t.name} {sent}: "
+
+    def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str,
+                     took: float | None = None) -> str:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
         sid, meta = run.scope, {}
         run.failed_result = False
@@ -1016,10 +1085,7 @@ class Harness:
                 self.tracer.event(run.trace_id, "after_tool_error", tool=t.name,
                                   error=f"{type(e).__name__}: {e}")
         # A retry of the very same call settles what the earlier one left open.
-        sent = json.dumps(raw_args, default=str, sort_keys=True)
-        if len(sent) > 120:             # shortened to read, and still told apart
-            sent = f"{sent[:110]}... #{hashlib.sha256(sent.encode()).hexdigest()[:6]}"
-        label = f"{t.name} {sent}: "
+        label = self._label(t, raw_args)
         run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
         result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
@@ -1054,6 +1120,8 @@ class Harness:
                 self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
             result = wrap_tool_output(t.name, result)
         keep = 2000 if self.tracer.detail == "full" else 300
+        if took is not None:
+            meta["took"] = took
         self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:keep], **meta)
         return result
 
@@ -1081,7 +1149,7 @@ class Harness:
         unsettled = str(raw_args.get("idempotency_key") or "") in self._submitted[sid]
         if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
             self.tracer.event(trace_id, "tool_skipped", tool=name)
-            return self._tool_failed(run, t, raw_args, TransientError(
+            return self._tool_failed(run, t, raw_args, _Paused(
                 "paused after repeated failures; it will be tried again shortly"), _depth)
 
         key = ""
@@ -1101,7 +1169,8 @@ class Harness:
         if refused is not None:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
-            denied = self._approve(run, t, raw_args)
+            # what will run, defaults included, not what the model happened to write
+            denied = self._approve(run, t, {**args.model_dump(mode="json"), "idempotency_key": key})
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash
@@ -1111,8 +1180,10 @@ class Harness:
             self._persist(run)
 
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
+        began = time.time()
         try:
-            out = self._retry(lambda: t.fn(args))
+            out = (self._retry(run, lambda: t.fn(args), tool=name) if t.risk is Risk.READ
+                   else t.fn(args))
         except NotExecuted as e:
             self._mark(f"tool:{name}", _access_refused(e))
             self._submitted[sid].pop(key, None)
@@ -1127,7 +1198,7 @@ class Harness:
                 return settled
             return self._tool_failed(run, t, raw_args, e, _depth, recorded=True)
         self._mark(f"tool:{name}", True)
-        return self._finish_tool(run, t, raw_args, out, key)
+        return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
 
     # ------------------------------------------------------------ run state
     def _result(self, run: _Run, answer: str, status: Literal["ok", "degraded"],
@@ -1160,7 +1231,11 @@ class Harness:
 
     def _stop(self, run: _Run, stop_reason: str, reason: str) -> RunResult:
         """End a run that did not complete, saying why."""
-        answer = self.degrade(run.trace_id, reason, run.done)
+        # This text did not pass the output check. When that check is what stopped the run,
+        # the results may hold what it blocked, so only the names of the tools are given.
+        done = ([d.split(" -> ")[0] for d in run.done] if stop_reason == "output_rejected"
+                else run.done)
+        answer = redact(self.degrade(run.trace_id, reason, done))[0]
         self._end_event(run, "degraded", stop_reason, answer)
         return self._result(run, answer, "degraded", stop_reason)
 
@@ -1170,7 +1245,8 @@ class Harness:
         path.parent.mkdir(parents=True, exist_ok=True)
         blob = json.dumps(state)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(blob, encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8", opener=_private) as f:   # holds real arguments
+            f.write(blob)
         tmp.replace(path)
 
     def _state(self, run: _Run, status: str, answer: str = "", stop_reason: str = "") -> dict:
@@ -1180,6 +1256,7 @@ class Harness:
         return {
             "trace_id": run.trace_id,
             "user_id": run.user_id,
+            "system": run.system,
             "session_id": run.session_id,
             "task": run.task,
             "messages": run.messages,
@@ -1336,8 +1413,8 @@ class Harness:
             if not call["ok"] and self.tools.get(name) and not any(
                     u.startswith((f"{name}:", f"{name} ")) for u in run.unresolved):
                 run.note(name + gap)
-        self.memory.add(run.session_id, {"role": "user", "content": run.task})
-        self.memory.add(run.session_id, {"role": "assistant", "content": text})
+        self.memory.add(_own(run.user_id, run.session_id), {"role": "user", "content": run.task})
+        self.memory.add(_own(run.user_id, run.session_id), {"role": "assistant", "content": text})
         self._end_event(run, "ok", "completed", text)
         self._save(run.checkpoint, self._state(run, "ok", text, "completed"))
         return self._result(run, text, "ok", "completed")
@@ -1377,15 +1454,18 @@ class Harness:
 
     # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
-                 checkpoint: Path | None, resumed: dict | None, scope: str = "") -> RunResult:
+                 checkpoint: Path | None, resumed: dict | None, scope: str = "",
+                 asker: str = "") -> RunResult:
         token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
         scoped = _SCOPE.set(_SCOPE.get())
+        asked = _ASKER.set(asker or user_id)
         opened = _OPEN.set(_OPEN.get())
         try:
             return self._loop(user_id, session_id, task, checkpoint, resumed, scope or session_id)
         finally:
             _CURRENT.reset(token)
             _SCOPE.reset(scoped)
+            _ASKER.reset(asked)
             _OPEN.reset(opened)
 
     def _loop(self, user_id: str, session_id: str, task: str,
@@ -1394,7 +1474,10 @@ class Harness:
         if resumed:
             run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
-                       checkpoint, scope=scope)
+                       checkpoint, scope=scope, asker=_ASKER.get())
+            kept = str(resumed.get("system") or "")
+            if f"{kept}\n\n".startswith(f"{self.system}\n\n"):  # new instructions win over kept ones
+                run.system = kept
             run.unresolved = list(resumed.get("unresolved") or [])
             run.fallbacks = list(resumed.get("fallbacks") or [])
             run.corrections = int(resumed.get("corrections") or 0)
@@ -1420,7 +1503,7 @@ class Harness:
                               **({"forked_from": fork, "tools": [
                                   {"name": t.name, "risk": t.risk.value} for t in self.tools]}
                                  if fork else {}), **run.budget.limits())
-            if os.getenv(KILL_SWITCH_ENV) == "1":
+            if _killed():
                 return self._stop(run, "disabled", "agent temporarily disabled")
             if self._ready():               # a checkpoint made elsewhere gets no pass
                 self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
@@ -1428,13 +1511,14 @@ class Harness:
                                   "for production: " + ", ".join(self._ready()))
         else:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
-                       self.memory.history(session_id) + [{"role": "user", "content": task}],
-                       self.new_budget(), [], checkpoint, scope=scope)
-            self.tracer.event(run.trace_id, "run_start", agent=self.name, user=user_id,
+                       self.memory.history(_own(user_id, session_id))
+                       + [{"role": "user", "content": task}],
+                       self.new_budget(), [], checkpoint, scope=scope, asker=_ASKER.get())
+            self.tracer.event(run.trace_id, "run_start", agent=self.name, user=run.asker,
                               env=self.env, task=task[:200], parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
                               config=self._config(), **run.budget.limits())
-            if os.getenv(KILL_SWITCH_ENV) == "1":
+            if _killed():
                 return self._stop(run, "disabled", "agent temporarily disabled")
             if self._ready():
                 self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
@@ -1450,7 +1534,7 @@ class Harness:
         try:
             while True:
                 if run.calls is None:
-                    if os.getenv(KILL_SWITCH_ENV) == "1":   # also stops a run already going
+                    if _killed():           # also stops a run already going
                         return self._stop(run, "disabled", "agent temporarily disabled")
                     out, model_name = self._model_step(run)
                     self._charge(run, out.get("tokens", 0), dollars=float(out.get("dollars") or 0),
@@ -1458,6 +1542,8 @@ class Harness:
                     self.tracer.event(trace_id, "model_step", model=model_name, step=budget.steps,
                                       tokens=budget.tokens, dollars=budget.dollars,
                                       seconds=round(time.time() - budget.started, 2),
+                                      took=out["took"], cost=float(out.get("dollars") or 0),
+                                      **{k: out[k] for k in ("served", "usage") if out.get(k)},
                                       tool_calls=[c["name"] for c in out["tool_calls"]],
                                       planned=[self._plan(c) for c in out["tool_calls"]])
                     if out.get("stop") in UNFINISHED:       # half a reply: run none of it
@@ -1537,7 +1623,8 @@ class Harness:
         """
         def work(a: _Work) -> ToolResult:
             fresh = uuid.uuid4().hex        # the lead's rate limit already let this work in
-            r = self._execute(fresh, fresh, a.task, None, None, scope=_SCOPE.get())
+            r = self._execute(fresh, fresh, a.task, None, None, scope=_SCOPE.get(),
+                              asker=_ASKER.get())
             done = r.status == "ok"
             return ToolResult(status="ok" if done else "failed", summary=r.answer,
                               data={"stop_reason": r.stop_reason, "trace_id": r.trace_id,

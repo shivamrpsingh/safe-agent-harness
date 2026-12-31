@@ -26,6 +26,8 @@ class ApprovalRequest(BaseModel):
     recent: list[str] = Field(default_factory=list)     # the last steps the agent took
     undo: str = ""                                      # how to reverse it, if that is possible
     trace_id: str = ""
+    user_id: str = ""                                   # who the work is for
+    untrusted: bool = False                             # the run has read text from outside
 
 
 def accepts_request(fn: Callable) -> bool:
@@ -71,6 +73,9 @@ def cli_approver(tool: str, args: dict, request: ApprovalRequest | None = None) 
             lines.append(f"  What it does: {request.description}")
         for step in request.recent:
             lines.append(f"  Earlier step: {step}")
+        if request.untrusted:
+            lines.append("  Careful:      the agent has read text from outside, which may have "
+                         "asked for this")
         lines.append(f"  Undo:         {request.undo or 'not stated'}")
     try:
         answer = input("\n".join(lines) + "\n[y/N] ")
@@ -93,4 +98,5 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
         except Exception:  # noqa: BLE001 - a broken rule escalates, never approves
             pass
         return ask(escalate, tool, args, request)
+    approve.escalate = escalate  # type: ignore[attr-defined]     # for the audit
     return approve

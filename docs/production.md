@@ -95,7 +95,9 @@ finding. Accept a finding you have read with `--ignore ID`, and at run time with
 - **Honest stops.** A reply cut off at `max_tokens` ends as `truncated`, and none of its tool
   calls run. An empty reply ends as `empty_reply`. Size `max_tokens` from real replies:
   thinking counts toward it on current Claude models.
-- **Kill switch.** `AGENT_KILL_SWITCH=1` stops new runs and, between steps, running ones. It
+- **Writes are not repeated.** The harness tries a read again after a `TransientError`, never
+  a tool that changes something, and hands a write to a fallback only after `NotExecuted`.
+- **Kill switch.** `AGENT_KILL_SWITCH=1` (or `true`, `yes`, `on`) stops new runs and, between steps, running ones. It
   is an environment variable, so it reaches a process only when that process can see the
   change. See the gaps below.
 
@@ -242,11 +244,11 @@ The library is honest about these. Each is a real limit for a multi-instance dep
 |---|---|---|
 | Idempotency keys, session memory, rate limits, and breaker state live in the process | Two instances can each accept the same key once; limits are per instance | Run one instance per session (sticky routing), or wrap `RateLimiter` and `SessionMemory` with a shared store. Give every irreversible tool a `reconcile=` so a duplicate is caught at the external system |
 | The kill switch is an environment variable | A running process sees it only if its environment changes | Flip it through your platform's config and restart, or wrap `Harness.run` with a check of your own feature flag |
-| No per-tool timeout | A tool that hangs holds the run; `max_seconds` is checked between steps | Set a timeout inside each tool's own client and raise `TransientError` |
+| No per-tool timeout | A tool that hangs holds the run; `max_seconds` is checked between steps | Set a timeout inside each tool's own client. A read raises `TransientError` and is tried again; a tool that changes something lets the error through, because nobody knows yet whether it happened |
 | The live view has one shared token and no user accounts | Anyone with the page can approve | Put it behind sign-in, or write an `approver` and `reviewer` against your own system |
 | No async API | One run holds one thread, including while it waits for a person | Run agents in a worker pool; use `checkpoint=` and `resume()` for long waits |
 | Redaction and injection scans are regex | They miss what they do not know | Least privilege (P3) and approvals (P4) are the control |
-| `TaskRecord` and `Lessons` are added to the system prompt | When either changes, the prompt cache is rebuilt from the start, and a model fallback mid-run loses it too | Keep both short and slow-changing. For a long-running agent on Claude, write an adapter that sends them as a trailing message and keeps the system prompt fixed |
+| `TaskRecord` and `Lessons` are read into the system prompt when a run starts | A change made from outside while the run is going is seen by the next run. A model fallback mid-run starts a new prompt cache | Keep both short. Send news to a running agent with `resume(note=)` or a tool |
 | The loop sends every tool result to the model | A large result is paid for on every later step | Return a summary and a `log_ref` from the tool (`ToolResult`), or let the agent filter results in sandboxed code |
 | Traces are JSON lines, not OpenTelemetry | No spans in your APM out of the box | Pass a sink that maps events to spans; `trace_id` is on every event |
 

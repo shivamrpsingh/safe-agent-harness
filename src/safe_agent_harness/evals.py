@@ -554,7 +554,11 @@ def process_report(source) -> dict:
 
     count: dict[str, int] = {}
     stops: dict[str, int] = {}
-    by_name: dict[str, dict[str, int]] = {"model_failed": {}, "tool_failed": {}, "fallback": {}}
+    by_name: dict[str, dict[str, int]] = {"model_failed": {}, "tool_failed": {}, "fallback": {},
+                                          "bad_request": {}, "retry": {}}
+    models: dict[str, dict] = {}
+    waits: dict[str, list[float]] = {}      # seconds of each call, by model or tool
+    sent = {"input": 0.0, "cache_read": 0.0, "cache_write": 0.0}
 
     def bump(table: dict, key: str) -> None:
         table[key] = table.get(key, 0) + 1
@@ -566,21 +570,41 @@ def process_report(source) -> dict:
         if kind == "run_end":
             bump(stops, str(e.get("stop_reason") or "unknown"))
         elif kind == "model_failed":
-            bump(by_name["model_failed"], str(e.get("model", "?")))
+            bump(by_name["bad_request" if e.get("bad_request") else "model_failed"],
+                 str(e.get("model", "?")))
+        elif kind == "retry":
+            bump(by_name["retry"], str(e.get("tool") or e.get("model") or "?"))
+        elif kind == "model_step":
+            row = models.setdefault(str(e.get("served") or e.get("model", "?")),
+                                    {"calls": 0, "dollars": 0.0})
+            row["calls"] += 1
+            row["dollars"] = round(row["dollars"] + num(e.get("cost")), 6)
+            used = e.get("usage") if isinstance(e.get("usage"), dict) else {}
+            for part in sent:
+                sent[part] += num(used.get(part))
         elif kind == "tool_result" and e.get("status") in ("failed", "environment_failure"):
             bump(by_name["tool_failed"], str(e.get("tool", "?")))
         elif kind == "tool_failed":
             bump(by_name["tool_failed"], str(e.get("tool", "?")))
         elif kind in ("tool_fallback", "model_fallback"):
             bump(by_name["fallback"], f"{e.get('frm')}->{e.get('to')}")
+        if kind in ("model_step", "tool_result") and e.get("took") is not None:
+            name = str(e.get("tool") or e.get("model") or "?")
+            waits.setdefault(name, []).append(num(e.get("took")))
     runs = len(ends)
+    prompt = sum(sent.values())
+    slow = sorted(((name, len(w), sum(w), sorted(w)[max(0, math.ceil(len(w) * 0.95) - 1)])
+                   for name, w in waits.items()), key=lambda s: -s[2])
     report = {
         "runs": runs, "stops": stops,
         "steps": sum(num(e.get("steps")) for e in ends),
         "tokens": sum(num(e.get("tokens")) for e in ends),
         "dollars": round(sum(num(e.get("dollars")) for e in ends), 6),
         "model_failures": by_name["model_failed"], "tool_failures": by_name["tool_failed"],
-        "fallbacks": by_name["fallback"],
+        "fallbacks": by_name["fallback"], "retries": by_name["retry"],
+        "bad_requests": by_name["bad_request"], "models": models,
+        "waits": [{"name": n, "calls": c, "seconds": round(s, 2), "p95": p} for n, c, s, p in slow],
+        "cache_hit_rate": round(sent["cache_read"] / prompt, 3) if prompt else None,
         "denied": count.get("approval_denied", 0), "bad_arguments": count.get("args_rejected", 0),
         "injection_suspected": count.get("injection_suspected", 0),
         "outcome_unknown": count.get("outcome_unknown", 0),
@@ -599,6 +623,15 @@ def process_report(source) -> dict:
         look.append(f"{runs - done} of {runs} runs did not complete; most often: {worst}.")
     for name, n in by_name["model_failed"].items():
         look.append(f"Model {name} failed {n} times: check the provider, or move it down the list.")
+    for name, n in by_name["bad_request"].items():
+        look.append(f"Model {name} refused {n} requests as invalid: the fault is in what we send "
+                    "(a setting, a schema, or the length), and a backup may be hiding it.")
+    if prompt > 20_000 and not sent["cache_read"] and count.get("model_step", 0) >= 2 * max(runs, 1):
+        look.append("No prompt was read from the cache, so each step pays in full for all the "
+                    "steps before it: turn caching on, or look for a prompt that changes.")
+    if len(slow) > 1 and slow[0][2] >= 10 and slow[0][2] > 0.6 * sum(s[2] for s in slow):
+        look.append(f"{slow[0][0]} takes {slow[0][2] / sum(s[2] for s in slow):.0%} of the "
+                    f"waiting ({slow[0][1]} calls, slowest 5% over {slow[0][3]:.1f}s): start there.")
     for name, n in by_name["tool_failed"].items():
         if n >= 3:
             look.append(f"Tool {name} failed {n} times: fix it, or give it a fallback.")
