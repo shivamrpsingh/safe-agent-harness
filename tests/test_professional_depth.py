@@ -687,6 +687,32 @@ def test_a_lite_trace_holds_no_argument_wherever_it_could_be_quoted():
     assert "Meera" not in seen and " ill" not in seen and "tool_blocked" in seen and "pay: outcome unknown" in seen
 
 
+def test_an_open_point_keeps_its_own_kind_whatever_the_call_says():
+    from safe_agent_harness.core import MAYBE, _which
+    assert _which('send {"body": "approval denied"}: ' + MAYBE) == f"send: {MAYBE}"
+    assert _which('send {"body": "hello"}: needs a look') == "send: left something open"
+
+
+def test_a_field_that_breaks_once_does_not_make_a_made_up_name_count():
+    tries, shown = [], []
+
+    class Pay(BaseModel):
+        amount: float
+
+        @computed_field
+        @property
+        def rate(self) -> float:
+            tries.append(1)
+            if len(tries) == broken:
+                raise TimeoutError
+            return 1.5
+    for broken in range(8):
+        tries.clear()
+        go([("pay", {"amount": 5, "approved": True, "idempotency_key": "k"}), "done"],
+           [Tool("pay", "Pay.", Pay, lambda a: "ok", Risk.IRREVERSIBLE)], approver=lambda t, a, r: shown.append(a) or True)
+    assert len(shown) == 8 and not any(f"{s['approved']}" == "True" for s in shown)
+
+
 def test_a_broken_rule_says_so_to_the_agent_and_the_trace():
     class Refund(BaseModel):
         amount: float
@@ -704,6 +730,10 @@ def test_a_broken_rule_says_so_to_the_agent_and_the_trace():
     assert not ran and "Send the call again without it" in told
     ran, told, _ = refund(lambda a: "too much", {"amount": 5})
     assert not ran and "too much" in told
+    _, told, _ = refund(lambda a: "Locked. Send limits are under review", {"amount": 5}, escalate=lambda t, a, r: False)
+    assert "Send limits are under review" in told
+    _, told, _ = refund(lambda a: a["amount"] < 9 and a.get("currency"), {"amount": 5, "currency": "USD"})
+    assert "Send the call again without it" in told and "returned text" not in told
 
     def down(a):
         raise ConnectionError("no answer from https://limits.example/v1?api_key=q7Zp2LmX9")
@@ -742,6 +772,10 @@ def test_what_users_built_before_still_works():
     helper = Harness([FakeModel(["found"])], ToolRegistry([]), budget=Mine).as_tool("helper", "Helps.")
     end, _, model = go([("helper", {"task": "x"}), "done"], [helper], budget=Mine)
     assert end.status == "ok" and "found" in model.seen[1][1]
+    look = Tool("look", "Look.", Order, lambda a: "seen", Risk.READ)
+    helper = Harness([FakeModel([("look", {"qty": n}) for n in range(1, 5)] + ["found"])], ToolRegistry([look])).as_tool("helper", "Helps.")
+    end, _, _ = go([("helper", {"task": "x"}), "done"], [helper], budget=lambda: Mine(max_steps=4))
+    assert end.status == "ok"                               # a helper's steps are not the lead's own
     h = Harness([Spy(["done"])], ToolRegistry([]))
     h.memory.add(SessionMemory.key(7, "s"), {"role": "user", "content": "earlier"})
     h.run(7, "s", "t")
@@ -753,7 +787,10 @@ def test_what_users_built_before_still_works():
     start = "Every tool here talks to the archive with the account of the user who asks. " * 6
     apart = [Tool("find", start + "Finds a record by its number and gives it back as text, or says that there is none. " * 3, Order, str),
              Tool("drop", start + "Takes three files, joins them in the order given, checks the sum and stores the new one. " * 3, Order, str)]
-    assert not any("similar-tools" in f.id for f in Harness([FakeModel(["x"])], ToolRegistry(apart)).audit().findings)
+    ends = [Tool(n, (start * 2)[:200] + says * 3 + (start * 2)[-200:], Order, str) for n, says in (
+        ("find", "Finds a record by its number and gives it back as plain words. "), ("drop", "Takes three files, joins them, checks their sum, stores a copy. "))]
+    for tools in (apart, ends):
+        assert not any("similar-tools" in f.id for f in Harness([FakeModel(["x"])], ToolRegistry(tools)).audit().findings)
 
 
 def test_a_name_the_tool_does_take_is_never_called_unused():

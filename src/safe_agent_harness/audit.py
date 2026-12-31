@@ -154,9 +154,10 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                 f"{t.name} is described in under 8 words, and a model picks tools by description.",
                 "Say what it returns, what its arguments look like, and when to use another tool.")
         for other, its in zip(tools[i + 1:], bags[i + 1:]):
-            if len(bags[i] & its) < 0.5 * max(len(bags[i]), len(its)):   # skip the slow look
+            long = max(len(t.description), len(other.description)) > 400
+            if len(bags[i] & its) < (0.8 if long else 0.5) * max(len(bags[i]), len(its)):   # skip the slow look
                 continue
-            # shortcut: both ends only, or a hundred long descriptions take most of a minute
+            # shortcut: of a long one, all its letters above and only both ends here, or a hundred take most of a minute
             alike = SequenceMatcher(None, *(d if len(d) <= 400 else d[:200] + d[-200:]
                                             for d in (t.description.lower(), other.description.lower())))
             if alike.quick_ratio() > 0.8 and alike.ratio() > 0.8:

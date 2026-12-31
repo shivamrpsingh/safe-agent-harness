@@ -139,8 +139,9 @@ class Tracer:
 def _which(open_item: str) -> str:
     """An open item without the arguments and the words of a tool that it may quote."""
     name = re.match(r"[\w-]+(?=:| \{)", open_item)
-    kind = next((k for k in (TWICE, MAYBE, "approval denied", "outcome unknown", "the last call did not succeed")
-                 if k in open_item), "left something open")
+    at, kind = max((open_item.rfind(k), k) for k in (       # the last one: a call quoted before it may hold another
+        TWICE, MAYBE, "approval denied", "outcome unknown", "the last call did not succeed"))
+    kind = kind if at >= 0 else "left something open"
     return f"{name[0] if name else 'the run'}: {kind}"
 
 
@@ -304,6 +305,10 @@ def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tupl
     tries = 0
 
     def without(gone: set[tuple], odd: list[tuple] = []) -> Any:  # noqa: B006 - only read
+        first = once(gone, odd)         # a lookup that failed once is no difference between two calls
+        return once(gone, odd) if "(could not be worked out: " in str(first) else first
+
+    def once(gone: set[tuple], odd: list[tuple]) -> Any:
         nonlocal tries
         tries += 1
         less = copy.deepcopy(given)
@@ -350,9 +355,10 @@ def _same(a: Any, whole: Any, again: Any) -> bool:
         return isinstance(a, dict) and a.keys() == whole.keys() and all(_same(a[k], whole[k], again[k]) for k in whole)
     if isinstance(whole, list) and isinstance(again, list) and len(whole) == len(again):
         return isinstance(a, list) and len(a) == len(whole) and all(map(_same, a, whole, again))
-    if isinstance(whole, _Unused) or isinstance(a, _Unused):
-        return isinstance(whole, _Unused) and isinstance(a, _Unused)
-    if isinstance(again, _Unused) or whole != again:
+    broke = isinstance(whole, _Unused)
+    if broke == isinstance(again, _Unused) and (broke or isinstance(a, _Unused)):
+        return broke and isinstance(a, _Unused)
+    if broke or isinstance(again, _Unused) or whole != again:       # one that breaks now and then is new each time
         return repr(_Odd()) not in str(a)
     return type(a) is type(whole) and a == whole
 
@@ -1125,10 +1131,10 @@ class Harness:
         with _CHARGING:                         # helpers may run in several threads
             for b in {id(b): b for b in (run.budget, *_OPEN.get())}.values():
                 try:
-                    # a Budget of your own may not know the word `helper`
+                    # a Budget of your own may not know the word `helper`: then a helper's steps are left out
                     known = inspect.signature(b.charge).parameters
                     helps = b is not run.budget and ("helper" in known or any(p.kind is p.VAR_KEYWORD for p in known.values()))
-                    b.charge(tokens, **kw, **({"helper": True} if helps else {}))
+                    b.charge(tokens, **{**kw, **({"helper": True} if helps else {} if b is run.budget else {"count_step": False})})
                 except BudgetExceeded as e:
                     over = over or e
         if over:

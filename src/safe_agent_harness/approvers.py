@@ -102,24 +102,25 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
 
     A rule gets every argument, a missing optional one as its default, which is often None. A rule
     that breaks escalates, and so does one that returns text. When nobody approves, the agent and
-    the trace are told what broke, or that text.
+    the trace are told what broke, or that text. Decide by a value, not by a name being there:
+    `a["total"] is not None` also holds when the total could not be worked out.
     """
     def approve(tool: str, args: dict, request: ApprovalRequest | None = None) -> bool | str:
         rule, why = rules.get(tool), ""
         try:
             said = rule(args) if rule else False
-            if isinstance(said, str):       # words are a no, as they are from an approver
+            if said and isinstance(said, str):      # words are a no, as they are from an approver
                 why = f"the approval rule for {tool} returned text, and only True approves: {said}"
             elif said:
                 return True
         except NotTaken as e:
-            why = str(e)
+            # after a person's no, do not suggest a way round it
+            why = str(e) if escalate is deny_all else str(e).split(". Send")[0]
         except Exception as e:  # noqa: BLE001 - a broken rule escalates, never approves
             why = f"the approval rule for {tool} broke ({type(e).__name__})"    # its text can hold a password
         said = ask(escalate, tool, args, request)
         if said or not why:
             return said
-        # after a person's no, do not suggest a way round it
-        return why if escalate is deny_all else f"Approval was refused, and {why.split('. Send')[0]}"
+        return why if escalate is deny_all else f"Approval was refused, and {why}"
     approve.rules, approve.escalate = rules, escalate  # type: ignore[attr-defined]  # for the audit
     return approve
