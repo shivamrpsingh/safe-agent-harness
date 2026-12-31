@@ -322,11 +322,11 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
                 path = next((v for k, v in args.items() if v and isinstance(v, str) and PATH_ARG.fullmatch(k)), None)
-                writes = NAMES_FILE.search(tool.rsplit("__", 1)[-1]) or "symbol" in tool.lower()
+                writes = NAMES_FILE.search(tool.rsplit("__", 1)[-1])
                 if not path and not writes:     # its name does not say so, but what it was given does
                     path = next((v for v in args.values() if isinstance(v, str) and CODE_FILE.fullmatch(v)), None)
                 changed(path, i)
-                unnamed += not path and not e.get("files") and bool(writes)
+                unnamed += not path and not e.get("files") and bool(writes or "symbol" in tool.rsplit("__", 1)[-1].lower())
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):

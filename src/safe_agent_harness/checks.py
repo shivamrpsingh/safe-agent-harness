@@ -450,7 +450,7 @@ def _hides(c: dict, text: str) -> bool:
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return False
     many = re.search(r"\b(?:npm|pnpm|yarn|bun)\b[^&|;]*\s(?:-r|-ws|-w|--recursive|--workspaces?|--filter|workspaces)\b|(?:^|\s)(?:turbo|nx|lerna|npm-run-all|run-[ps]|concurrently)\s", runs)
-    return bool(many) and f"> {runs}" not in "\n".join(text.strip().split("\n")[:3])
+    return bool(many) and not {f"> {runs}", f"$ {runs}"} & {x.strip() for x in text.strip().split("\n")[:3]}       # $: Yarn 1 and Bun
 
 
 def _text(block: dict) -> str:

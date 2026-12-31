@@ -102,7 +102,7 @@ PII_PATTERNS: dict[str, str] = {
     "us_ssn": START + r"\d{3}-\d{2}-\d{4}\b",
     "card": START + r"(?:\d[ -]?){13,16}\b",
     "phone": r"(?<!\d)(?:\+?1[ .-]?)?(?:\(?\d{3}\)?[ .-]|\(\d{3}\)|[02-9]\d{2})\d{3}[ .-]?\d{4}(?!\d)"
-             r"|(?:(?<![\w+])|(?<=\\[nrt]))\+(?:\d{1,3}[ .-]\d{4,5}[ .-]?\d{4,6}|\d{11,14})(?!\d)",       # +91 98765 43210
+             r"|(?:(?<![\w+])|(?<=\\[nrt]))\+(?:\d{1,3}[ .-]\d{4,5}[ .-]?\d{4,6}|\d{5,8}[ .-]\d{4,6}|\d{11,14})(?!\d)",       # +91 98765 43210
     "aws_key": START + r"AKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
     "api_key": (START + r"(?:(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
@@ -130,18 +130,19 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
 
 
 # The words of a name decide whether its number is a phone's: home_phone, faxNumber, phone_e164, but not mobile_users or cell_id.
-PHONE_WORD = re.compile(r"(?!automobile|(?:i|head|micro|saxo|gramo|mega)phone)(?:[a-z]*(?:phone|mobile|whatsapp)|tel|fax|cell(?!s))(?:e?s|nos?|nums?|numbers?|nr)?$")
-NOT_A_PHONE = set("count counts unit units sold sale sales download downloads view views user users visit visits price cost revenue total session sessions click clicks "
-                  "id ids at ts on time timestamp date day year size bytes length model version order orders traffic".split())
+# When in doubt it is one: a number too many is hidden, not shown.
+PHONE_WORD = re.compile(r"(?!automobile|(?:i|head|micro|saxo|gramo|mega)phone)(?:[a-z]*(?:phone|mobile|whatsapp)|fax|(?P<doubt>tel|cell(?!s)))(?:e?s|nos?|nums?|numbers?|nr)?$")
+NOT_A_PHONE = set("count counts unit units sold sale sales download downloads view views user users visit visits price cost revenue total session sessions click clicks amount amounts "
+                  "balance value rate id ids at ts on time timestamp date day year size bytes length model version order orders traffic".split())
+BESIDE_PHONE = set("number numbers no nos num nr home work office main private business primary secondary other alt alternate emergency contact personal backup".split())
 
 
 def _phone_name(name: str) -> bool:
     words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
-    at = next((n for n, w in enumerate(words) if PHONE_WORD.match(w) and words[max(n - 1, 0)] != "i"), None)
+    at = next((n for n in range(len(words) - 1, -1, -1) if PHONE_WORD.match(words[n]) and words[max(n - 1, 0)] != "i"), None)     # the last one: mobile_user_phone
     if at is None or NOT_A_PHONE & {*words[at + 1:]}:
         return False
-    # tel, fax and cell mean other things too: only with a word that goes with a number
-    return words[at][:3] not in ("tel", "fax", "cel") or not {*words[at + 1:]} - {"number", "numbers", "no", "nos", "num", "nr", "home", "work", "office", "main", "private", "business"}
+    return not PHONE_WORD.match(words[at])["doubt"] or {*words[at + 1:]} <= BESIDE_PHONE       # tel_aviv and cell_type are something else
 
 
 def _phones(v: Any) -> Any:
