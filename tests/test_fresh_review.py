@@ -895,7 +895,7 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
         assert hidden not in _clean(text, 200), text
     assert "98765" not in redact(json.dumps("Call:\n+91 98765 43210"))[0] and "9876" not in redact("+919876543210")[0] and "123456" not in redact("Call +447911 123456")[0]
     assert "12345" not in _clean("mysql -u root -p12345 shop", 99) and "3306" in _clean("mysql -h db -P3306 -u root", 99)
-    for command, times in (("git switch main", 1), ("git checkout main && pytest; git checkout -", 2), ("git switch -q -c fix", 0), ("git checkout -q -b fix", 0), ("git checkout main -- src/a.py", 0), ("git checkout README.md", 0), ("git checkout .", 0)):
+    for command, times in (("git switch main", 1), ("git checkout main && pytest; git checkout -", 2), ("git switch -q -c fix", 0), ("git checkout -q -b fix", 0), ("git checkout main -- src/a.py", 0), ("git checkout README.md", 0), ("git switch release/2.x", 1), ("git checkout .", 0)):
         assert len(SWITCHES.findall(command)) == times, command
     assert not _undid("git -C sub stash", "No local changes to save") and not _undid("git stash", "No local changes to save") and _undid("git stash && git pull", "No local changes to save\nUpdating a..b") and _undid("git stash", "Saved working directory")
     for text in ("the password is required", "delta +123456789 bytes", "delta: +12345.6789", "mysql -h db -P3306 -u root", "docker run --name mysql -p3306:3306 mysql:8", "reset the password to continue", "pass the build +1 2026 10"):

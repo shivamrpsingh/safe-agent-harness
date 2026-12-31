@@ -139,6 +139,7 @@ GREEN = {
     "tested, and looked at another branch": [("pytest -q", "9 passed"), ("git switch main", "Switched"), ("git switch -", "Switched")],
     "a deletion was refused": [("pytest -q", "9 passed"), ("rm src/cart.py", "The user doesn't want to proceed with this tool use.", True)],
     "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
+    "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True)],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
     "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
@@ -148,6 +149,7 @@ GREEN = {
 @pytest.mark.parametrize("name", [*RED_OR_UNSURE, *GREEN])
 def test_green_is_hard_to_get_and_still_possible(shop, name):
     lines, path = [], str(shop.folder / "total.py")
+    (shop.folder / "total.py").write_text("x = 2\n")
     for n, one in enumerate(["edit", *(RED_OR_UNSURE.get(name) or GREEN[name])]):
         t, tool_id = 2 + n * 2, f"t{n}"
         if one == "edit":
