@@ -78,7 +78,7 @@ BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild fail
                    r"|^(?![>$] )[^\n]*\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)       # not in the script that npm shows first
 VITE_BUILT = re.compile(r"^\u2713 built in [\d.]+m?s\s*\Z", re.MULTILINE)       # its last line, and only when all went well
 OWN_SCRIPT = re.compile(r"\bLifecycle script [`'\"]?([\w:.-]+)[`'\"]? failed")
-LATER = re.compile(r"\bcould not compile\b|\bfailed to compile\b|\berror during build\b|\bwould (?:be )?reformat|^Diff in \S|\bCode style issues found\b|\berror TS\d|\b\d+ problems? \(|\bFound \d+ errors?\b|^\d+ issues?:", re.IGNORECASE | re.MULTILINE)       # what no test program says
+LATER = re.compile(r"\bcould not compile\b|\bfailed to compile\b|\berror during build\b|\bwould (?:be )?reformat|^Diff in \S|\bCode style issues found\b|\berror TS\d|\b\d+ problems? \(|\b\d+ errors?, \d+ warnings?\b|\bFound \d+ errors?\b|^\d+ issues?:", re.IGNORECASE | re.MULTILINE)       # what no test program says
 SCRIPT = re.compile(r"^> \S+@\S+ \S[^\n]*\n> .*$|^\$ .*$", re.MULTILINE)            # what npm, Yarn and Bun show first: the script itself
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
@@ -372,8 +372,8 @@ def _scope(words: list[str], bare: bool) -> str:
                 and (re.search(r"/|\w\.(?:pyi?|[cm]?[jt]sx?|vue|go|rs)$", w) or bare and (not before.startswith("-") or HOW.match(before) or FIXES.match(before))):
             out.append(w)
         before = w
-    names = {re.sub(r"(?:^|/)tsconfig\.json$|/$|^\./", "", w) for w in out}
-    return "" if names & {"", ".", "...", "**", "**/*"} else " ".join(sorted(names))
+    names = {os.path.normpath(re.sub(r"(?:^|/)tsconfig\.json$", "", w)) for w in out}
+    return "" if names & {".", "...", "**", "**/*"} else " ".join(sorted(names))
 
 
 def _inner(words: list[str]) -> str | None:

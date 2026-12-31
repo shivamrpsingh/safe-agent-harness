@@ -295,7 +295,8 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
             row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
         elif only and not c.get("tests") and (left := {f for f in row["failed"] if not f or not all(
-                any(f"{w}/".startswith(f"{o.removesuffix('...').rstrip('/')}/") for o in only.split()) for w in f.split())}):
+                any(w == o or not (str(c.get("name")).startswith("go") and not o.endswith("...")) and w.startswith(o.removesuffix("...").rstrip("/") + "/")        # to Go, ./a is not ./a/b
+                    for o in only.split()) for w in f.split())}):
             row["failed"] = left            # a lint of one file does not take back what the lint of all found
         else:
             row["whole"], row["skipped"] = began, c.get("skipped")
