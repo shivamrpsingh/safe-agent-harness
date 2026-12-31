@@ -284,6 +284,7 @@ class MyModel:
 | Command | Does |
 |---|---|
 | `safe-agent-harness new "name"` | Writes `<name>_agent.py` and `test_<name>_agent.py`: a working agent that passes its own audit |
+| `safe-agent-harness handoff file.py[:name] -o HANDOFF.md` | Writes the page a new team needs from the agent's configuration: models, tools and who decides, limits, what happens when a part is down, each way a run can end. Lines only people can fill stay yours. `--check` fails in CI when the page is out of date or a line is open |
 | `safe-agent-harness audit file.py[:name]` | Reports findings against the pointers. Exits 1 on a blocking finding, so it can gate CI. `--ignore ID` accepts a finding; `--env production` checks it as production will |
 | `safe-agent-harness selfeval` | Plays 46 scripted runs, with and without problems, and says how many the live view's checks judge correctly. `--min 0.95` fails below a score; `--json` for machines |
 | `safe-agent-harness report trace.jsonl` | Counts stops, failures, fallbacks, denials, and corrections across runs, and says what to look at first. `--json` for machines |

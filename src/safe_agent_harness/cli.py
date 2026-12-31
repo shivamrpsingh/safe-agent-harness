@@ -165,6 +165,13 @@ def main(argv: list[str] | None = None) -> int:
     au.add_argument("--env", choices=["dev", "staging", "production"],
                     help="check it as it would run there (default: AGENT_ENV, or dev)")
     au.add_argument("--json", action="store_true", help="print the findings as JSON")
+    ho = sub.add_parser("handoff", help="write the page a team needs to take over an agent")
+    ho.add_argument("target", help="path/to/agent.py or module, optionally :name of the Harness (its file is run)")
+    ho.add_argument("-o", "--output", default="HANDOFF.md", help="the page (default: HANDOFF.md)")
+    ho.add_argument("--env", choices=["dev", "staging", "production"], default="production",
+                    help="describe it as it would run there (default: production)")
+    ho.add_argument("--check", action="store_true",
+                    help="write nothing; fail when the page is out of date or a line is still open")
     r = sub.add_parser("report", help="count what happened in a trace file and what to fix")
     r.add_argument("trace", help="a JSONL trace file")
     r.add_argument("--json", action="store_true", help="print the numbers as JSON")
@@ -256,6 +263,24 @@ def main(argv: list[str] | None = None) -> int:
         report = _load_agent(a.target).audit(ignore=a.ignore)
         print(report.model_dump_json(indent=1) if a.json else report.summary())
         return 0 if report.ok else 1
+    if a.cmd == "handoff":
+        import os
+
+        from . import handoff
+        os.environ["AGENT_ENV"] = a.env
+        agent, out = _load_agent(a.target), Path(a.output)
+        before = out.read_text(encoding="utf-8") if out.exists() else ""
+        if before and handoff.END not in before:
+            print(f"{out} was not written by handoff, so it was left alone. Choose another name with -o.")
+            return 1
+        if not a.check:
+            before = handoff.page(agent, before)
+            out.write_text(before, encoding="utf-8")
+            print(f"wrote {out}")
+        wrong = handoff.problems(agent, before)
+        for line in wrong:
+            print(f"  - {line}")
+        return 1 if a.check and wrong else 0
     if a.cmd == "live":
         import os
 

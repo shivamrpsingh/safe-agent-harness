@@ -132,7 +132,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
 
         tracer = Tracer(record if sink is None else both)
         h = make_harness(case, tracer)
-        scripted = bool(case.model_script) or all(isinstance(m, FakeModel) for m in h.models)
+        scripted = all(isinstance(m, FakeModel) for m in h.models)
         started = time.perf_counter()
         run, ok = None, False
         try:
@@ -152,7 +152,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
             ok = False
             results.append(EvalResult(case.name, False, "", case.tags, error=str(e),
                                       seconds=time.perf_counter() - started,
-                                      lost=run is None, scripted=scripted))
+                                      lost=run is None or run.stop_reason == "error", scripted=scripted))
         if sink is not None and run is not None:    # also when the case's own check raised
             tracer.event(run.trace_id, "eval", where="case", about="sdlc", passed=ok,
                          score=None, step=run.steps, reasons=[
@@ -180,7 +180,8 @@ def compare_evals(old: EvalReport, new: EvalReport, margin: float = 0.05) -> dic
         compare_evals(old, new)["verdict"]     # better, worse, not worse, or cannot tell
 
     Cases are paired by name, so what differs is the change and not the case. "Not worse"
-    means that a loss larger than `margin` is unlikely. The verdict is "cannot tell" when it
+    means that a loss larger than `margin` is unlikely; when nothing changed at all, showing that
+    takes 3 / margin cases (60 for the usual 5%). The verdict is "cannot tell" when it
     could be luck, with under 20 cases, when the cases differ, when one side lost more answers
     than the other, or when the model was scripted. Decide the number of runs before the
     first one, and keep `min_by_tag`: a better average can hide a kind of case that got worse.
@@ -203,13 +204,17 @@ def compare_evals(old: EvalReport, new: EvalReport, margin: float = 0.05) -> dic
     # shortcut: a normal range with a fixed width for 20 cases or more; use an exact test when
     # a decision hangs on a range that only just clears zero.
     low, high = gain - 2.1 * spread, gain + 2.1 * spread
+    # Seeing no loss in n cases still allows one in about 3 of n (the rule of three).
+    unseen = 3 / n if n else 1.0
+    if not any(g < 0 for g in gains):
+        low = min(low, gain - unseen) if gain - unseen <= 0 else low
     why = ("a scripted model gives the same answer whatever you change" if old.scripted or new.scripted
            else "the two runs did not have the same cases" if set(a) != set(b)
            else f"{n} cases are too few: use at least 20" if n < 20
            else "one side lost more answers than the other" if abs(lost(old) - lost(new)) > 0.05
            else "")
     verdict = ("cannot tell" if why else "better" if low > 0 else "worse" if high < 0
-               else "not worse" if low > -margin else "cannot tell")
+               else "not worse" if low >= -margin else "cannot tell")
 
     def each(report: EvalReport) -> float | None:
         t = report.totals()
@@ -323,7 +328,7 @@ class Judge:
     `level` is what it looks at: "result", "process", or "design". Give it a model at least
     as capable as the agent's, and not the agent's own: a model tends to favour its own
     work. What it costs is charged to the run's budget. A reply that cannot be read, and one
-    that says the record is not enough, count as a failed check. `version` names the model and
+    that says the record is not enough, are `undecided` and count as a failed check. `version` names the model and
     the wording, so a score that drifts can be told from a judge that was changed. Check it
     against people with `judge_agreement`.
     """
@@ -350,7 +355,7 @@ class Judge:
         cost = {"tokens": int(out.get("tokens") or 0), "dollars": float(out.get("dollars") or 0),
                 "judge": self.version}
         if out.get("stop") in UNFINISHED:
-            return Verdict(passed=False, about=self.about, **cost, reasons=[
+            return Verdict(passed=False, undecided=True, about=self.about, **cost, reasons=[
                 f"the judge's reply was not whole ({out['stop']}): give it a higher max_tokens"])
         text = out.get("text") or ""
         try:
@@ -370,7 +375,7 @@ class Judge:
                            suggestion=str(data.get("suggestion") or "")[:500], about=self.about,
                            **cost)
         except (ValueError, KeyError, TypeError, AttributeError):
-            return Verdict(passed=False, reasons=["the judge's reply could not be read"],
+            return Verdict(passed=False, undecided=True, reasons=["the judge's reply could not be read"],
                            about=self.about, **cost)
 
 
@@ -572,7 +577,7 @@ def process_report(source) -> dict:
         elif kind == "model_failed":
             bump(by_name["bad_request" if e.get("bad_request") else "model_failed"],
                  str(e.get("model", "?")))
-        elif kind == "retry":
+        elif kind in ("tool_retry", "model_retry"):
             bump(by_name["retry"], str(e.get("tool") or e.get("model") or "?"))
         elif kind == "model_step":
             row = models.setdefault(str(e.get("served") or e.get("model", "?")),

@@ -154,6 +154,7 @@ Harness(models, tools, env="production",             # or AGENT_ENV; production 
 | Several agents, parallel work, or handoffs | R7 | R7 | One `Harness` per worker, `worker.as_tool(name, description)`, work packages |
 | B may never run before A; results in mixed formats | 4 | P4 | `before_tool=`, `after_tool=` |
 | Design or review of an agent system: orchestration, tool design, MCP, coding-tool setup, CI, prompts, schemas, batches, context | all | `references/architect.md`, the matching section | `examples/code_agent.py`, `review_team.py`, `mcp_tools.py`, `ci/` |
+| Choosing for production: which shape, model, cloud, retrieval or connection; proving a change is better; obligations, promises, decision records, handing over | all | `references/professional.md`, the matching section | `model_hosts=`, `compare_evals`, `safe-agent-harness handoff` |
 | Deploying to staging or production | O1, O3 | O1, O3 | `AGENT_ENV`, `env=`, `Tool(envs=...)`, `audit --env production` |
 | Model or tool outage, silent fallbacks | O2 | O2 | `breaker=CircuitBreaker()`, `RunResult.fallbacks`, kill switch |
 | Cost of a repeated task, or a small model that struggles | O2, 7 | O2, P7 | `route=ladder(memory=RouteMemory(path))`, models listed cheapest first, `RunResult.routes` |

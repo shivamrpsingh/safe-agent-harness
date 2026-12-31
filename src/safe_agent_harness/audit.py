@@ -14,7 +14,8 @@ from __future__ import annotations
 import math
 import re
 from difflib import SequenceMatcher
-from typing import Literal
+from typing import Any, Iterable, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,38 @@ DEFAULT_SYSTEM = "You are a helpful agent. Use tools when needed."
 PRODUCTION_BLOCKING = {"P7.no-dollar-cap", "P8.no-output-validator", "P9.default-sink",
                        "P9.failures-in-memory"}
 RANK = {Risk.READ: 0, Risk.WRITE: 1, Risk.IRREVERSIBLE: 2}
+
+
+def hosts(model: Any) -> list[str]:
+    """The address a model client sends its requests to, when it can be read."""
+    url = getattr(model, "host", None) or getattr(getattr(model, "client", None), "base_url", None)
+    name = urlsplit(str(url)).hostname if url else None
+    return [name] if name else []
+
+
+def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[tuple[str, str]]:
+    """(id, why) for every model that may send this agent's data to an address not in `allowed`.
+
+    Looks at the backups, at the model of a Judge, and at the worker agents. It proves the
+    address, not where the provider then stores the data.
+    """
+    out = []
+    judges = [getattr(check, "model", None) for check in (harness.verifier, harness.monitor)]
+    for m in [*harness.models, *(j for j in judges if j is not None)]:
+        found, name = hosts(m), str(getattr(m, "name", "?"))
+        if not found:
+            out.append((f"O3.model-host-unknown:{where}{name}",
+                        f"{name} does not say which address it calls. Set `host` on that client."))
+        elif not any(h == a or h.endswith("." + a) for h in found for a in allowed):
+            out.append((f"O3.model-outside-boundary:{where}{name}",
+                        f"{name} sends to {found[0]}, which is not in model_hosts."))
+        elif name.startswith("global."):
+            out.append((f"O3.model-outside-boundary:{where}{name}",
+                        f"{name} is a worldwide profile: the address is allowed, but the work can be done anywhere."))
+    for t in harness.tools:
+        if t.worker is not None:
+            out += outside(t.worker, allowed, f"{where}{t.name}/")
+    return out
 
 
 class Finding(BaseModel):
@@ -92,7 +125,8 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     # P1 harness
     if len(harness.models) < 2:
         add("P1.single-model", "advice", "There is one model, so a model outage stops the agent.",
-            "Pass a second model in the list as a fallback.")
+            "Pass a second model in the list as a fallback, inside the same data boundary: a "
+            "backup elsewhere sends every prompt there on the first bad day (model_hosts=).")
 
     # P2 scope
     if harness.system == DEFAULT_SYSTEM or "never" not in harness.system.lower():
@@ -163,7 +197,14 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
     if allow_all in (harness.approver, getattr(harness.approver, "escalate", None)):
         add("P4.allow-all", "blocking", "The approver approves every irreversible action.",
             "Use policy_approver with a human escalate=. allow_all is for tests only.")
-    elif irreversible and harness.default_approver:
+    known = {t.name for t in tools}
+    for name in getattr(harness.approver, "rules", None) or ():
+        if name not in known:
+            add(f"P4.rule-for-unknown-tool:{name}", "advice",
+                f"The approver has a rule for '{name}', and no tool has that name, so the rule "
+                "never applies.",
+                "Correct the name, or remove the rule.")
+    if irreversible and harness.default_approver:
         add("P4.no-approver", "advice",
             "There is no approver, so every irreversible action will be denied.",
             "Pass approver=policy_approver({...}, escalate=<a human channel>).")
@@ -174,6 +215,14 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             "planted instruction may reach the approver looking like normal work.",
             "Pass before_tool=fn that refuses or narrows those tools when view['untrusted'] is "
             "true, and have the approver look at request.untrusted.")
+
+    # R7 a worker's own faults, which the lead's settings would otherwise hide
+    for t in tools:
+        if t.worker is None:
+            continue
+        for f in audit(t.worker).findings:
+            if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5"):
+                add(f"{f.id}@{t.name}", f.severity, f"In the worker {t.name}: {f.message}", f.fix)
 
     # P7 limits
     budget = harness.new_budget()
@@ -217,6 +266,7 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             add("O4.judge-is-the-agent", "advice",
                 f"{judge.name} judges its own work, and a model tends to favour that.",
                 "Give the Judge another model.")
+            break
 
     # O1 environment
     if not harness.env_stated:

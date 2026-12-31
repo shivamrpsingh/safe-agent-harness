@@ -566,6 +566,7 @@ def wire(agent, view: LiveView, eval: str = "standard", trace: str = "standard",
                 return True                 # this project does not ask for that check
             return judge(run_view) if judge and verdict.passed else verdict
 
+        monitor.model = judge and judge.model   # so the audit can see who judges
         agent.monitor = monitor
     agent.reviewer = agent.reviewer or view.reviewer
     return view

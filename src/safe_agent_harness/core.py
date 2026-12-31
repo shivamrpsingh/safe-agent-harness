@@ -112,7 +112,7 @@ class Tracer:
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
         if self.detail == "lite":
             data = {k: v for k, v in data.items() if k not in ("args", "result", "answer")}
-            if kind == "tool_failed":
+            if kind in ("tool_failed", "tool_retry"):
                 data.pop("error", None)     # a tool's error text can quote what it was given
             if "planned" in data:
                 data["planned"] = [{k: v for k, v in p.items() if k != "args"}
@@ -351,6 +351,7 @@ class Tool:
     reconcile: Callable[[BaseModel], Any] | None = None
     undo: str = ""  # how to reverse the action; shown to the approver
     envs: tuple[str, ...] = ()  # O1: environments the tool may run in; empty means all
+    worker: Any = field(default=None, repr=False)   # the agent behind this tool, set by as_tool
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -763,9 +764,12 @@ class Harness:
                  preflight_ignore: list[str] | tuple[str, ...] = (),
                  route: Route | None = None,
                  before_tool: BeforeTool | None = None,
-                 after_tool: AfterTool | None = None):
+                 after_tool: AfterTool | None = None,
+                 model_hosts: list[str] | tuple[str, ...] | None = None):
         if not models:
             raise ValueError("at least one model is required")
+        if isinstance(model_hosts, str):
+            raise ValueError("model_hosts is a list of addresses, for example ['api.openai.com']")
         self.models, self.tools, self.system = models, tools, system
         self.name = name                        # shown in traces and the live view
         # O1: the model is told the environment only when someone stated it, so an unset
@@ -801,6 +805,11 @@ class Harness:
         self.record = record                    # R3: a TaskRecord shown to the model each step
         self._seen: dict[str, set[str]] = defaultdict(set)         # confirmed keys
         self._submitted: dict[str, dict[str, dict]] = defaultdict(dict)  # sent, not confirmed
+        if model_hosts is not None:             # O3: no model may send this work anywhere else
+            from .audit import outside
+            wrong = outside(self, [h.lower() for h in model_hosts])
+            if wrong:
+                raise ValueError(" ".join(why for _, why in wrong))
 
     # P1 / P4 of the reel: graceful degradation
     def degrade(self, trace_id: str, reason: str, done: list[str]) -> str:
@@ -812,8 +821,13 @@ class Harness:
                 f"Completed so far: {summary}. Reference: {trace_id}")
 
     def _retry(self, run: _Run, fn: Callable[[], Any], **what: str):
-        return call_with_retry(fn, base=self.retry_base, told=lambda n, e: self.tracer.event(
-            run.trace_id, "retry", attempt=n, error=f"{type(e).__name__}: {e}"[:300], **what))
+        def told(n: int, e: Exception) -> None:
+            said = {"attempt": n, "error": f"{type(e).__name__}: {e}"[:300], **what}
+            if "tool" in what:
+                self.tracer.event(run.trace_id, "tool_retry", **said)
+            else:
+                self.tracer.event(run.trace_id, "model_retry", **said)
+        return call_with_retry(fn, base=self.retry_base, told=told)
 
     def _charge(self, run: _Run, tokens: int = 0, **kw: Any) -> None:
         """Charge this run, and every run it is working for: a lead's limit covers its helpers."""
@@ -837,17 +851,17 @@ class Harness:
     def _allowed(self, t: Tool) -> bool:
         return not t.envs or self.env in t.envs
 
+    def _instructions(self) -> str:
+        return self.system + (f"\n\nEnvironment: {self.env}." + (
+            " Actions here reach real users and real data." if self.env == "production" else "")
+            if self.env_stated else "")
+
+    def _notes(self) -> str:
+        found = (source.render() for source in (self.record, self.lessons) if source is not None)
+        return "\n\n".join(filter(None, found))
+
     def _system(self) -> str:
-        parts = [self.system]
-        if self.env_stated:
-            parts.append(f"Environment: {self.env}." + (
-                " Actions here reach real users and real data." if self.env == "production"
-                else ""))
-        for source in (self.record, self.lessons):
-            notes = source.render() if source is not None else ""
-            if notes:
-                parts.append(notes)
-        return "\n\n".join(parts)
+        return "\n\n".join(filter(None, (self._instructions(), self._notes())))
 
     # ------------------------------------------------------------ choosing the model
     def _rungs(self) -> list[str]:
@@ -1026,6 +1040,11 @@ class Harness:
         then = self.tools.get(backup) if backup and unsure else None
         if then is not None and then.risk is not Risk.READ:
             backup = None
+        maybe = ""
+        if unsure and isinstance(error, TransientError):
+            run.note(f"{self._label(t, raw_args)}it may have happened: no answer came back")
+            maybe = (f" [{t.name} may have happened, and it was not sent again: look it up first, "
+                     "and repeat it only if it did not happen]")
         run.failed_result = True
         self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=str(error)[:300],
                           fallback=backup)
@@ -1042,7 +1061,7 @@ class Harness:
                 if takes.risk is Risk.IRREVERSIBLE:
                     known.add("idempotency_key")
                 raw_args = {k: v for k, v in raw_args.items() if k in known}
-            return self._run_tool(run, t.fallback, raw_args, depth + 1)
+            return self._run_tool(run, t.fallback, raw_args, depth + 1) + maybe
         said = str(error)
         if t.untrusted_output:  # P5: an error can quote the page or file it came from
             run.untrusted = True
@@ -1053,11 +1072,11 @@ class Harness:
         advice = ""
         if refused:
             advice = " [permission, not retryable: say what access is missing, and do not guess]"
-        elif unsure and isinstance(error, TransientError):
-            run.note(f"{self._label(t, raw_args)}it may have happened: no answer came back")
-            advice = (" [it may have happened, and it was not sent again: look it up first, and "
-                      "repeat it only if it did not happen]")
-        elif isinstance(error, TransientError):
+        elif maybe:
+            advice = maybe
+        elif isinstance(error, TransientError) and t.risk is Risk.IRREVERSIBLE:
+            advice = " [it did not happen: the same call can be sent again, with the same key]"
+        elif isinstance(error, TransientError) and not isinstance(error, NotExecuted):
             advice = " [transient, already retried: use another source, or report it as unknown]"
         return f"ERROR: tool '{t.name}' failed: {said}{advice}"
 
@@ -1257,6 +1276,8 @@ class Harness:
             "trace_id": run.trace_id,
             "user_id": run.user_id,
             "system": run.system,
+            "instructions": self._instructions(),
+            "notes": self._notes(),
             "session_id": run.session_id,
             "task": run.task,
             "messages": run.messages,
@@ -1475,9 +1496,8 @@ class Harness:
             run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
                        checkpoint, scope=scope, asker=_ASKER.get())
-            kept = str(resumed.get("system") or "")
-            if f"{kept}\n\n".startswith(f"{self.system}\n\n"):  # new instructions win over kept ones
-                run.system = kept
+            if resumed.get("instructions") == self._instructions():     # changed ones win
+                run.system = str(resumed.get("system") or "")
             run.unresolved = list(resumed.get("unresolved") or [])
             run.fallbacks = list(resumed.get("fallbacks") or [])
             run.corrections = int(resumed.get("corrections") or 0)
@@ -1635,7 +1655,7 @@ class Harness:
         tools = list(self.tools)
         return Tool(name, description, _Work, work,
                     Risk.READ if all(t.risk is Risk.READ for t in tools) else Risk.WRITE,
-                    untrusted_output=any(t.untrusted_output for t in tools))
+                    untrusted_output=any(t.untrusted_output for t in tools), worker=self)
 
     def resume(self, path: str | Path, *, note: str = "", fork_to: str | Path | None = None,
                structured: bool = False) -> str | RunResult:
@@ -1663,14 +1683,23 @@ class Harness:
             if file.exists():
                 raise FileExistsError(fork_to)
             state = {**state, "forked_from": state["trace_id"], "trace_id": uuid.uuid4().hex[:12]}
+        # The prompt of a paused run stays as it was, so what others noted meanwhile is told.
+        news, now = "", self._notes()
+        if (note or state.get("status") != "ok") and state.get("notes", now) != now \
+                and state.get("instructions") == self._instructions():
+            news = ("The notes kept for this work changed while it was paused. They now say:\n"
+                    + (now or "(nothing)"))
+            state["notes"] = now
+        said = "\n\n".join(filter(None, (note, news)))
         if note:
             if state.get("status") == "ok":
                 state["messages"].append({"role": "assistant", "content": state.get("answer", "")})
                 state["task"] += f"\n\nThen: {note}"
+        if said:
             if state.get("step"):
-                state["told"] = "\n\n".join(filter(None, (state.get("told"), note)))
+                state["told"] = "\n\n".join(filter(None, (state.get("told"), said)))
             else:
-                state["messages"].append({"role": "user", "content": note})
+                state["messages"].append({"role": "user", "content": said})
             state["status"] = "running"
             self._save(file, state)
         elif fork_to is not None:
