@@ -159,8 +159,11 @@ def _will_run(args: BaseModel, plain: bool = False) -> dict:
     out = out if isinstance(out, dict) else {}
     for name, field in type(args).model_fields.items():
         value = out.setdefault(name, getattr(args, name))
-        if plain and isinstance(value, Decimal) and value.is_finite():
-            out[name] = int(value) if value == value.to_integral_value() else float(value)
+        # only where the number is exactly the amount: anything else stays text, and a rule that
+        # compares it fails and asks a person
+        if plain and isinstance(value, Decimal) and value.is_finite() and abs(value) < 10**15 \
+                and Decimal(repr(float(value))) == value:
+            out[name] = int(value) if value == int(value) else float(value)
     if plain:
         out = to_jsonable_python(out, fallback=str)
     for name, field in type(args).model_fields.items():
@@ -174,10 +177,19 @@ MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
 
 
+# by name, because each HTTP library has its own: never connected, and connected but cut off
+NOT_SENT = re.compile(r"connect(ion)?(timeout|error|refused)|newconnection|nameresolution|pooltimeout", re.I)
+CUT_OFF = re.compile(r"timeout|connection|disconnected|(read|write|protocol)error|incompleteread", re.I)
+
+
 def _no_answer(e: Exception) -> bool:
     """The call was sent and nothing came back, so it may have happened."""
-    return isinstance(e, (TransientError, TimeoutError)) or "timeout" in type(e).__name__.lower() or (
-        isinstance(e, ConnectionError) and not isinstance(e, ConnectionRefusedError))
+    if isinstance(e, TransientError):
+        return True
+    name = type(e).__name__
+    if NOT_SENT.search(name) and name != "ConnectionError":     # requests uses that one for both
+        return False
+    return isinstance(e, (TimeoutError, ConnectionError)) or bool(CUT_OFF.search(name))
 
 
 def _own(user_id: str, session_id: str) -> str:
@@ -1144,8 +1156,8 @@ class Harness:
         label = self._label(t, raw_args)
         twice = label + MAYBE in run.unresolved or label + TWICE in run.unresolved
         run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
-        if twice:
-            run.note(label + TWICE)
+        if twice:       # a second call that says it did not work leaves the first as open as before
+            run.note(label + (TWICE if said is None or said.status == "ok" else MAYBE))
         result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.

@@ -102,10 +102,12 @@ PII_PATTERNS: dict[str, str] = {
     "phone": r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)",
     "aws_key": r"\bAKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
-    "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]*\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
+    "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
                 r"|\bgithub_pat_\w{30,}|\bglpat-[\w-]{20,}|\bxox[abeoprs]-[\w-]{10,}|\bAIza[\w-]{30,}"),
     "token": (r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"                # a signed web token
-              r"|(?i:\bbearer\s+)(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}=*"),     # not a word
+              r"|(?i:\bauthorization\W{1,5}bearer\s+)[\w.~+/-]{16,}=*"
+              # on its own it must not be a word: "bearer responsibilities"
+              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
     "private_key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     "url_password": r"(?<=://)[^\s:/@]*:[^\s/]+(?=@)",
 }
