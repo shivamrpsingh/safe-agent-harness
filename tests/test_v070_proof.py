@@ -308,13 +308,16 @@ def test_another_calls_answer_does_not_close_an_open_question():
     ({"files": ["tests/test_login.py"]}, False), ({"command": "pytest tests/test_login.py -q"}, False),
     ({"path": "tests/unit"}, False), ({"k": "login"}, False), ({"command": "python -m pytest -q"}, True),
     ({"test_file": "tests/test_login.py"}, False), ({"test_name": "a.py::test_x"}, False), ({"command": "pytest -m smoke"}, False),
+    ({"command": ["pytest", "tests/test_login.py"]}, False), ({"cmd": ["pytest", "-k", "login"]}, False), ({"args": "-k login"}, False),
+    ({"args": "tests/test_login.py -q"}, False), ({"argv": ["-k", "login"]}, False), ({"args": "-q"}, True), ({"command": ["pytest", "-q"]}, True),
+    ({"command": "./run_tests.sh tests/test_login.py"}, False), ({"test_path": "tests/unit"}, False), ({"command": "./run_tests.sh"}, True),
     ({"command": "python manage.py test"}, True), ({"name": "all tests"}, True),
     ({"config": "jest.config.js"}, True), ({"path": "./tests/"}, True)])
 def test_a_test_tool_told_what_to_run_is_a_part(args, whole):
     assert (_task(*_ran("run_tests", **args))["level"] == "good") is whole
 
 
-@pytest.mark.parametrize("name", ["filename", "target_file", "filePath", "uri", "where"])
+@pytest.mark.parametrize("name", ["filename", "target_file", "filePath", "uri", "where", "target"])
 def test_an_edit_after_the_tests_is_noticed_whatever_the_argument_is_called(name):
     assert _task(*_ran("run_tests"), *_ran("edit_file", **{name: "a.py"}))["level"] == "warn"
 

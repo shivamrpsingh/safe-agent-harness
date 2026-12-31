@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 from collections import Counter
 from collections.abc import Iterable
+from itertools import pairwise
 from typing import Any
 
 from .checks import SCRIPTS, checks as in_command, edited, paths_removed
@@ -28,9 +30,10 @@ ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequ
 
 EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
-PICKS = re.compile(r"^(?:k|m|paths?|files?|tests?|names?|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
+PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
 NAMES_FILE = re.compile(r"edit|write|patch|file|diff|code", re.IGNORECASE)
+A_FILE = re.compile(r"[\w./@-]+\.[A-Za-z]\w{0,4}")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
@@ -306,7 +309,9 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
-                path = next((v for k, v in args.items() if v and isinstance(v, str) and PATH_ARG.fullmatch(k)), None)
+                named = {k: v for k, v in args.items() if v and isinstance(v, str)}
+                path = next((v for k, v in named.items() if PATH_ARG.fullmatch(k)), None) or next(
+                    (v for v in named.values() if A_FILE.fullmatch(v)), None)
                 changed(path, i)
                 unnamed += not path and not e.get("files") and bool(NAMES_FILE.search(tool))
             if ok and call.get("risk") == "irreversible":
@@ -399,15 +404,21 @@ def _chosen(args: dict, folder: str) -> str:
     picks tests, the name of a test file, or what a command was narrowed to."""
     for name, value in args.items():
         words = [str(v) for v in value] if isinstance(value, list) else [str(value)] if isinstance(value, str) else []
+        if re.fullmatch(r"c(?:ommand|md)|args?|argv", name, re.IGNORECASE):
+            line = shlex.join(words) if isinstance(value, list) else "".join(words)
+            known = in_command(line) or in_command("pytest " + line if name.lower().startswith("a") else "")
+            part = next((str(c.get("only") or line) for c in known if c.get("part")), "")
+            if not known:       # a script of your own: a test file it is given, not the script itself
+                part = next((w for before, w in pairwise(line.split()) if ONE_TEST.search(w)
+                             and not re.search(r"(?:^|/)(?:python[\d.]*|node|ruby|php)$", before)), "")
+            if part:
+                return part
+            continue
         for word in words:
-            if re.fullmatch(r"c(?:ommand|md)", name, re.IGNORECASE):
-                part = next((str(c.get("only") or word) for c in in_command(word) if c.get("part")), "")
-                if part:
-                    return part
-            elif PICKS.match(name) and _real(word) != folder and any(
+            if PICKS.match(name) and _real(word) != folder and any(
                     w.strip("/").removeprefix("./") not in WHOLE for w in word.split()):
                 return word
-            elif ONE_TEST.search(word) and name != "config":
+            if ONE_TEST.search(word) and name != "config":
                 return word
     return ""
 

@@ -1003,7 +1003,10 @@ class Harness:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
         sid, meta = run.scope, {}
         run.failed_result = False
-        said = out.model_copy(deep=True) if isinstance(out, ToolResult) else None
+        # Kept apart, because a hook may change the result in place. Not `data`: it can hold
+        # anything, and the action has already happened.
+        said = ToolResult(status=out.status, unresolved=list(out.unresolved or [])) \
+            if isinstance(out, ToolResult) else None
         if self.after_tool is not None:
             try:
                 out = self.after_tool(t.name, raw_args, out)

@@ -265,3 +265,14 @@ def test_a_worker_outside_a_run_keeps_no_keys_between_calls():
 def test_near_copies_are_found_in_any_language(one, two):
     tools = [Tool(n, d, BaseModel, lambda a: "") for n, d in (("a", one), ("b", two))]
     assert any("similar" in f.id for f in audit(Harness([FakeModel([])], ToolRegistry(tools))).findings)
+
+
+def test_a_result_that_cannot_be_copied_does_not_undo_a_sent_action():
+    @tool(risk=Risk.IRREVERSIBLE)
+    def send(text: str):
+        """Send one message to everyone on the list."""
+        return ToolResult(summary="sent", data={"ids": (i for i in range(3))})
+
+    result, _ = run([("send", {"text": "x", "idempotency_key": "1"}), "sent"], [send], approver=lambda n, a: True,
+                    after_tool=lambda n, a, r: ToolResult(summary=r.summary))
+    assert (result.status, result.unresolved) == ("ok", [])
