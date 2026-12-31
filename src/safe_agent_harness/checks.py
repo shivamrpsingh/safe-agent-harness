@@ -654,11 +654,17 @@ def test_like(command: str) -> bool:
 
 def paths_removed(command: str) -> list[str]:
     """What `rm` and `git rm` were told to delete, and what `mv` took away, in the folder that a `cd` before it went to."""
-    out, at = [], ""
+    out, at, known = [], "", {"HOME": os.path.expanduser("~")}
+
+    def filled(text: str) -> str:
+        return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1]) or ("/tmp/made" if TEMPORARY.search(m[1]) else m[0]), text)
     for p in parts(command):
         words = _bare(p)[0]
-        if words[:1] == ["cd"]:
-            at = os.path.join(at, words[1]) if len(words) == 2 and words[1] != "-" else ""
+        if words and all(re.match(r"\w+=", w) for w in words):
+            known |= {w.split("=", 1)[0]: filled(w.split("=", 1)[1]) for w in words}
+        if words[:1] == ["cd"]:         # to a folder nobody can know: named as if it had stayed, so that it is still told
+            to = filled(words[1]) if len(words) == 2 and words[1] != "-" else ""
+            at = os.path.join(at, to) if to and not re.search(r"[$`]", to) else ""
             continue
         words = words[1:] if words[:1] == ["git"] else words
         names = [os.path.normpath(os.path.join(at, w)) if at else w for w in words[1:] if not w.startswith("-")]

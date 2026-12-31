@@ -135,6 +135,7 @@ RED_OR_UNSURE = {
     "tested on main, without the change": [("git commit -am x && git checkout main", "Switched"), ("pytest -q", "9 passed")],
     "tests moved to the background": [("npm test", "Command was manually backgrounded by user with ID: b1")],
     "type errors beside the tests": [("npx vitest run --typecheck | tail -6", " Test Files  3 passed (3)\n      Tests  12 passed (12)\nType Errors  1 error")],
+    "a file deleted in a folder nobody can know": [("pytest -q", "9 passed"), ("cd $REPO && rm cart.py", "")],
     "a build of another part": [("npm run build -w web", "Failed to compile.", True), ("npm run build -w api", "built"), ("npm test", "9 passed")],
     "a build failed after the tests": [("go test ./...", "ok  \tx\t0.1s"), ("go build ./...", "./a.go:3:2: undefined: z", True)],
     "a build failed in the same command": [("npm test && npx next build", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\nFailed to compile.", True)],
@@ -487,4 +488,6 @@ def test_an_edit_is_noticed_whatever_the_tool_is_called(tool, args):
 def test_a_deletion_is_named_in_the_folder_it_ran_in():
     from safe_agent_harness.checks import paths_removed
     assert paths_removed("cd web && rm a.ts && cd .. && rm b.py") == ["web/a.ts", "b.py"]
+    assert paths_removed("cd $REPO && rm cart.py") == ["cart.py"] and paths_removed("R=/w/shop; cd $R/web && rm cart.ts") == ["/w/shop/web/cart.ts"]
+    assert paths_removed("cd $TMPDIR && rm cart.ts") == ["/tmp/made/cart.ts"]
     assert paths_removed("cd tests && mv helpers.py fixtures.py") == [] and paths_removed("rm ./a.py") == ["./a.py"]
