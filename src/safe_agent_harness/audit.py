@@ -196,6 +196,12 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         add("R6.no-verifier", "advice",
             "Nothing checks the final answer against what was asked.",
             "Pass verifier=fn that returns a Verdict.")
+    for check in (harness.verifier, harness.monitor):
+        judge = getattr(check, "model", None)
+        if judge is not None and getattr(judge, "name", None) in {m.name for m in harness.models}:
+            add("O4.judge-is-the-agent", "advice",
+                f"{judge.name} judges its own work, and a model tends to favour that.",
+                "Give the Judge another model.")
 
     # O1 environment
     if not harness.env_stated:

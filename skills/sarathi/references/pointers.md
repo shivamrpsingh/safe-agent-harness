@@ -145,7 +145,16 @@ cost, and stop reason per case, and `report.totals()` for the whole run.
 `draft_cases_from_failures(failure_log)` writes a draft case for each logged failure.
 `run_evals(min_by_tag={"migration": 1.0})` holds one kind of case to its own rate, because a good
 average hides it. `stratified_sample(items, key, per_group)` picks results for people to check.
-Use `FakeModel(script)` for deterministic harness tests; a real model for behavior evals.
+**Two suites:** `FakeModel` scripts test the guards on every commit, and cannot notice a bad
+prompt or a worse model. Real-model cases test the behaviour, before a model or prompt change.
+**Compare:** `compare_evals(old, new)` on the same 20 or more cases, each run three times
+(`cases * 3`), says better, worse, not worse, or cannot tell. More cases help more than more runs.
+Set the number before the first run, change one thing, and keep some cases that tuning never sees.
+**What is missing:** `report.not_measured()` names the kinds nobody tests (accuracy, groundedness,
+safety, security, cost, latency). `max_cost=` and `max_seconds=` fail a case that is right but dear or slow.
+**A model as judge:** not the agent's own model, one question per judge, "cannot tell" allowed.
+`judge_agreement(judge, labelled)` shows how much of what people failed it lets through: run it
+before trusting the judge, and again when scores move.
 **Mix:** ~60% normal, ~20% edge, ~20% adversarial (injection, bad args, out-of-scope, budget exhaustion, PII).
 **Checklist:**
 - Runs in CI on model, prompt, and tool changes
@@ -424,7 +433,17 @@ In production: `allow_all` cannot be constructed into a harness; `run_in_sandbox
 - The library version is pinned, and `CHANGELOG.md` is read before an upgrade
 - At every model change, ask of each guard, reminder, review stage, and reset: which failure was this added for, and does it still happen? Remove one at a time, with the eval that would catch its failure in place first
 - Never on the removal list: approvals, argument validation, limits, sandboxing, output checks, traces. Those are boundaries, not compensation for a weak model
-**Mistake:** Tuning limits once, on the model you launched with.
+**A new model version:** pin the full model name, find the retirement date, and compare old with new:
+
+| Result | Do |
+|---|---|
+| Not worse | Move in steps; keep the old one as the backup until it retires |
+| Worse on some cases, time left | Change the prompt for those, compare again on cases you did not tune on |
+| Better, but old cases fail on wording | Correct the cases, then take new baselines |
+| Worse, cause unknown, time left | Wait, with a date |
+| Worse, little time left | Another active model that passes, or a narrower task |
+
+**Mistake:** Tuning limits once, on the model you launched with. Swapping the model name and watching what happens.
 
 ---
 

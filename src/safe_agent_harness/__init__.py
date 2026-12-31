@@ -11,8 +11,8 @@ from .core import (ENV_VAR, KILL_SWITCH_ENV, Budget, BudgetExceeded, CircuitBrea
                    RateLimiter, RunResult, SessionMemory, Stalled, Tool, ToolRegistry,
                    ToolResult, Tracer, TransientError, Verdict, call_with_retry, current_env,
                    finished_calls, tool)
-from .evals import (EvalCase, EvalReport, Judge, draft_cases_from_failures, process_report,
-                    run_evals, stratified_sample)
+from .evals import (EvalCase, EvalReport, Judge, compare_evals, draft_cases_from_failures,
+                    judge_agreement, process_report, run_evals, stratified_sample)
 from .guards import (EgressDenied, OutputRejected, OutputValidator, check_url, redact,
                      scan_injection, wrap_tool_output)
 from .memory import Conflict, MemoryStore, MemoryStoreError, PermissionDenied, TaskRecord
@@ -36,7 +36,7 @@ __all__ = [
     "AnthropicClient", "FakeModel", "ModelRefused", "OllamaClient", "OpenAIClient",
     "RunResult",
     "MemoryStore", "TaskRecord", "Conflict", "PermissionDenied", "MemoryStoreError",
-    "EvalCase", "EvalReport", "run_evals", "stratified_sample", "draft_cases_from_failures",
+    "EvalCase", "EvalReport", "run_evals", "compare_evals", "judge_agreement", "stratified_sample", "draft_cases_from_failures",
     "LiveView", "FileSink", "live", "live_switch", "set_live", "step_check", "wire", "settings", "save_settings", "ladder", "RouteMemory",
     "ENV_VAR", "current_env", "CircuitBreaker", "Correction", "Lessons",
     "Judge", "process_report", "EgressDenied", "check_url",

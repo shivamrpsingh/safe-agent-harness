@@ -145,7 +145,7 @@ Harness(models, tools, env="production",             # or AGENT_ENV; production 
 | Cost, loops, abuse | 7, R4 | P7, R4 | `CostBudget`, `RateLimiter`, `AGENT_KILL_SWITCH=1`, `stall_after=` |
 | Output goes to DB, API, customer | 8 | P8 | `OutputValidator(schema=..., block_on=...)` |
 | "What did the agent do?" | 9 | P9 | `Tracer(sink=...)`, `FailureLog(path=...)`, `LiveView` |
-| Model or prompt change, release | 10 | P10 | `EvalCase`, `run_evals(threshold=...)` |
+| Model or prompt change, release | 10 | P10, O5 | `EvalCase`, `run_evals`, `compare_evals(old, new)` |
 | Flaky tools or model outage | 1, R2 | P1, R2 | `TransientError`, `fallback=`, model list |
 | Different LLM provider (GPT, Gemini, open models) | 1 | P1 | `OpenAIClient(model, base_url=, price=)`, `OllamaClient`, or implement `ModelClient.step()` and set `api` |
 | Agent says "done" but the task isn't | R1, R6 | R1, R6 | `verifier=`, `Verdict`, `verify_retries=` |
