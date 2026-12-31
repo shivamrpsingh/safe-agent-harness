@@ -1,6 +1,8 @@
 ---
 description: Review a change to agent code and say what must be fixed before merging. Use on a pull request or your current diff.
 argument-hint: "[pull request, branch, or path; default is the current change]"
+context: fork
+disallowed-tools: Edit Write NotebookEdit
 ---
 What I typed after the command: "$ARGUMENTS"
 

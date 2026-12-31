@@ -141,7 +141,7 @@ class AnthropicClient:
         write = _field(usage, "cache_creation_input_tokens", 0) or 0
         served = _field(resp, "model", None) or self.name  # a fallback model bills at its rate
         return {"text": text, "tool_calls": calls, "raw": resp.content,
-                "stop": _field(resp, "stop_reason"),    # "max_tokens" ends the run as truncated
+                "stop": _field(resp, "stop_reason"),    # core.UNFINISHED says which are not whole
                 "tokens": incoming + outgoing + read + write,
                 "dollars": _price(served, incoming, outgoing, read, write), "gpu_minutes": 0.0}
 
@@ -419,6 +419,7 @@ class OllamaClient:
         return {
             "text": _field(message, "content", "") or "",
             "tool_calls": calls,
+            "stop": _field(resp, "done_reason"),    # "length": cut off at num_predict or the context
             "tokens": tokens,
             "dollars": gpu_minutes * self.dollars_per_minute,
             "gpu_minutes": gpu_minutes,

@@ -65,12 +65,13 @@ def test_a_tool_can_be_made_from_a_typed_function():
     def set_status(order_id: Annotated[str, Field(pattern=r"^[A-Z]\d+$")], status: str = "open"):
         """Set an order's status.
 
-        More detail that the model does not need.
+        Not for new orders: use create_order.
         """
         return f"{order_id} is {status}"
 
     assert set_status.name == "set_status"
-    assert set_status.description == "Set an order's status."
+    assert set_status.description == ("Set an order's status.\n\n"
+                                      "Not for new orders: use create_order.")
     assert set_status.risk is Risk.WRITE
     props = set_status.spec()["input_schema"]["properties"]
     assert set(props) == {"order_id", "status"} and props["order_id"]["pattern"] == r"^[A-Z]\d+$"

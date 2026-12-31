@@ -273,6 +273,10 @@ class ToolResult(BaseModel):
     """
 
     status: Literal["ok", "failed", "environment_failure"] = "ok"
+    # Why it failed, so the agent picks the right next move. "Searched and found nothing" is
+    # not a failure: that is status "ok" with an empty list in `data`.
+    category: Literal["transient", "validation", "business", "permission"] | None = None
+    retryable: bool | None = None       # could the very same call work later?
     summary: str = ""
     resource_id: str | None = None      # what was created or changed
     log_ref: str | None = None          # where the full output is stored
@@ -379,7 +383,7 @@ def tool(name: str | Callable | None = None, description: str | None = None,
     """
     def build(fn: Callable, tool_name: str | None) -> Tool:
         tool_name = tool_name or fn.__name__
-        text = description or (inspect.getdoc(fn) or "").strip().split("\n")[0]
+        text = description or (inspect.getdoc(fn) or "").strip()   # all of it: it is how a model picks
         if not text:
             raise ValueError(f"tool '{tool_name}' needs a description: pass one, or give the "
                              "function a docstring")
@@ -403,6 +407,12 @@ def tool(name: str | Callable | None = None, description: str | None = None,
 # ---------------------------------------------------------------- P1 retry
 class TransientError(Exception):
     """Raise for timeouts, 429s, 5xx: things worth retrying."""
+
+
+def _access_refused(error: Exception) -> bool:
+    """The caller may not do this: PermissionError, or an HTTP 401 or 403 from any client."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return isinstance(error, PermissionError) or status in (401, 403)
 
 
 class NotExecuted(Exception):
@@ -465,8 +475,8 @@ class ModelClient(Protocol):
     def step(self, system: str, messages: list[dict], tools: list[dict]) -> dict:
         """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}
 
-        Optional keys: "dollars", "gpu_minutes", and "stop" ("max_tokens" when the reply was
-        cut off, so the harness does not act on half an answer).
+        Optional keys: "dollars", "gpu_minutes", and "stop", the reason the reply ended. A
+        reason in UNFINISHED means it is not a whole answer, so the harness does not act on it.
 
         The history is kept in one form for every provider, so a run can move between them.
         A client that sets `api` (a short name for its wire format) gets that form: a turn
@@ -490,6 +500,16 @@ def _legacy(messages: list[dict]) -> list[dict]:
     return [{"role": "assistant", "content": m.get("raw") or m["content"]}
             if "tool_calls" in m else m for m in messages]
 
+
+# Why a reply can end without being whole. A client may pass its provider's own word for it.
+UNFINISHED = {
+    "max_tokens": "was cut off at its output limit",
+    "length": "was cut off at its output limit",
+    "model_context_window_exceeded": "was cut off: the conversation filled the context window",
+    "pause_turn": "was paused by the provider before it finished",
+    "server_timeout": "was cut off by the provider's time limit",
+    "schema_enforcement_failed": "never matched the schema it was asked for",
+}
 
 StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
                      "output_rejected", "verification_failed", "error",
@@ -610,6 +630,7 @@ class _Run:
     trouble: list[str] = field(default_factory=list)    # reasons to move up, since the last move
     bad_calls: int = 0                   # calls in a row that were not valid
     untrusted: bool = False              # the run has read a tool marked untrusted_output
+    failed_result: bool = False          # the call being run ended in a failure
 
     def note(self, item: str) -> None:
         if item not in self.unresolved:
@@ -800,7 +821,7 @@ class Harness:
     # ------------------------------------------------------------ tools
     def _approve(self, run: _Run, t: Tool, raw_args: dict) -> bool:
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
-                                  description=t.description, task=run.task,
+                                  description=t.description.split("\n")[0], task=run.task,
                                   recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id)
         self.tracer.event(run.trace_id, "approval_requested", tool=t.name, args=raw_args,
                           undo=t.undo)
@@ -852,7 +873,10 @@ class Harness:
         if not recorded:
             self.failures.record(run.trace_id, f"tool:{t.name}", str(error), raw_args,
                                  task=run.task)
-        backup = t.fallback if t.fallback and depth < 2 else None
+        # A refusal is an answer, not an outage: a backup would hide it behind older data.
+        refused = _access_refused(error)
+        backup = t.fallback if t.fallback and depth < 2 and not refused else None
+        run.failed_result = True
         self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=str(error)[:300],
                           fallback=backup)
         if backup:
@@ -860,6 +884,7 @@ class Harness:
             note = f"tool:{t.name}->{t.fallback}"
             if note not in run.fallbacks:
                 run.fallbacks.append(note)
+            run.failed_result = False
             return self._run_tool(run, t.fallback, raw_args, depth + 1)
         said = str(error)
         if t.untrusted_output:  # P5: an error can quote the page or file it came from
@@ -867,7 +892,12 @@ class Harness:
             if hits:
                 self.tracer.event(run.trace_id, "injection_suspected", tool=t.name, patterns=hits)
             said = wrap_tool_output(t.name, said)
-        return f"ERROR: tool '{t.name}' failed: {said}"
+        advice = ""
+        if refused:
+            advice = " [permission, not retryable: say what access is missing, and do not guess]"
+        elif isinstance(error, TransientError):
+            advice = " [transient, already retried: use another source, or report it as unknown]"
+        return f"ERROR: tool '{t.name}' failed: {said}{advice}"
 
     def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str) -> str:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
@@ -876,6 +906,7 @@ class Harness:
             result = out.model_dump_json(exclude_none=True)
             meta = {k: v for k, v in (("status", out.status), ("resource_id", out.resource_id),
                                       ("log_ref", out.log_ref)) if v is not None}
+            run.failed_result = out.status != "ok"
             if out.status != "ok":      # the tool reports that the action did not happen
                 self.failures.record(run.trace_id, f"tool:{t.name}", out.summary or out.status,
                                      raw_args, task=run.task)
@@ -949,11 +980,11 @@ class Harness:
         try:
             out = self._retry(lambda: t.fn(args))
         except NotExecuted as e:
-            self._mark(f"tool:{name}", False)
+            self._mark(f"tool:{name}", _access_refused(e.__cause__ or e))
             self._submitted[sid].pop(key, None)
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
-            self._mark(f"tool:{name}", False)
+            self._mark(f"tool:{name}", _access_refused(e))      # the service answered: it is up
             if t.risk is not Risk.IRREVERSIBLE:
                 return self._tool_failed(run, t, raw_args, e, _depth)
             self.failures.record(trace_id, f"tool:{name}", str(e), raw_args, task=run.task)
@@ -1256,11 +1287,11 @@ class Harness:
                                       seconds=round(time.time() - budget.started, 2),
                                       tool_calls=[c["name"] for c in out["tool_calls"]],
                                       planned=[self._plan(c) for c in out["tool_calls"]])
-                    if out.get("stop") == "max_tokens":     # half a reply: run none of it
-                        self.failures.record(trace_id, "model", "reply cut off at max_tokens",
+                    if out.get("stop") in UNFINISHED:       # half a reply: run none of it
+                        self.failures.record(trace_id, "model", f"unfinished reply: {out['stop']}",
                                              {"model": model_name}, task=task)
-                        return self._stop(run, "truncated", "the model's reply was cut off at "
-                                          "its output limit")
+                        return self._stop(run, "truncated", "the model's reply "
+                                          + UNFINISHED[out["stop"]])
                     if not out["tool_calls"] and not (out.get("text") or "").strip():
                         self.failures.record(trace_id, "model", "empty reply",
                                              {"model": model_name}, task=task)
@@ -1277,12 +1308,14 @@ class Harness:
 
                 while len(run.results) < len(run.calls):
                     call = run.calls[len(run.results)]
+                    run.failed_result = False
                     res = self._run_tool(run, call["name"], call["input"])
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
                     said = res.split("<tool_output ")[0].strip()[:60] or "finished"
                     run.done.append(f"{call['name']} -> {said}")
+                    failed = run.failed_result or res.startswith(("ERROR", "DENIED", "OUTCOME UNKNOWN"))
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
-                                        "content": res})
+                                        "content": res, **({"is_error": True} if failed else {})})
                     wrong = res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
                     run.bad_calls = run.bad_calls + 1 if wrong else 0
                     if run.bad_calls >= 2:

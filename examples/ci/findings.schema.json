@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "category", "problem", "failure", "fix"],
+        "properties": {
+          "file": {"type": "string"},
+          "line": {"type": ["integer", "null"], "description": "null when no single line is at fault"},
+          "severity": {"type": "string", "enum": ["blocking", "advice"]},
+          "category": {"type": "string", "enum": ["bug", "security", "data-loss", "test-gap", "other"]},
+          "problem": {"type": "string"},
+          "failure": {"type": "string", "description": "the input or state that goes wrong, and how"},
+          "fix": {"type": "string"}
+        }
+      }
+    }
+  }
+}

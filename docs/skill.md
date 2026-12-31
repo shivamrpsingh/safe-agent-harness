@@ -49,11 +49,12 @@ Or just ask: "Use the sarathi skill to add a web search tool."
 
 
 ```bash
-mkdir -p .cursor/rules .cursor/commands
+mkdir -p .agents/skills .cursor/rules .cursor/commands
+cp -r skills/sarathi .agents/skills/
 cp adapters/cursor-rule.mdc .cursor/rules/sarathi.mdc
 cp commands/*.md .cursor/commands/
 ```
-Keep `skills/sarathi/` in the repo root; the rule points there. The rule
+The rule points at `.agents/skills/sarathi/`. The rule
 auto-attaches when you edit agent or tool files. Type `/` in chat for the commands, or
 mention `@sarathi`.
 </details>
@@ -61,6 +62,7 @@ mention `@sarathi`.
 <details><summary>Codex, GitHub Copilot, Windsurf, Gemini CLI, others</summary>
 
 ```bash
+mkdir -p .agents/skills && cp -r skills/sarathi .agents/skills/
 cat adapters/AGENTS.md.snippet >> AGENTS.md
 # Copilot without AGENTS.md support:
 # cat adapters/AGENTS.md.snippet >> .github/copilot-instructions.md

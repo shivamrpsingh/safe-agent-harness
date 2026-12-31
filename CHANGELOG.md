@@ -18,6 +18,15 @@ Found by running a real project's evals through the live view:
 - **A stopped run's answer showed wrapper markup.** "Completed so far" listed pieces of `<tool_output ...>` and of untrusted text. It now says the tool finished.
 - **The live view contradicted the tool.** It said "cannot be undone" above the tool's own undo note. With an `undo=` it now says the call needs a person's approval, and how to reverse it.
 
+Closing gaps against the public Claude Certified Architect exam guide:
+
+- **A reply that is not whole is never taken for the answer.** Besides an output limit, a run now ends as `truncated` when the context window filled, the provider paused or timed out, or the reply never matched its schema. Open models through Ollama say when they were cut off; before, half an answer from one passed as finished.
+- **Refused access is reported, not hidden.** A `PermissionError` or an HTTP 401 or 403 no longer switches to the fallback tool, which could answer from older data and end the run as ok. The model is told the access is missing and that repeating the call will not help.
+- **Failures say what kind they are.** `ToolResult` takes an optional `category` (transient, validation, business, permission) and `retryable`, and a failed call is marked `is_error` for the model.
+- **The whole docstring describes a tool**, not only its first line. Visible change: if a docstring holds notes that a model should not read, pass `description=`. The audit now names descriptions that are thin or nearly the same.
+- **Setup:** `init --claude` keeps an `AGENTS.md` you already have in force by importing it, and adds a rule that loads only for agent files. `init --agents` and `--cursor` install the skill in `.agents/skills/`, where Codex, Gemini CLI and Cursor look. The audit and review commands can no longer edit files with the editing tools.
+- **[examples/ci](examples/ci)**: a coding agent reviews each pull request with read-only tools, turn and spending limits, and a check that fails when there was no finished review. `audit --json` prints findings for a pipeline.
+
 Limits that stay out of the way:
 
 - **Waiting for a person no longer counts as the run's time**, nor as the time of a run that called it. Before, a run that waited longer than its time limit for an approval was stopped as over budget the moment it was approved.
