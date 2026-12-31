@@ -29,7 +29,6 @@ put it behind your own TLS and sign-in. Standard library only.
 
 from __future__ import annotations
 
-import errno
 import gzip
 import hmac
 import json
@@ -384,8 +383,8 @@ class LiveView:
 
         try:
             self._server = ThreadingHTTPServer((host, port), Handler)
-        except OSError as e:                # another page, or another program, is there: take any free port, `url` says which
-            if e.errno != errno.EADDRINUSE or remote:       # others were given that address
+        except OSError:                     # another page, or another program, is there: take any free port, `url` says which
+            if remote or not port:          # others were given that address
                 raise
             self._server = ThreadingHTTPServer((host, 0), Handler)
         self._server.daemon_threads = True
@@ -609,7 +608,7 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
     """
     view = LiveView()
     url = view.serve(port=port, open_browser=open_browser)
-    print(f"Live view: {url}  (Ctrl+C to stop)" + ("" if f":{port}/" in url or not port else f"  Port {port} is in use, so this is another one."))
+    print(f"Live view: {url}  (Ctrl+C to stop)" + ("" if f":{port}/" in url or not port else f"  Port {port} cannot be used, so this is another one."))
     try:
         if trace:
             print(f"Following {trace}")

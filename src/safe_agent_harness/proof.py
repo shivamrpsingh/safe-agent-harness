@@ -294,8 +294,9 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         elif c.get("part"):                 # a part that passes takes back only its own failure
             row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
-        elif only and not c.get("tests") and any(not f or not set(f.split()) <= set(only.split()) for f in row["failed"]):
-            row["failed"].discard(only)     # a lint of one file does not take back what the lint of all found
+        elif only and not c.get("tests") and (left := {f for f in row["failed"] if not f or not all(
+                any(f"{w}/".startswith(f"{o.removesuffix('...').rstrip('/')}/") for o in only.split()) for w in f.split())}):
+            row["failed"] = left            # a lint of one file does not take back what the lint of all found
         else:
             row["whole"], row["skipped"] = began, c.get("skipped")
             row["failed"].clear()

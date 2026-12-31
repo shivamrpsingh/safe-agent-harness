@@ -67,7 +67,7 @@ IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 # What a check prints.
 FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|^[ \t]*Errors[ \t]+[1-9]|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
 COLOUR = re.compile(r"\x1b\[[\d;]*[A-Za-z]")
 # How a test program words its own result. Beside a clean total, other lines about failures are a log, a commit or a name.
 TOTAL_LINE = re.compile(r"(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ \t,]+(?:tests?|specs?|suites?|checks?|cases?|examples?|runs?|assertions?|passed|passing|fail(?:ed|ing|ures?)?|errors?|errored|skipped|problems?|crashed|broken|interrupted|timed out|flaky|deselected|x?failed)\b"
@@ -78,7 +78,7 @@ BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild fail
                    r"|^(?![>$] )[^\n]*\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)       # not in the script that npm shows first
 VITE_BUILT = re.compile(r"^\u2713 built in [\d.]+m?s\s*\Z", re.MULTILINE)       # its last line, and only when all went well
 OWN_SCRIPT = re.compile(r"\bLifecycle script [`'\"]?([\w:.-]+)[`'\"]? failed")
-LATER = re.compile(r"\bcould not compile\b|\bfailed to compile\b|\berror during build\b|\bwould (?:be )?reformat|^Diff in \S|\bCode style issues found\b", re.IGNORECASE | re.MULTILINE)       # what no test program says
+LATER = re.compile(r"\bcould not compile\b|\bfailed to compile\b|\berror during build\b|\bwould (?:be )?reformat|^Diff in \S|\bCode style issues found\b|\berror TS\d|\b\d+ problems? \(|\bFound \d+ errors?\b|^\d+ issues?:", re.IGNORECASE | re.MULTILINE)       # what no test program says
 SCRIPT = re.compile(r"^> \S+@\S+ \S[^\n]*\n> .*$|^\$ .*$", re.MULTILINE)            # what npm, Yarn and Bun show first: the script itself
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
@@ -368,8 +368,8 @@ def _scope(words: list[str], bare: bool) -> str:
         one = re.match(r"--(?:project|workspace|filter|package)=(.+)", w)
         if one or re.fullmatch(r"-[pwF]|--(?:project|workspace|filter|package)", before):
             out.append(one[1] if one else w)
-        elif not w.startswith("-") and not re.match(r"-[co]$|--(?:[\w-]*config|out|cache)", before) and "=" not in w \
-                and (re.search(r"/|\w\.(?:pyi?|[cm]?[jt]sx?|vue|go|rs)$", w) or bare and not before.startswith("-")):
+        elif not w.startswith("-") and not re.match(r"-[coC]$|--(?:[\w-]*config|out|cache|prefix|dir|cwd|root)", before) and "=" not in w \
+                and (re.search(r"/|\w\.(?:pyi?|[cm]?[jt]sx?|vue|go|rs)$", w) or bare and (not before.startswith("-") or HOW.match(before) or FIXES.match(before))):
             out.append(w)
         before = w
     names = {re.sub(r"(?:^|/)tsconfig\.json$|/$|^\./", "", w) for w in out}
@@ -567,7 +567,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
         if error and c["_own"] and c["_after"] == [""]:     # it ran alone and did not end well, whatever its total says
             passed_words = None
         if error and good and not (tests_bad or cut or c["_out"]) and c["tests"] and len(of_tests) == 1 and c["_after"][0] == "&&" and any(o["_at"] > c["_at"] for o in found) \
-                and (SCRIPT.search(after) or FAILED.search(after) or LATER.search(after)) and not ((own := OWN_SCRIPT.search(text)) and own[1] == c["name"].split()[-1]):
+                and (SCRIPT.search(after) or LATER.search(after)) and not ((own := OWN_SCRIPT.search(text)) and own[1] == c["name"].split()[-1]):
             passed_words = True         # tests && lint: the lint ran, so the tests before it ended well, and the trouble is not theirs
         if passed_words and _hides(c, text):
             passed_words = None         # the last package passed, and what the ones above it said is cut off
