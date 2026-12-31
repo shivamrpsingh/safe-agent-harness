@@ -38,12 +38,14 @@ def make(models=None, tools=(look, refund), **kw):
 def test_every_model_stays_inside_the_boundary():
     eu, us = at(f"https://{EU}/"), at("https://api.anthropic.com")
     make([eu, at(f"https://{EU}/", "eu.anthropic.claude-sonnet-5-6")], model_hosts=[EU])
-    make([OllamaClient("q", client=object()), OpenAIClient("g", client=NS(base_url="https://eu.api.openai.com/v1"))],
+    make([OllamaClient("q"), OpenAIClient("g", client=NS(base_url="https://eu.api.openai.com/v1"))],
          model_hosts=["127.0.0.1", "openai.com"])           # a listed name covers its subdomains
     for wrong, said in (({"models": [eu, us]}, "api.anthropic.com"),
                         ({"models": [eu], "verifier": Judge(us)}, "api.anthropic.com"),
                         ({"models": [eu], "tools": [make([us]).as_tool("helper", "Helps.")]}, "api.anthropic.com"),
                         ({"models": [at(f"https://{EU}/", "global.anthropic.claude-opus-5-6")]}, "anywhere"),
+                        ({"models": [at(f"https://{EU}/", "arn:aws:bedrock:eu-central-1:1:inference-profile/global.anthropic.x")]}, "anywhere"),
+                        ({"models": [NS(name="m", host=EU, client=NS(base_url="https://us.example"))]}, "us.example"),
                         ({"models": [at(f"https://{EU}.evil.example/")]}, "evil"),
                         ({"models": [FakeModel([])]}, "does not say")):
         with pytest.raises(ValueError, match=said):
@@ -59,6 +61,21 @@ def test_the_audit_looks_inside_a_worker_and_at_the_names_in_a_policy():
     assert [f.id for f in lead.audit().blocking] == ["P4.allow-all@helper"]
     typo = make(approver=policy_approver({"refnud": lambda a: True}))
     assert "P4.rule-for-unknown-tool:refnud" in [f.id for f in typo.audit().advice]
+
+    class Own:                              # an approver of your own, with its own idea of rules
+        rules = [{"tool": "refund", "max": 50}]
+
+        def escalate(self):
+            """Something else entirely."""
+
+        def __call__(self, tool, args, request):
+            return False
+    assert make(approver=Own()).run("u", "s", "t") and "`Own`" in page(make(approver=Own()))
+    assert "nobody: it always goes through" in page(make(approver=policy_approver({}, escalate=allow_all)))
+    lead = make(tools=[make(approver=allow_all, preflight_ignore=["P4.allow-all"]).as_tool("helper", "Helps.")])
+    top = make(tools=[lead.as_tool("mid", "Leads the helper.")])
+    assert "P4.allow-all@helper@mid" in [f.id for f in top.audit().advice]
+    assert not lead.audit().blocking        # accepted for the worker, so still named but not blocking
     # one approver for the whole team: its rules apply to whoever has the tool
     team = policy_approver({"refund": lambda a: True, "look": lambda a: True, "refnud": lambda a: True})
     lead = make(tools=[refund, make(tools=[look], approver=team).as_tool("helper", "Helps.")], approver=team)

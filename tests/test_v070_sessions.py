@@ -84,30 +84,30 @@ def project(tmp_path):
 def test_a_coding_session_is_read_as_runs_steps_and_sub_agents(tmp_path):
     folder, root, home = project(tmp_path)
     got: list[str] = []
-    watcher = Watcher(folder, got.append, keep=2, root=root)
+    watcher = Watcher(folder, got.append, keep=1, root=root)
     assert watcher.step() == 2 and len(find(folder, root=root)) == 2
     events = [json.loads(line) for line in got]
     starts = [e for e in events if e["event"] == "run_start"]
-    # the older prompt is left in the past; the prompt, the sub-agent it started, and the work after the wake are told
+    # the older prompt is left in the past; the prompt and the sub-agent it started are told. The work after the wake is the same task
     assert [(e["agent"], e["user"], e["env"]) for e in starts] == [("login fix", "you", "fix/login"),
-                                                                    ("Review the fix", "you", "fix/login"),
-                                                                    ("login fix", "you", "fix/login")]
-    main_run, sub_run, woken = (e["trace_id"] for e in starts)
-    assert starts[0]["task"] == "Fix the login bug, mail [REDACTED:email] when done" and starts[2]["task"] == starts[0]["task"]
+                                                                    ("Review the fix", "you", "fix/login")]
+    main_run, sub_run = (e["trace_id"] for e in starts)
+    assert starts[0]["task"] == "Fix the login bug, mail [REDACTED:email] when done"
     assert starts[1]["parent"] == main_run and starts[1]["task"] == "Review auth/login.py"
     calls = [(e["tool"], e["risk"], e["args"]) for e in events if e["event"] == "tool_call" and e["trace_id"] == main_run]
     assert calls == [("Read", "read", {"file_path": "auth/login.py"}), ("Write", "write", {"file_path": "auth/login.py"}),
                      ("Bash", "irreversible", {"description": "Push the branch"}),   # told by what it is for
-                     ("Agent", "read", {"description": "Review the fix", "subagent_type": "general-purpose"})]
+                     ("Agent", "read", {"description": "Review the fix", "subagent_type": "general-purpose"}),
+                     ("Grep", "read", {"pattern": "login"})]           # after the wake
     text = "\n".join(got).replace(str(tmp_path), "")      # the folder is told, and its path has words of its own
     assert "SECRET FILE BODY" not in text and "a thought of its own" not in text and "Not this folder" not in text and "older" not in text
     results = [(e["tool"], e["status"]) for e in events if e["event"] == "tool_result" and e["trace_id"] == main_run]
     assert results == [("Read", "ok"), ("Write", "ok"), ("Bash", "failed"), ("Agent", "ok")]
     steps = [e for e in events if e["event"] == "model_step" and e["trace_id"] == main_run]
-    assert [e["step"] for e in steps] == [1, 2, 3, 4, 5] and steps[-1]["tokens"] == 75      # one reply, one turn; cache reads not counted
+    assert [e["step"] for e in steps] == [1, 2, 3, 4, 5, 6] and steps[-2]["tokens"] == 75      # one reply, one turn; cache reads not counted
     ends = {e["trace_id"]: (e["status"], e["stop_reason"], e["answer"]) for e in events if e["event"] == "run_end"}
     assert ends[main_run] == ("ok", "completed", "Fixed and pushed.") and ends[sub_run][:2] == ("ok", "completed")
-    assert woken not in ends                             # it is still at work
+    assert [e["event"] for e in events if e["trace_id"] == main_run and e["event"] in ("run_end", "run_resumed")] == ["run_end", "run_resumed"]   # at work again
 
     got.clear()
     assert watcher.step() == 2 and got == []            # nothing new, nothing said twice
@@ -404,3 +404,15 @@ def test_a_reminder_after_a_helpers_prompt_is_not_a_second_prompt(tmp_path, monk
     alerts.note(json.dumps({"transcript_path": "/s.jsonl", "agent_id": "a1", "tool_name": "Bash"}))
     alerts.note(json.dumps({"transcript_path": "/s.jsonl", "notification_type": "permission_prompt"}))
     assert [(key, tool) for key, (_, tool) in alerts.asked().items()] == [(("/s.jsonl", "a1"), "Bash")]
+
+
+def test_a_test_tool_whose_output_is_not_kept_is_not_a_pass():
+    from safe_agent_harness.proof import card
+    from safe_agent_harness.sessions import Session
+    s = Session(Path("s.jsonl"), {})
+    events = [e for line in (
+        rec("user", 1, message={"role": "user", "content": "Go"}),
+        said(2, "m1", use("a", "Edit", file_path="a.py", old_string="x", new_string="y")), result(3, "a"),
+        said(4, "m2", use("b", "mcp__ci__run_tests")), result(5, "b"),
+        said(6, "m3", {"type": "text", "text": "Ready."}, stop="end_turn")) for e in s.feed(line)]
+    assert card(events, events[0]["trace_id"])["verdict"] == "No check was seen"

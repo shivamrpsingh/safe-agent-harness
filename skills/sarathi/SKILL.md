@@ -104,9 +104,9 @@ from safe_agent_harness import (
 )
 
 @tool(risk=Risk.IRREVERSIBLE, reconcile=find_refund, undo="Finance can claw it back.")
-def refund(order_id: OrderId, amount: Annotated[float, Field(gt=0, le=1000)]):
+def refund(order_id: OrderId, amount: Annotated[float, Field(gt=0, le=1000)], idempotency_key: str):
     """Refund an order."""       # name, description and schema come from the function
-    ...                            # the harness adds idempotency_key to the schema
+    ...                            # pass the key on, and let find_refund look it up by the key
 
 @tool("lookup", "Look up an order", LookupArgs)     # the explicit form still works
 def lookup(a: LookupArgs): ...

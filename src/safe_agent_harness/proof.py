@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import SCRIPTS, checks as in_command, edited, paths_removed
+from .checks import SCRIPTS, checks as in_command, edited, paths_removed, said
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -260,7 +260,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         elif state != "passed":
             row.update(whole=-1, part=-1)
         elif c.get("part"):                 # a part that passes takes back only its own failure
-            row["part"] = began
+            row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
         else:
             row["whole"] = began
@@ -324,7 +324,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
                 of_tests = "test" in tool.lower()
                 one = _chosen(args, folder) if of_tests else ""
-                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one}, "" if broke else "passed" if ok else "failed", began, broke)
+                checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
+                        "" if broke else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
 
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
@@ -339,7 +340,9 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         if state == "passed" and c["tests"]:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
-                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else SAYS[state]})
+                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
+                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state],
+                     "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
     of_tests = {r["state"] for r in rows if r["tests"]}
     if "passed" in of_tests:                # a tool that broke and was replaced by one that worked
@@ -360,7 +363,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     elif "stale" in of_tests:
         verdict = "Changed since the tests passed"
     elif "part" in of_tests:
-        verdict = "Only part of the tests passed"
+        verdict = "Passed, but maybe not all the tests" if all(r["doubt"] for r in rows if r["tests"] and r["state"] == "part") else "Only part of the tests passed"
     elif weaker:
         verdict = "Passed, but the tests were changed"
     elif missed:
@@ -370,6 +373,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 
     if unnamed and level == "good":
         level, verdict = "warn", "Passed, but not every changed file is known"
+    if level == "good" and end is not None and (end.get("unresolved") or end.get("status") != "ok"):
+        level, verdict = "warn", "Passed, but something else is still open"
     if asking and level != "bad":
         level, verdict = "warn", "Waiting for your answer"
     names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}

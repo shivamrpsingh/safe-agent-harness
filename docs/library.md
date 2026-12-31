@@ -140,7 +140,10 @@ one, keeps the work so far, and reports `stop_reason == "budget"`.
 
 Refunds of $50 or less run automatically. Larger ones ask a human. If anything fails,
 the agent says what happened and returns a trace ID instead of inventing a result. A
-refund sent twice with the same `idempotency_key` runs once.
+refund sent twice with the same `idempotency_key` runs once for that customer: in every
+conversation, from two threads, and when a helper agent sends it. The keys live in the `Harness`
+object, so make one and keep it; do not build a new one for each request. Two objects or two
+processes do not know of each other: hand the key to the payment service as well.
 
 For a long task, save progress and get a structured result:
 
@@ -155,6 +158,19 @@ agent.resume("run.json")      # after a crash or restart, continue from the last
 If the run died while an irreversible tool was in flight, `resume()` does not send it again.
 Give the tool a `reconcile=` function that asks the external system whether the action
 happened; without one, the outcome is reported as unknown and listed in `unresolved`.
+
+A payment needs three things from you:
+
+- **Take the key and pass it on.** Name `idempotency_key` as an argument of the tool, hand it to the payment
+  service, and look the payment up by it. An order can have two refunds, and a payment can arrive after
+  `reconcile` has already said no. Only the service can refuse the second one.
+- **Read `unresolved`, not only the answer.** Every irreversible call that did not happen is named there, also
+  when the model says "all paid".
+- **Use one checkpoint file for each job.** `run()` on a file that exists starts over. It knows the keys that
+  are saved there, so it does not pay again, but it does repeat other writes. To go on, use `resume()`.
+
+`RateLimiter` lets one user start 10 runs a minute unless you pass your own. A `before_tool` rule holds for the
+agent it is given to: give a helper its own.
 
 To see runs as they happen, read [The live view](live-view.md).
 
@@ -319,6 +335,6 @@ you trace signals; they are not complete defenses. Real protection comes from le
 privilege (P3) and approvals (P4): an injected instruction can't do damage if the agent
 lacks the permission.
 
-Idempotency keys, session memory, rate limits, and breaker state live in the process. With
-more than one instance, read "Gaps that are still yours" in
+Idempotency keys, session memory, rate limits, and breaker state live in the `Harness` object. With
+more than one object or instance, read "Gaps that are still yours" in
 [docs/production.md](production.md) first.

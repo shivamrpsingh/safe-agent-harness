@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .approvers import allow_all, cli_approver, deny_all
+from .approvers import allow_all, cli_approver, deny_all, rules_of
 from .audit import hosts
 from .core import Budget, CircuitBreaker, Harness, RateLimiter, Risk, SessionMemory, Tool
 from .guards import redact
@@ -62,8 +62,8 @@ def decides(h: Harness, t: Tool) -> str:
         return first + "the model"
     if h.default_approver:
         return first + _who(deny_all)
-    rules, beyond = getattr(h.approver, "rules", None), getattr(h.approver, "escalate", None)
-    if rules is None:
+    rules, beyond = rules_of(h.approver), getattr(h.approver, "escalate", None)
+    if beyond is None or not isinstance(getattr(h.approver, "rules", None), dict):      # your own approver
         return first + _who(h.approver)
     return first + (f"the approval rule, else {_who(beyond)}" if t.name in rules else _who(beyond))
 
@@ -98,7 +98,8 @@ def written(h: Harness) -> str:
 
     out += ["## Tools", ""]
     out += _table(["Tool", "Risk", "Who decides", "How to undo it", "When it fails"], [
-        [f"`{t.name}`" + (" (a worker agent)" if t.worker else ""), t.risk.value, decides(h, t),
+        [f"`{t.name}`" + (" (a worker agent)" if t.worker else "")
+         + (f" (switched off in {h.env})" if t.envs and h.env not in t.envs else ""), t.risk.value, decides(h, t),
          t.undo or ("" if t.risk is Risk.READ else "not stated"), down(t)] for t in h.tools])
 
     limits = h.new_budget().limits() if isinstance(h.new_budget(), Budget) else {}

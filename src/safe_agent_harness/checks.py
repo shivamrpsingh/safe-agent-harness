@@ -19,15 +19,29 @@ BUILDERS = {"go", "cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "swift"
 STARTERS = {"npx", "bunx", "uvx", "pipx", "uv", "poetry", "pipenv", "hatch", "pdm", "rye", "time", "env", "command", "exec", "nice", "nohup",
             "timeout", "bundle", "coverage", "dotenv", "xvfb-run", "cross-env", "dlx", "run", "sudo", "stdbuf", "caffeinate"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
-LISTS = re.compile(r"--(?:version|help|collect-only|co|listTests|list|fixtures|markers|showConfig|print-config)(?:=|$)|-h$|-V$")
+LISTS = re.compile(r"--(?:version|help|collect-only|co|listTests|list|list-tests|fixtures|markers|showConfig|print-config|setup-plan|setup-only|cache-show|clear-?[cC]ache|init|dry-run|just-print|recon|no-run|notest)(?:=|$)|-h$|-V$")
+# The same as one letter, which means something else to other tools.
+DRY = {"make": r"-\w*[nqt]\w*$", "tox": r"-(?:n|l|a)$", "nox": r"-l$", "go": r"-(?:c|n)$", "gradle": r"-m$", "gradlew": r"-m$", "dotnet": r"-t$"}
 # An option that picks some of the tests.
 PICKS = re.compile(r"-(?:k|m|t|g|run|skip|short|pl|Dtest\S*)(?:=|$)|-k\S|--(?:lf|last-failed|deselect|ignore|ignore-glob|grep|fgrep|filter|tests?|changed|related|only\w*|only-\w[\w-]*"
                    r"|findRelatedTests|test-?name-?pattern\w*|test-?path-?\w+(?:-\w+)*|shard|project|selectProjects|exclude|skip|package|lib|bins?|examples?|doc|sw|stepwise|spec|group|testsuite|tags)(?:=|$)",
                    re.IGNORECASE)
+# An option that says how to run them, not which. Any other option leaves room for doubt.
+HOW = re.compile(r"-(?:[qvsxlbBdUSeE]+|r[A-Za-z]*|vv+|[nj](?:\d+|=?auto)|ntp|W\S*|p\S*|race|cover|failfast|json|benchmem|v=\S+|(?:count|cpu|timeout|parallel|p|mod|vet|shuffle|cover\w*)=\S+)$"
+                 r"|--(?:verbose|quiet|silent|no-(?!run\b|tests?\b)[\w-]+|exitfirst|bail|fail-?fast|fail-on-\S+|strict[\w-]*|disable-[\w-]+|colou?rs?|cov[\w-]*|coverage[\w.-]*|junit[\w-]*|report\w*|tb|durations[\w-]*|capture"
+                 r"|show-?locals|show-?capture|full-trace|trace\w*|trace-config|debug|inspect[\w-]*|runInBand|detect\w+|forceExit|logHeapUsage|expand|json|ci|watch(?:All)?=false|run|pass-?with-?no-?tests|update-?snapshots?|snapshot-update"
+                 r"|head(?:ed|less)|ui|forbid-only|fully-parallel|all|all-features|all-targets|workspaces?|release|locked|offline|frozen|continue|stacktrace|info|scan|build-cache|daemon|rerun-tasks|parallel|experimental-[\w-]+|allow-[\w-]+"
+                 r"|cache-clear|nf|new-first|ff|failed-first|random-order\S*|randomly-\S+|dist|maxprocesses|reruns[\w-]*|asyncio-mode|reuse-db|create-db|keepdb|nomigrations|browser|base-url|html|self-contained-html|alluredir"
+                 r"|if-present|ignore-scripts|nocapture|test-threads|test-concurrency|test-timeout|test-reporter[\w-]*|test-force-exit|test-coverage[\w-]*|import|output|repeat-each|max-failures|global-timeout|maxfail|nologo|snapshot|sequence[\w.-]*|isolate|globals)(?:=|$)",
+                 re.IGNORECASE)
+NARROWS = re.compile(r"(?:addopts|testpaths|norecursedirs|python_\w+|collect_\w+)\s*=", re.IGNORECASE)     # pytest settings that pick tests
+USUAL = re.compile(r"(?:\S*/)?(?:pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|\.?\w+(?:\.config)?\.[cm]?[jt]s(?:on)?|\.\w+rc(?:\.\w+)?|phpunit\.xml(?:\.dist)?)$")       # a settings file with its usual name
+BUILDS = re.compile(r"(?:NODE|RUST|RUSTDOC|CARGO|MAVEN|GRADLE|JAVA|JAVA_TOOL|JVM|SBT|C|CXX|CPP|LD|DOTNET)_?(?:OPTS|OPTIONS|FLAGS)=")      # how to build, not what to test
+SETS = ("PYTEST_ADDOPTS=", "GOFLAGS=")          # what the shell hands a test tool beside its words
 NOT_TESTS = re.compile(r"--ignore(?:-glob)?[= ]\S*(?:node_modules|venv|build|dist|\.git|\.tox)\b\S*")
 # An option followed by a value of its own, which is not a file to test.
-VALUED = re.compile(r"-(?:n|p|c|o|W|j|r|w|s|C|I|D|T|timeout|coverprofile|covermode|coverpkg|count|cpu|parallel)$|--(?:maxfail|tb|cov|cov-report|cov-config|durations|rootdir|config|reporters?|numprocesses|timeout|jobs|color|junitxml|junit-xml|workers|basetemp|log-level"
-                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd)$")
+VALUED = re.compile(r"-(?:n|p|c|o|W|j|r|w|C|I|D|T|timeout|coverprofile|covermode|coverpkg|count|cpu|parallel)$|--(?:maxfail|tb|cov|cov-report|cov-config|durations|rootdir|config|reporters?|numprocesses|timeout|jobs|color|junitxml|junit-xml|workers|basetemp|log-level"
+                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd|output|repeat-each|max-failures|global-timeout|browser|base-url|trace|dist|asyncio-mode|reruns|reruns-delay|html|alluredir|test-concurrency|test-timeout|test-reporter|test-reporter-destination|import|override-ini|seed)$")
 ALL = re.compile(r"(?:\./)?(?:\.|\.\.\.|(?:tests?|specs?|__tests__)/?|(?:(?:tests?|specs?|__tests__)/)?\*\*/\*[\w.*{},]*)$|\d+$|discover$|--$")
 # A value handed to make, just or rake that is likely to pick tests: make test ARGS="-k total".
 GIVEN = re.compile(r"(?:\w*(?:ARG|OPT|FLAG|TEST|FILTER|ONLY|PKG|PACKAGE|SUITE|PATTERN)\w*|K)=\S", re.IGNORECASE)
@@ -39,14 +53,22 @@ QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "dat
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^(?:FAIL|FAILED|not ok)\b|^E {3}|^Traceback \(most"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?)\b|^(?:FAIL|FAILED|not ok)\b|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b|^(?:FAIL|FAILED|not ok)\b|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]", re.IGNORECASE | re.MULTILINE)
 GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ ).*$", re.MULTILINE)      # one test that passed: its name may hold any words
 PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b", re.MULTILINE)
 GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
+SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
+COUNTS = re.compile(r"\b(\d{1,7})\s*(?:/|of|out of)\s*(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|pass|ok|succeeded)\b|\b(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|succeeded)\s+(?:out\s+)?of\s+(\d{1,7})\b", re.IGNORECASE)     # "8 of 10 passed"
 NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b", re.IGNORECASE)
 NOT_STARTED = re.compile(r"\bcommand not found\b|\bNo module named (?:pytest|unittest|tox|nox|mypy|ruff)\b|\bMissing script\b|\bNo such file or directory: '?(?:pytest|npm)", re.IGNORECASE)
+# What a tool of your own returns instead of the words of a test program.
+BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*-?[1-9]|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*false|[\"'](?:code|status|rc)[\"']\s*:\s*-?(?!2\d\d\b)[1-9]"
+                        r"|[\"'](?:failed|failures|errors?)[\"']\s*:\s*(?:[1-9]|true|[\[{]\s*[^\s\]}]|[\"'][^\"'])", re.IGNORECASE)
+BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error)\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
+GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
+                         r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
 BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
@@ -160,7 +182,8 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
     """The check a command starts: its name, whether it runs tests, the words after it, and whether it names only some."""
     some = False
     while words and re.match(r"[A-Za-z_]\w*=", words[0]):
-        some = some or words[0].startswith(("PYTEST_ADDOPTS=", "GOFLAGS="))
+        some = some or words[0].startswith(SETS) or bool(GIVEN.match(words[0])) and any(
+            w.rsplit("/", 1)[-1] in SCRIPTS | BUILDERS for w in words) and not BUILDS.match(words[0])
         words = words[1:]
     started = False
     for i, word in enumerate(words):
@@ -186,6 +209,7 @@ def _program(words: list[str]) -> tuple[str, bool, list[str], bool] | None:
         if name in SCRIPTS or name in BUILDERS:
             return _script(name, rest, some)
         if name in STARTERS or word.startswith("-") and started or started and (word.isdigit() or re.fullmatch(r"\d+[smh]|[A-Za-z_]\w*=.*", word, re.DOTALL)):
+            some = some or word.startswith(SETS)          # env PYTEST_ADDOPTS=... pytest
             started = True
             continue
         if started and (words[i - 1].startswith("--") or words[i - 1] in ("-W", "-X")):     # the value of a starter's own option: uv run --with x pytest
@@ -213,12 +237,13 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
         if name in SCRIPTS or name in ("make", "just", "rake", "mix", "deno") or name.startswith(("gradle", "mvn", "dotnet", "swift", "go", "cargo")):
             if not plain:
                 if name in ("make", "just", "gradle", "gradlew", "mvn", "mvnw") and i + 1 < len(rest):
+                    some = some or bool(GIVEN.match(w)) and not BUILDS.match(w)     # make TESTS=one.py test
                     continue                              # make clean test, mvn clean verify
                 return None
             if name in ("go", "cargo", "dotnet", "swift") and plain[1] == "build":
                 return None
             tests = plain[1] in ("t", "test", "tests", "nextest") or name in ("mvn", "mvnw") and plain[1] == "verify" or name.startswith("gradle") and plain[1] in ("check", "build")
-            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or ":" in w.split(plain[1])[0].strip(":")
+            part = bool(plain[2]) and plain[2][1:] not in ("ci", "all", "run", "once", "coverage", "cov") or bool(w[:plain.start(1)].strip(":")) and (name.startswith("gradle") or ":" in w[:plain.start(1)].strip(":"))
             more = rest[i + 1:]
             if name in SCRIPTS:                           # npm test -w packages/a
                 own = more[:more.index("--")] if "--" in more else more
@@ -229,8 +254,9 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
     return None
 
 
-def _picked(name: str, rest: list[str]) -> list[str]:
-    """The words that make a test command run only some of the tests."""
+def _picked(name: str, rest: list[str]) -> tuple[list[str], list[str]]:
+    """The words that make a test command run only some of the tests, and options that perhaps do."""
+    doubt: list[str] = []
     line = NOT_TESTS.sub("", " ".join(rest)).split() if any(w.startswith("--ignore") for w in rest) else rest
     out, valued = [], False
     for w, after in zip(line, [*line[1:], ""]):
@@ -240,17 +266,31 @@ def _picked(name: str, rest: list[str]) -> list[str]:
             valued = True
             if not re.fullmatch(r"(?:tests?|py)[\d.-]*", after):
                 out.append(after)
-        elif name.startswith("cargo") and w in ("-p", "--bin", "--test") or name == "jest" and w == "-o" or PICKS.match(w) or GIVEN.match(w):
+        elif name == "unittest" and w in ("-s", "--start-directory", "-p", "--pattern"):
+            valued = True
+            if not ALL.match(after) and after != "test*.py":
+                out.append(f"{w} {after}")
+        elif name in ("pytest", "py.test") and re.match(r"-o|--override-ini(?:=|$)", w):
+            valued = w in ("-o", "--override-ini")
+            if NARROWS.search(after if valued else w):
+                out.append(f"{w} {after}" if valued else w)
+        elif name.startswith("cargo") and re.match(r"-p|--(?:bin|test)$", w) or name == "jest" and w == "-o" or PICKS.match(w) or GIVEN.match(w):
             out.append(w)
-        elif w.startswith("-"):
+        elif re.match(r"(?:-c|--config(?:-file)?)(?:=|$)", w) and not name.startswith(("go ", "cargo", "dotnet")):
+            valued = "=" not in w
+            if not USUAL.match(after if valued else w.split("=", 1)[1]):
+                doubt.append(f"{w} {after}" if valued else w)
+        elif w.startswith("-") and w != "--":
             valued = bool(VALUED.match(w))
+            if not valued and not HOW.match(w) and not VALUED.match(w.split("=", 1)[0]):
+                doubt.append(w)
         elif name.startswith("make") or "=" in w and "/" not in w:
             continue
         elif not ALL.match(w) or name.startswith("go ") and w == ".":
             out.append(w)
     if name.startswith("go ") and not any(w.endswith("...") and w in ("./...", "...") for w in line):
         out.append(".")                                   # without ./... it is the one package
-    return out
+    return out, doubt
 
 
 def _inner(words: list[str]) -> str | None:
@@ -272,8 +312,9 @@ def _bare(p: Part) -> tuple[list[str], bool]:
     return words, cond
 
 
-def checks(command: str, where: str = "") -> list[dict]:
-    """The checks in a shell command, each with its folder, whether it runs tests, and what it was narrowed to."""
+def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
+    """The checks in a shell command, each with its folder, whether it runs tests, and what it was narrowed to.
+    `handed`: the shell already holds a setting that picks tests, such as an exported PYTEST_ADDOPTS."""
     out: list[dict] = []
     line = parts(command)
     stands: dict[tuple[int, ...], str] = {(): where}
@@ -291,6 +332,8 @@ def checks(command: str, where: str = "") -> list[dict]:
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
             stands[p.group] = os.path.normpath(os.path.join(where, os.path.expanduser(words[1])))
             continue
+        if all(re.match(r"[A-Za-z_]\w*=|-\w+$", w) or w in ("export", "declare", "typeset") for w in words):
+            handed = handed or any(w.startswith(SETS) for w in words)
         after = [q.after for q in line[n:]]
         own = not (p.inner or cond or maybe is not None) and all(a == "&&" for a in after[:-1]) and after[-1] == ""
         piped = []
@@ -303,19 +346,25 @@ def checks(command: str, where: str = "") -> list[dict]:
         inside = _inner(words)
         if inside is not None:
             out += [{**c, "_own": c["_own"] and own, "_after": c["_after"][:-1] + [c["_after"][-1] or after[0], *after[1:]], "_out": c["_out"] or p.out,
-                     "_sifted": c["_sifted"] or sifted, "_at": n} for c in checks(inside, where)]
+                     "_sifted": c["_sifted"] or sifted, "_at": n} for c in checks(inside, where, handed or any(w.startswith(SETS) for w in words))]
             continue
         found = _program(words)
         if not found or any(LISTS.match(w) for w in words):
             continue
         name, tests, rest, some = found
+        own_words = words[next(k for k, w in enumerate(words) if w.rsplit("/", 1)[-1].startswith(name.split()[0])) + 1:]        # not those of `nice -n 10` before it
+        if (dry := DRY.get(name.split()[0])) and any(re.match(dry, w) for w in own_words):
+            continue
+        some = some or handed
         folder = next((v for k, w in enumerate(words) for o in ("-C", "--prefix", "--dir", "--cwd", "--directory", "--root", "--rootDir")
                        if (v := words[k + 1] if w == o and k + 1 < len(words) else w[len(o) + 1:] if w.startswith(o + "=") else "")), "")
         folder = os.path.normpath(os.path.join(where, folder)) if folder else where
-        picked = _picked(name, rest) if tests else []
+        picked, doubt = _picked(name, rest) if tests else ([], [])
+        ignores = name.startswith("make") and any(re.match(r"-\w*i\w*$|--ignore-errors$", w) for w in own_words)
         only = " ".join([*picked, *(words if some and tests else ())])
-        out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or IN_TESTS.search(folder + "/")),
-                    "only": only[:120], "_out": p.out, "_after": after, "_own": own, "_sifted": sifted, "_soft": "--if-present" in words,
+        maybe_some = " ".join(doubt) if tests and not only else ""
+        out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or maybe_some or IN_TESTS.search(folder + "/")),
+                    "only": (only or maybe_some)[:120], **({"doubt": True} if maybe_some else {}), "_out": p.out, "_after": after, "_own": own and not ignores, "_sifted": sifted, "_soft": "--if-present" in words,
                     "_fixes": any(FIXES.match(w) for w in words), "_at": n})
     return out
 
@@ -325,6 +374,27 @@ def _text(block: dict) -> str:
     if isinstance(content, list):
         content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
     return str(content or "")
+
+
+def said(text: str, status: str | None = None, cut: bool = False) -> str:
+    """How a check of your own came out: "passed", "failed", or "" when what it returned does not say. A
+    function that returns is not a test that passed: many return "2 failed" or an exit code. `status` is
+    the word of a ToolResult, and `cut` says that the text is not all of it."""
+    text = GOOD_LINE.sub("", text)
+    passed = PASSED.search(text) or GO_PASSED.search(text)
+    counts = [(int(m[1] or m[3]), int(m[2] or m[4])) for m in COUNTS.finditer(text)]
+    if total := re.search(r"[\"']total[\"']\s*:\s*(\d{1,7})", text):       # {"passed": 8, "total": 10}
+        counts += [(int(m[1]), int(total[1])) for m in re.finditer(r"[\"']passed[\"']\s*:\s*(\d{1,7})", text)]
+    if counts:
+        passed = all(done >= of > 0 for done, of in counts)
+        cut = cut or not passed
+    if FAILED.search(text) or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
+        return "failed"
+    if status == "ok":
+        return "passed"
+    if cut or re.match(r"\(.*,\s*-?[1-9]\d*\)\Z|\(\s*-?[1-9]\d*\s*,", text, re.DOTALL) or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
+        return ""                           # what was cut off may be the worse half
+    return "passed" if passed or GOOD_RESULT.search(text) else ""
 
 
 def judged(found: list[dict], block: dict, background: bool = False) -> list[dict]:
@@ -363,7 +433,9 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             state, beside = "failed", len(found) > 1 or len(c["_after"]) > 1
         else:
             state = ""
-        out.append({k: v for k, v in c.items() if k[0] != "_"} | {"state": state, "beside": beside})
+        left = {"part": True, "only": c["only"] or "some were deselected", "doubt": False} if c["tests"] and state == "passed" and SOME_LEFT.search(text) \
+            and (alone or c["name"] in ("pytest", "py.test") or not any(o["name"] in ("pytest", "py.test") for o in found)) else {}
+        out.append({k: v for k, v in c.items() if k[0] != "_"} | left | {"state": state, "beside": beside})
     return out
 
 

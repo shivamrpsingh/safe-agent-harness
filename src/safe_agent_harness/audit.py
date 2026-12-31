@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
-from .approvers import allow_all
+from .approvers import allow_all, rules_of
 from .core import Harness, Risk
 
 # A read tool runs with no approval, so a tool whose name starts with one of these and is
@@ -42,15 +42,19 @@ RANK = {Risk.READ: 0, Risk.WRITE: 1, Risk.IRREVERSIBLE: 2}
 
 def hosts(model: Any) -> list[str]:
     """The address a model client sends its requests to, when it can be read."""
-    url = getattr(model, "host", None) or getattr(getattr(model, "client", None), "base_url", None)
-    name = urlsplit(str(url) if "://" in str(url) else f"//{url}").hostname if url else None
-    return [name] if name else []
+    client = getattr(model, "client", None)
+    # `_client` is the HTTP client inside a provider's own one, which is where Ollama keeps the address
+    urls = (getattr(client, "base_url", None), getattr(getattr(client, "_client", None), "base_url", None),
+            getattr(model, "host", None))
+    names = [urlsplit(str(u) if "://" in str(u) else f"//{u}").hostname for u in urls if u]
+    return list(dict.fromkeys(n for n in names if n))
 
 
 def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[tuple[str, str]]:
     """(id, why) for every model that may send this agent's data to an address not in `allowed`.
 
-    Looks at the backups, at the model of a Judge, and at the worker agents. It proves the
+    Looks at the backups, at the model of a Judge, and at the worker agents, as they are when the
+    agent is built. A model called inside a function of your own is not seen. It proves the
     address, not where the provider then stores the data.
     """
     out, allowed = [], {a.lower() for a in allowed}
@@ -60,10 +64,10 @@ def outside(harness: Harness, allowed: Iterable[str], where: str = "") -> list[t
         if not found:
             out.append((f"O3.model-host-unknown:{where}{name}",
                         f"{name} does not say which address it calls. Set `host` on that client."))
-        elif not any(h == a or h.endswith("." + a) for h in found for a in allowed):
+        elif wrong := [h for h in found if not any(h == a or h.endswith("." + a) for a in allowed)]:
             out.append((f"O3.model-outside-boundary:{where}{name}",
-                        f"{name} sends to {found[0]}, which is not in model_hosts."))
-        elif name.startswith("global."):
+                        f"{name} sends to {wrong[0]}, which is not in model_hosts."))
+        elif re.search(r"(^|[/:])global\.", name):
             out.append((f"O3.model-outside-boundary:{where}{name}",
                         f"{name} is a worldwide profile: the address is allowed, but the work can be done anywhere."))
     for t in harness.tools:
@@ -153,9 +157,13 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                 f"{t.name} is described in under 8 words, and a model picks tools by description.",
                 "Say what it returns, what its arguments look like, and when to use another tool.")
         for other, its in zip(tools[i + 1:], bags[i + 1:]):
-            if len(bags[i] & its) < 0.5 * max(len(bags[i]), len(its)):   # skip the slow look
+            long = max(len(t.description), len(other.description)) > 400
+            if len(bags[i] & its) < (0.8 if long else 0.5) * max(len(bags[i]), len(its)):   # skip the slow look
                 continue
-            if SequenceMatcher(None, t.description.lower(), other.description.lower()).ratio() > 0.8:
+            # shortcut: of a long one, all its letters above and only both ends here, or a hundred take most of a minute
+            alike = SequenceMatcher(None, *(d if len(d) <= 400 else d[:200] + d[-200:]
+                                            for d in (t.description.lower(), other.description.lower())))
+            if alike.quick_ratio() > 0.8 and alike.ratio() > 0.8:
                 add(f"R2.similar-tools:{t.name},{other.name}", "advice",
                     f"{t.name} and {other.name} have nearly the same description.",
                     "Say in each when to use it and not the other, or merge them.")
@@ -211,7 +219,7 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             continue
         seen.append(agent.approver)
         known = {t.name for _, other in team if other.approver is agent.approver for t in other.tools}
-        for name in sorted(set(getattr(agent.approver, "rules", None) or ()) - known):
+        for name in sorted(map(str, set(rules_of(agent.approver)) - known)):
             add(f"P4.rule-for-unknown-tool:{name}{where}", "advice",
                 f"The approver has a rule for '{name}', and no tool has that name, so the rule "
                 "never applies.",
@@ -235,8 +243,9 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         for f in audit(t.worker).findings:
             if f.id.startswith("P4.rule-for-unknown-tool"):
                 continue                    # looked at above, for the whole team
-            if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5"):
-                add(f"{f.id}@{t.name}", f.severity, f"In the worker {t.name}: {f.message}", f.fix)
+            if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5") or "@" in f.id:
+                accepted = f.id in t.worker.preflight_ignore        # someone decided that for the worker
+                add(f"{f.id}@{t.name}", "advice" if accepted else f.severity, f"In the worker {t.name}: {f.message}", f.fix)
 
     # P7 limits
     budget = harness.new_budget()

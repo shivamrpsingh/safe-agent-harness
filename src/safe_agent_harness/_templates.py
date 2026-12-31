@@ -43,16 +43,19 @@ def lookup_item(item_id: ItemId):
 
 
 def _already_done(args):
-    """R5: ask the external system whether the action happened. Return None if it did not."""
-    return _DONE.get(args.item_id)
+    """R5: ask the external system whether the action happened. Return None if it did not.
+    Look it up by the key: the same item can have two such actions."""
+    return _DONE.get(args.idempotency_key)
 
 
 @tool(risk=Risk.IRREVERSIBLE, reconcile=_already_done,
       undo="<one sentence on how a person can reverse this>")
-def complete_item(item_id: ItemId, note: Annotated[str, Field(min_length=3, max_length=200)]):
+def complete_item(item_id: ItemId, note: Annotated[str, Field(min_length=3, max_length=200)],
+                  idempotency_key: Annotated[str, Field(min_length=4)]):
     """Mark an item complete. The agent cannot undo this."""
-    _DONE[item_id] = f"{item_id} completed: {note}"
-    return ToolResult(summary=_DONE[item_id], resource_id=item_id)
+    # Send the key along: your system then refuses a duplicate that this process cannot know of.
+    _DONE[idempotency_key] = f"{item_id} completed: {note}"
+    return ToolResult(summary=_DONE[idempotency_key], resource_id=item_id)
 
 
 TOOLS = [lookup_item, complete_item]

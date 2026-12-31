@@ -7,6 +7,7 @@ traces, and fails honestly.
 from __future__ import annotations
 
 import contextvars
+import copy
 import hashlib
 import inspect
 import json
@@ -19,15 +20,20 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field, fields, is_dataclass
+from decimal import Decimal
 from enum import Enum
+from functools import partial
 from pathlib import Path
+from types import GeneratorType
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, create_model
+from pydantic_core import to_jsonable_python
 
-from .approvers import ApprovalRequest, Approver, allow_all, ask
-from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
+from .approvers import ApprovalRequest, Approver, NotTaken, allow_all, ask
+from .guards import OutputRejected, redact, redact_values, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
 
@@ -35,15 +41,19 @@ log = logging.getLogger("safe_agent_harness")
 _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", default="")
 # The budgets of the runs that are open here, outermost first: a wait in one is a wait for all that called it.
 _CHARGING = threading.Lock()
-_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_scope", default="")
+_KEYS: contextvars.ContextVar[Any] = contextvars.ContextVar("sarathi_keys", default=None)       # those of the run that called this one
 _ASKER: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_asker", default="")
+# whether the agent that called this one had read text from outside
+_OUTSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar("sarathi_outside", default=False)
 _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets", default=())
 
 
 def _waited(since: float) -> None:
     """Time spent waiting for a person is taken off the clock of this run and of every run that called it."""
-    for budget in _OPEN.get():
-        budget.waited(since)
+    with _CHARGING:                             # helpers may wait in several threads
+        for budget in _OPEN.get():
+            budget.waited(since)
+
 
 KILL_SWITCH_ENV = "AGENT_KILL_SWITCH"
 
@@ -85,15 +95,9 @@ class MemorySink:
         return [e for e in self.events if e["event"] == kind]
 
 
-def _scrub(value: Any) -> Any:
-    """Redact PII and secrets in every string of a trace event."""
-    if isinstance(value, str):
-        return redact(value)[0]
-    if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_scrub(v) for v in value]
-    return value
+def _cut(text: str, keep: int) -> str:
+    """The start of a text. Masked first and cut after, so half an address at the cut is not left readable."""
+    return redact(text)[0][:keep]
 
 
 class Tracer:
@@ -111,17 +115,36 @@ class Tracer:
 
     def event(self, trace_id: str, kind: str, **data: Any) -> None:
         if self.detail == "lite":
-            data = {k: v for k, v in data.items() if k not in ("args", "result", "answer")}
-            if kind in ("tool_failed", "tool_retry"):
+            data = {k: v for k, v in data.items() if k not in ("args", "result", "answer", "key")}
+            if "tool" in data:
                 data.pop("error", None)     # a tool's error text can quote what it was given
+            if kind in ("approval_denied", "tool_blocked"):
+                data.pop("reason", None)    # a rule can quote it too
+            if data.get("unresolved"):      # which tool and what kind, not what it was given
+                data["unresolved"] = [_which(str(u)) for u in data["unresolved"]]
             if "planned" in data:
                 data["planned"] = [{k: v for k, v in p.items() if k != "args"}
                                    for p in data["planned"]]
         ids = {k: data.pop(k) for k in ("parent",) if k in data}   # an id is not text to scrub
         if self.redact:
-            data = _scrub(data)
+            data = redact_values(data)
         rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data, **ids}
-        self.sink(json.dumps(rec, default=str))
+        try:
+            self.sink(json.dumps(rec, default=str))
+        except Exception as e:  # noqa: BLE001 - a full disk must not end a run in which something was paid
+            log.error("the trace sink failed, and this event is lost: %s: %s", kind, type(e).__name__)
+
+    def cut(self, text: str, keep: int) -> str:
+        return _cut(text, keep) if self.redact else text[:keep]
+
+
+def _which(open_item: str) -> str:
+    """An open item without the arguments and the words of a tool that it may quote."""
+    name = re.match(r"[\w-]+(?=:| \{)", open_item)
+    at, kind = max((open_item.rfind(k), k) for k in (       # the last one: a call quoted before it may hold another
+        TWICE, MAYBE, "approval denied", "outcome unknown", "the last call did not succeed"))
+    kind = kind if at >= 0 else "left something open"
+    return f"{name[0] if name else 'the run'}: {kind}"
 
 
 def _private(path: str, flags: int) -> int:
@@ -138,15 +161,307 @@ class FailureLog:
     def record(self, trace_id: str, where: str, error: str, context: dict,
                task: str = "") -> None:
         item = {"ts": round(time.time(), 3), "env": self.env, "trace_id": trace_id,
-                "where": where, **(_scrub if self.redact else dict)(
+                "where": where, **(redact_values if self.redact else dict)(
                     {"error": error, "context": context, "task": task})}
         self.items.append(item)
         if self.path:
-            with open(self.path, "a", opener=_private) as f:
-                f.write(json.dumps(item, default=str) + "\n")
+            try:
+                with open(self.path, "a", opener=_private) as f:
+                    f.write(json.dumps(item, default=str) + "\n")
+            except OSError as e:
+                log.error("the failure log could not be written: %s", e)
 
 
 # ---------------------------------------------------------------- memory
+def _names(field: Any) -> list[tuple]:
+    """Every other name a value of this field can be given under, each as the path to it."""
+    also = getattr(field.validation_alias, "choices", [field.validation_alias])
+    return [tuple(a.path) if isinstance(a, AliasPath) else (a,) for a in (field.alias, *also) if a]
+
+
+def _put(box: Any, path: tuple, value: Any) -> Any:
+    """`box` with `value` at `path`: dicts for names and lists for positions, as the model sent it."""
+    step, *rest = path
+    if isinstance(step, int):
+        box = list(box) if isinstance(box, list) else []
+        at = step if step >= 0 else len(box)        # "the last one" is shown after the others
+        box += [None] * (at + 1 - len(box))
+        box[at] = _put(box[at], tuple(rest), value) if rest else value
+    else:
+        box = dict(box) if isinstance(box, dict) else {}
+        box[step] = _put(box.get(step), tuple(rest), value) if rest else value
+    return box
+
+
+# what pydantic hands the tool for an `Iterable` or `Generator`: checked only while it is read, once
+# and what a validator of your own may return
+_LAZY = (type(TypeAdapter(Iterable[int]).validate_python([])), GeneratorType, map, filter, zip)
+
+
+class _Items(Iterator):
+    """An `Iterable` argument that was checked already. The tool reads it as it always did; whoever
+    only looks at it reads `items`, and leaves the tool everything."""
+
+    def __init__(self, items: list):
+        self.items, self._left = items, iter(items)
+
+    def __next__(self) -> Any:
+        return next(self._left)
+
+
+def _keep(value: Any, seen: dict | None = None) -> Any:
+    """Make every read-once argument one that can be looked at first, and touch nothing else.
+    Used again before each reader, so each starts from the first item."""
+    seen = {} if seen is None else seen         # an object can point back at itself
+    if isinstance(value, (*_LAZY, _Items)):
+        return _Items([_keep(v, seen) for v in (value.items if isinstance(value, _Items) else value)])
+    if id(value) in seen:
+        return seen[id(value)][1]
+    seen[id(value)] = value, value              # holding it keeps its id from being used again
+    if isinstance(value, tuple):
+        new = [_keep(v, seen) for v in value]
+        if any(a is not b for a, b in zip(new, value)):
+            seen[id(value)] = value, type(value)(*new) if hasattr(value, "_fields") else tuple(new)
+        return seen[id(value)][1]
+    if isinstance(value, dict):
+        parts, put = list(value.items()), value.__setitem__
+    elif isinstance(value, (list, deque)):
+        parts, put = list(enumerate(value)), value.__setitem__
+    elif isinstance(value, BaseModel):
+        parts, put = list(value.__dict__.items()), value.__dict__.__setitem__       # frozen ones too
+        _keep(value.model_extra, seen)
+    elif is_dataclass(value) and not isinstance(value, type):
+        parts = [(f.name, getattr(value, f.name, None)) for f in fields(value)]
+        put = partial(object.__setattr__, value)
+    else:
+        return value
+    for name, part in parts:
+        new = _keep(part, seen)
+        if new is not part:
+            put(name, new)
+    return value
+
+
+class _Unused(str):
+    """Stands where the model sent a name that changes nothing, and for a computed field that
+    broke. A person can print it, whole or
+    shortened; a rule that compares it raises. With the sent value there, a made-up
+    `approved: true` would count. A rule that passes because a name is there at all trusts the
+    model, whatever is shown."""
+
+    def __new__(cls, name: str, broke: str = ""):
+        self = super().__new__(cls, f"(could not be worked out: {broke})" if broke
+                               else "(sent, but the tool does not take this)")
+        self.name, self.broke = name, broke
+        return self
+
+    def __getnewargs__(self) -> tuple:
+        return self.name, self.broke
+
+    def _decide(self, *_: Any) -> Any:
+        raise NotTaken(f"'{self.name}' could not be worked out for this call ({self.broke})." if self.broke else
+                       f"'{self.name}' is not an argument of this tool. Send the call again without it.")
+
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __contains__ = _decide  # type: ignore[assignment]
+    __bool__ = __len__ = __iter__ = __getitem__ = __hash__ = __int__ = __float__ = _decide  # type: ignore[assignment]
+    startswith = endswith = lower = upper = casefold = strip = split = _decide  # type: ignore[assignment]
+
+
+def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
+    """The view, plus every name the model sent that validation did not keep, where it was sent.
+    One the tool does take, under another name or changed on the way, has the value that was sent;
+    one that changes nothing holds an `_Unused`."""
+    left: list[tuple[dict, tuple, Any]] = []        # where it is shown, where it was sent, its value
+
+    def walk(view: Any, given: Any, path: tuple) -> Any:
+        if isinstance(view, dict) and isinstance(given, dict):
+            out = {}
+            for k, v in view.items():
+                # a value is shown under all its names, and was sent under one of them
+                name = k if k in given else None
+                if name is None and isinstance(v, (dict, list)) and v:
+                    name = next((o for o in given if o in view and _same(view[o], v, v)), None)
+                out[k] = walk(v, given.get(name), (*path, name))
+            if all(isinstance(k, str) for k in view):
+                left.extend((out, (*path, k), v) for k, v in given.items() if k not in view)
+            return out
+        if type(view) in (list, tuple) and isinstance(given, (list, tuple)):
+            return type(view)(walk(v, given[i] if i < len(given) else None, (*path, i)) for i, v in enumerate(view))
+        return view
+
+    out = walk(view, given, ())
+    counts = _counts(model, given, list(dict.fromkeys(path for _, path, _ in left)))
+    for box, path, value in left:
+        box[path[-1]] = value if path in counts else _Unused(path[-1])
+    return out
+
+
+class _Odd:
+    """Nonsense put under a name to see where it comes out."""
+
+    def __repr__(self) -> str:
+        return "(odd one out)"
+
+
+def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tuple]:
+    """Which of these names the tool takes: those without which, or with nonsense in which, the
+    call is another one. When that cannot be told, because the check does not repeat, all of
+    them, so what was sent is shown."""
+    tries = 0
+
+    def without(gone: set[tuple], odd: list[tuple] = []) -> Any:  # noqa: B006 - only read
+        first = once(gone, odd)         # a lookup that failed once is no difference between two calls
+        return once(gone, odd) if "(could not be worked out: " in str(first) else first
+
+    def once(gone: set[tuple], odd: list[tuple]) -> Any:
+        nonlocal tries
+        tries += 1
+        less = copy.deepcopy(given)
+        for path in gone:
+            at = less
+            for step in path[:-1]:
+                at = at[step]
+            del at[path[-1]]
+        for path in odd:
+            at = less
+            for step in path[:-1]:
+                at = at[step]
+            at[path[-1]] = _Odd()
+        try:
+            args = _keep(model(**less))
+            return [_will_run(args, plain=True), _will_run(args.__pydantic_private__ or {}, plain=True)]
+        except Exception:  # noqa: BLE001 - it does not even fit without them
+            return None
+
+    if not paths:
+        return set()
+    whole, again, gone = without(set()), without(set()), set()
+    if whole is None or again is None:
+        return set(paths)
+
+    def drop(names: list[tuple]) -> None:
+        # shortcut: a validator that takes very many extra names stops this after 200 checks, and
+        # the rest count; ask the schema instead if a validator ever costs much
+        if tries < 200 and _same(without(gone | set(names)), whole, again) \
+                and _same(without(gone, names), whole, again):      # sent, and equal to the default
+            gone.update(names)
+        elif len(names) > 1:
+            drop(names[:len(names) // 2])
+            drop(names[len(names) // 2:])
+
+    drop(paths)
+    return set(paths) - gone
+
+
+def _same(a: Any, whole: Any, again: Any) -> bool:
+    """Is `a` the same call as `whole`? What differs between two equal calls (a new id, the time)
+    is not looked at, unless the nonsense of `_counts` comes out there."""
+    if isinstance(whole, dict) and isinstance(again, dict) and whole.keys() == again.keys():
+        return isinstance(a, dict) and a.keys() == whole.keys() and all(_same(a[k], whole[k], again[k]) for k in whole)
+    if isinstance(whole, list) and isinstance(again, list) and len(whole) == len(again):
+        return isinstance(a, list) and len(a) == len(whole) and all(map(_same, a, whole, again))
+    broke = isinstance(whole, _Unused)
+    if broke == isinstance(again, _Unused) and (broke or isinstance(a, _Unused)):
+        return broke and isinstance(a, _Unused)
+    if broke or isinstance(again, _Unused) or whole != again:       # one that breaks now and then is new each time
+        return repr(_Odd()) not in str(a)
+    return type(a) is type(whole) and a == whole
+
+
+def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
+    """What a call will really do: each checked value under its name and all its aliases, defaults
+    and hidden fields included, at every depth. A rule sees the same value whichever name it reads,
+    and never one the model wrote beside it, not even a key that the tool does not take. The real
+    value, not what a serializer makes of it. `plain` is for people and policies: text, numbers,
+    lists and dicts only."""
+    if id(value) in inside:
+        return "(itself)"
+    inside += (id(value),)
+    if isinstance(value, RootModel):
+        return _will_run(value.root, plain, inside)
+    if isinstance(value, _Items):
+        return _will_run(value.items, plain, inside)
+    if plain and isinstance(value, Iterator):       # an open file, say: turning it into text would read it
+        return f"({type(value).__name__})"
+    if isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
+        kind = type(value)
+        model = isinstance(value, BaseModel)
+        known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
+        worked_out = getattr(getattr(kind, "__pydantic_decorators__", None), "computed_fields", {})
+        taken = {*known, *worked_out, *(p[0] for f in known.values() for p in _names(f) if len(p) == 1),
+                 *(f.serialization_alias for f in known.values())}
+        for name in (value.model_extra or {}) if model else ():
+            if name in taken:       # the tool can pass on either value, and only one can be shown
+                raise NotTaken(f"'{name}' names an argument that has another value or another name here. "
+                               "Send each argument once, under the name in the schema.")
+        out = _will_run(value.model_extra or {}, plain, inside) if model else {}
+        def read(n: str) -> Any:
+            if model and n in value.__dict__:
+                return value.__dict__[n]
+            try:
+                return getattr(value, n)
+            except Exception as e:  # noqa: BLE001 - a computed field that breaks must not stop the call
+                return _Unused(n, type(e).__name__)
+        real = {n: _will_run(read(n), plain, inside)
+                for n in (*(known if model else (f.name for f in fields(value))), *worked_out)}
+        for name, info in known.items():
+            for path in _names(info) if name in real else ():    # an InitVar is not kept
+                out = _put(out, path, real[name])
+        out.update(real)
+        return out
+    if isinstance(value, dict):
+        return {k if isinstance(k, str) or not plain else next(iter(to_jsonable_python({k: 0}, fallback=str))):
+                _will_run(v, plain, inside) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
+        shown = [_will_run(v, plain, inside) for v in value]
+        if plain or isinstance(value, (list, deque)) or any(isinstance(v, BaseModel) for v in value):
+            return shown
+        return value if isinstance(value, (set, frozenset)) else tuple(shown)
+    if plain and isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    # only where the number is exactly the amount: anything else stays text, and a rule that
+    # compares it fails and asks a person
+    if plain and isinstance(value, Decimal) and value.is_finite() and abs(value) < 10**15 \
+            and Decimal(repr(float(value))) == value:
+        return int(value) if value == int(value) else float(value)
+    return to_jsonable_python(value, fallback=str) if plain and not isinstance(value, _Unused) else value
+
+
+NOT_DONE = "it did not happen"
+UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
+MAYBE = "it may have happened: no answer came back"
+TWICE = "it may have happened twice: the first call got no answer, and the second worked"
+
+
+# By name, because each HTTP library has its own. The first list holds only names that surely mean
+# "never connected"; every other connection error may have been cut off after it was sent.
+NOT_SENT = re.compile(r"connecttimeout|(?<!dis)connecterror|connectorerror|connectionrefused|newconnection"
+                      r"|endpointconnection|nameresolution|pooltimeout", re.I)
+CUT_OFF = re.compile(r"timeout|connection|disconnect|chunkedencoding|payloaderror|(read|write|protocol)error|incompleteread", re.I)
+
+
+def _ran(out: Any) -> Any:
+    """A coroutine that nobody awaits is not a result."""
+    if inspect.iscoroutine(out):
+        out.close()
+        raise NotExecuted("it is async, so it did not run: write it as a plain function")
+    if inspect.isawaitable(out):
+        raise RuntimeError("it returned something to wait for, so its result was not seen")
+    return out
+
+
+def _no_answer(e: Exception) -> bool:
+    """The call was sent and nothing came back, so it may have happened."""
+    if isinstance(e, TransientError):
+        return True
+    name = type(e).__name__
+    if NOT_SENT.search(name):
+        return False
+    if isinstance(e, (TimeoutError, ConnectionError)) or CUT_OFF.search(name) or _answered(e, 408, 502, 504, 524):
+        return True
+    return isinstance(e.__cause__, Exception) and _no_answer(e.__cause__)       # raise ... from the timeout
+
+
 def _own(user_id: str, session_id: str) -> str:
     """The name a conversation is kept under. Two users may pick the same session id."""
     return json.dumps([user_id, session_id])
@@ -156,8 +471,13 @@ class SessionMemory:
     """Bounded history of each user's session. Swap for Redis in multi-instance setups.
 
     The harness passes one name made of the user and the session, so nobody is shown
-    another user's conversation.
+    another user's conversation. To put an earlier conversation in, or to read one:
+    `memory.history(SessionMemory.key(user_id, session_id))`.
     """
+
+    @staticmethod
+    def key(user_id: Any, session_id: Any) -> str:
+        return _own(str(user_id), str(session_id))
 
     def __init__(self, max_turns: int = 20):
         self._store: dict[str, deque] = defaultdict(lambda: deque(maxlen=max_turns))
@@ -202,6 +522,8 @@ class Budget:
     helper_tokens: int = 0
     helper_dollars: float = 0.0
     helper_gpu_minutes: float = 0.0
+
+    _waits = ()                 # when it waited for a person, as (from, until); none overlap
 
     def charge(
         self,
@@ -274,8 +596,12 @@ class Budget:
                 "max_dollars": None if self.max_dollars == math.inf else self.max_dollars}
 
     def waited(self, since: float) -> None:
-        """Take the time since `since` off the clock: waiting for a person is not the run's time."""
-        self.started += max(0.0, time.time() - since)
+        """Take the time since `since` off the clock: waiting for a person is not the run's time.
+        Helpers may wait at the same moment, and a second is taken off only once."""
+        now, before = time.time(), self._waits
+        both = [(a, b) for a, b in before if b > since]
+        self.started += max(0.0, now - since - sum(b - max(a, since) for a, b in both))
+        self._waits = [w for w in before if w not in both] + [(min([since, *(a for a, _ in both)]), now)]
 
 
 CostBudget = Budget
@@ -310,6 +636,8 @@ class ToolResult(BaseModel):
 
     `status` separates a real failure from an environment failure, so a test database that
     never started is not mistaken for a bad fix. `log_ref` points at the full logs.
+    From an irreversible tool, "failed" says that the action did not happen. When you do not
+    know, return "environment_failure" or let the error out: then it is not sent again blindly.
     """
 
     status: Literal["ok", "failed", "environment_failure"] = "ok"
@@ -347,11 +675,19 @@ class Tool:
     dollars: float = 0.0
     gpu_minutes: float = 0.0
     # R5: asks the external system whether an irreversible action already happened.
-    # Return None if it did not, or a description of what exists if it did.
+    # Return None if it did not, or a description of what exists if it did. Look it up by the key:
+    # an order can have two refunds. A tool with an `idempotency_key` argument is given the key.
     reconcile: Callable[[BaseModel], Any] | None = None
     undo: str = ""  # how to reverse the action; shown to the approver
     envs: tuple[str, ...] = ()  # O1: environments the tool may run in; empty means all
     worker: Any = field(default=None, repr=False)   # the agent behind this tool, set by as_tool
+
+    def __post_init__(self) -> None:
+        for f in filter(None, (self.fn, self.reconcile)):
+            f = inspect.unwrap(f)
+            if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
+                raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
+                                "function, for example one that calls asyncio.run")
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -359,13 +695,12 @@ class Tool:
 
     def spec(self) -> dict:
         schema = self.args_model.model_json_schema()
-        if self.risk is Risk.IRREVERSIBLE and not self.takes_key():
+        if self.risk is Risk.IRREVERSIBLE:
             # The model can only send a key it has been told about.
-            schema = dict(schema)
-            schema["properties"] = {**schema.get("properties", {}),
-                                    "idempotency_key": {"type": "string", "minLength": 4,
-                                                        "description": KEY_HELP}}
-            schema["required"] = [*schema.get("required", []), "idempotency_key"]
+            own = schema.get("properties", {})
+            schema = {**schema, "properties": {**own, "idempotency_key": {
+                "description": KEY_HELP, **own.get("idempotency_key", {"type": "string", "minLength": 4})}},
+                "required": [*(r for r in schema.get("required", []) if r != "idempotency_key"), "idempotency_key"]}
         return {"name": self.name, "description": self.description, "input_schema": schema}
 
 
@@ -544,7 +879,7 @@ class ModelClient(Protocol):
         """Return {"text": str, "tool_calls": [{"id","name","input"}], "tokens": int, "raw": Any}
 
         Optional keys: "dollars", "gpu_minutes", and "stop", the reason the reply ended. A
-        reason in UNFINISHED means it is not a whole answer, so the harness does not act on it.
+        reason that is not in WHOLE means it may not be a whole answer, so the harness does not act on it.
 
         The history is kept in one form for every provider, so a run can move between them.
         A client that sets `api` (a short name for its wire format) gets that form: a turn
@@ -598,6 +933,17 @@ UNFINISHED = {
     "server_timeout": "was cut off by the provider's time limit",
     "schema_enforcement_failed": "never matched the schema it was asked for",
 }
+
+# The words providers use for a whole reply. Any other word means it is not known to be whole.
+WHOLE = {"", "end_turn", "stop", "stop_sequence", "tool_use", "tool_calls", "function_call", "completed", "complete",
+         "finished", "done", "eos", "eos_token", "end_of_text", "tool_call", "success", "succeeded"}
+
+
+def unfinished(stop: Any) -> str:
+    """Why this reply is not whole, or nothing. `stop` is what the model client returned."""
+    word = str(stop or "").rsplit(".", 1)[-1].lower().removeprefix("finish_reason_")
+    return "" if word in WHOLE else UNFINISHED.get(word, f"ended with '{str(stop)[:60]}', which does not say that it is whole")
+
 
 StopReason = Literal["completed", "budget", "stalled", "rate_limited", "disabled",
                      "output_rejected", "verification_failed", "error",
@@ -670,7 +1016,7 @@ class Lessons:
                     continue                # a blank or half-written line
 
     def add(self, text: str, task: str = "") -> None:
-        text = " ".join(text.split())[:300]
+        text = _cut(" ".join(text.split()), 300)
         if not text or text in self.items:
             return
         self.items.append(text)
@@ -678,7 +1024,7 @@ class Lessons:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": round(time.time(), 3), "text": text,
-                                    "task": task[:200]}) + "\n")
+                                    "task": _cut(task, 200)}) + "\n")
 
     def render(self) -> str:
         if not self.items:
@@ -697,6 +1043,22 @@ Reviewer = Callable[[Correction], "bool | str | None"]
 # view["user_id"], never with an id the model supplied.
 BeforeTool = Callable[[str, dict, dict], "str | None"]
 AfterTool = Callable[[str, dict, Any], Any]     # (tool, args, result) -> the result to use
+
+
+@dataclass
+class _Keys:
+    """One customer's idempotency keys, in every conversation. Agents that work for a lead use the lead's."""
+
+    seen: set[str] = field(default_factory=set)                 # confirmed
+    submitted: dict[str, dict] = field(default_factory=dict)    # sent, not confirmed
+    held: dict[str, Any] = field(default_factory=dict)          # the run that is acting on it now
+
+    def take(self, saved: dict, *owners: str) -> None:
+        """What a checkpoint knows of this customer, also when another process wrote it."""
+        for own in owners:
+            seen, sent = (saved.get("seen") or {}).get(own) or (), (saved.get("submitted") or {}).get(own) or {}
+            self.seen.update(seen)
+            self.submitted.update({k: v for k, v in sent.items() if k not in self.seen})
 
 
 @dataclass
@@ -728,8 +1090,11 @@ class _Run:
     bad_calls: int = 0                   # calls in a row that were not valid
     untrusted: bool = False              # the run has read a tool marked untrusted_output
     failed_result: bool = False          # the call being run ended in a failure
+    over: Exception | None = None        # the cost of the last call passed a limit
+    began: bool = False                  # it was let in: from here on it is saved, also when it stops
+    going: dict | None = None            # the write that was sent and has not answered yet
     told: str = ""                       # resume(note=), given once the step in flight is done
-    scope: str = ""                      # where idempotency keys are remembered: the session, or a lead's
+    keys: _Keys = field(default_factory=_Keys)
     asker: str = ""                      # who the work is for: the user, also inside a worker
     system: str = ""                     # the system prompt, fixed when the run starts
     notes: str = ""                      # the notes inside it
@@ -804,8 +1169,7 @@ class Harness:
         self.verifier = verifier                # R6: checks the answer against the contract
         self.verify_retries = verify_retries    # times to send the agent back with the reasons
         self.record = record                    # R3: a TaskRecord shown to the model each step
-        self._seen: dict[str, set[str]] = defaultdict(set)         # confirmed keys
-        self._submitted: dict[str, dict[str, dict]] = defaultdict(dict)  # sent, not confirmed
+        self._keys: dict[str, _Keys] = {}       # by user
         if model_hosts is not None:             # O3: no model may send this work anywhere else
             from .audit import outside
             wrong = outside(self, [h.lower() for h in model_hosts])
@@ -823,7 +1187,7 @@ class Harness:
 
     def _retry(self, run: _Run, fn: Callable[[], Any], **what: str):
         def told(n: int, e: Exception) -> None:
-            said = {"attempt": n, "error": f"{type(e).__name__}: {e}"[:300], **what}
+            said = {"attempt": n, "error": self.tracer.cut(f"{type(e).__name__}: {e}", 300), **what}
             if "tool" in what:
                 self.tracer.event(run.trace_id, "tool_retry", **said)
             else:
@@ -836,7 +1200,13 @@ class Harness:
         with _CHARGING:                         # helpers may run in several threads
             for b in {id(b): b for b in (run.budget, *_OPEN.get())}.values():
                 try:
-                    b.charge(tokens, **kw, helper=b is not run.budget)
+                    # a Budget of your own may not know the word `helper`: then a helper's steps are left out
+                    known = inspect.signature(b.charge).parameters
+                    any_word = any(p.kind is p.VAR_KEYWORD for p in known.values())
+                    helps = b is not run.budget and ("helper" in known or any_word)
+                    if not tokens and kw == {"count_step": False} and not ("count_step" in known or any_word):
+                        continue                # only a look, which a budget like that would count as a step
+                    b.charge(tokens, **{**kw, **({"helper": True} if helps else {} if b is run.budget else {"count_step": False})})
                 except BudgetExceeded as e:
                     over = over or e
         if over:
@@ -886,7 +1256,7 @@ class Harness:
 
     def _trouble(self, run: _Run, why: str) -> None:
         if self.route is not None and len(run.trouble) < 20:
-            run.trouble.append(why[:160])
+            run.trouble.append(_cut(why, 160))
 
     def _pick(self, run: _Run) -> list:
         """Ask `route` which model takes this step. A broken route changes nothing."""
@@ -959,7 +1329,7 @@ class Harness:
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
-    def _refused(self, run: _Run, t: Tool, args: BaseModel) -> str | None:
+    def _refused(self, run: _Run, t: Tool, args: BaseModel, given: dict) -> str | None:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
@@ -968,16 +1338,16 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, args.model_dump(), view)
+            why = self.before_tool(t.name, _with_sent(_will_run(args), given, t.args_model), view)
         except Exception as e:  # noqa: BLE001
-            why = f"the rule for this tool failed ({type(e).__name__})"
+            why = f"the rule for this tool failed ({e if isinstance(e, NotTaken) else type(e).__name__})"
         if why is None:
             return None
         why = str(why) or "a rule does not allow this call"
-        self.tracer.event(run.trace_id, "tool_blocked", tool=t.name, reason=why[:300])
+        self.tracer.event(run.trace_id, "tool_blocked", tool=t.name, reason=self.tracer.cut(why, 300))
         return f"BLOCKED: {why}"
 
-    def _approve(self, run: _Run, t: Tool, raw_args: dict) -> str | None:
+    def _approve(self, run: _Run, t: Tool, raw_args: dict, given: dict) -> str | None:
         """None when approved, or the text that tells the model it was not."""
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
                                   description=t.description.split("\n")[0], task=run.task,
@@ -987,14 +1357,16 @@ class Harness:
                           undo=t.undo)
         asked = time.time()
         try:
-            ok = ask(self.approver, t.name, raw_args, request)
+            request.args = _with_sent(raw_args, given, t.args_model)
+            ok = ask(self.approver, t.name, request.args, request)
         except Exception as e:  # noqa: BLE001 - approver failure = deny
-            ok = False
+            ok = str(e) if isinstance(e, NotTaken) else False
             self.tracer.event(run.trace_id, "approver_error", tool=t.name, error=str(e))
         finally:
             _waited(asked)
         if ok is not True:
-            self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args)
+            self.tracer.event(run.trace_id, "approval_denied", tool=t.name, args=raw_args,
+                              **({"reason": self.tracer.cut(ok, 300)} if ok else {}))
             run.note(f"{t.name}: approval denied")
             return ("DENIED: this action requires human approval and was not approved."
                     + (f" Reason: {ok[:300]}" if ok else ""))
@@ -1002,31 +1374,44 @@ class Harness:
         return None
 
     def _settle(self, run: _Run, t: Tool, args: BaseModel, raw_args: dict, key: str,
-                error: Exception | None = None) -> str | None:
+                error: Exception | None = None, denied: bool = False) -> str | None:
         """Decide what happened to a submitted irreversible call (R5).
 
         Returns the result to give the model, or None when the action is confirmed not to
-        have happened and is safe to run.
+        have happened and is safe to run. `denied`: the tool itself says that it did not happen.
         """
-        sid = run.scope
+        sent = run.keys.submitted.setdefault(key, {"tool": t.name, "args": raw_args, "run": run.trace_id})
+        if denied:
+            sent["denied"] = True
         if t.reconcile is not None:
             try:
-                found = t.reconcile(args)
+                found = _ran(t.reconcile(_keep(args)))
+                if found is not None and found is not False and not found:
+                    raise ValueError(f"it returned {found!r}: return the record, or None when it did not happen")
             except Exception as e:  # noqa: BLE001 - a failed lookup leaves the outcome unknown
-                self.tracer.event(run.trace_id, "reconcile_error", tool=t.name, error=str(e))
+                self.tracer.event(run.trace_id, "reconcile_error", tool=t.name, error=self.tracer.cut(str(e), 300))
             else:
                 happened = found is not None and found is not False
                 self.tracer.event(run.trace_id, "reconciled", tool=t.name, key=key,
                                   happened=happened)
-                self._submitted[sid].pop(key, None)
                 if not happened:
+                    run.keys.submitted.pop(key, None)
                     return None
-                return self._finish_tool(run, t, raw_args, found, key)
+                if not sent.get("denied"):
+                    if not sent.get("charged"):     # the run was stopped before its cost was written down
+                        self._cost(run, t)
+                    return self._finish_tool(run, t, raw_args, found, key)
+                denied = False      # the tool says no and the lookup says yes, perhaps of an earlier action like it
+        if denied:                  # nothing speaks against what the tool says
+            run.keys.submitted.pop(key, None)
+            return None
         self.tracer.event(run.trace_id, "outcome_unknown", tool=t.name, key=key,
                           error=str(error) if error else "")
         run.note(f"{t.name}: outcome unknown (idempotency_key {key})")
-        return (f"OUTCOME UNKNOWN: '{t.name}' was submitted with idempotency_key '{key}' but no "
-                "result was confirmed. It was not sent again. Check whether it happened before "
+        why = ("but the tool says that it did not happen, and the lookup found something like it"
+               if sent.get("denied") else "but no result was confirmed")
+        return (f"OUTCOME UNKNOWN: '{t.name}' was submitted with idempotency_key '{key}' {why}. "
+                "It was not sent again. Check whether it happened before "
                 "retrying, and do not retry with a new key.")
 
     def _tool_failed(self, run: _Run, t: Tool, raw_args: dict, error: Exception, depth: int,
@@ -1043,13 +1428,17 @@ class Harness:
         then = self.tools.get(backup) if backup and unsure else None
         if then is not None and then.risk is not Risk.READ:
             backup = None
+        if backup and _killed():
+            backup = None
+        if t.risk is Risk.IRREVERSIBLE and not backup:
+            run.note(self._label(t.name, raw_args) + NOT_DONE)
         maybe = ""
-        if unsure and isinstance(error, TransientError):
-            run.note(f"{self._label(t, raw_args)}it may have happened: no answer came back")
+        if unsure and _no_answer(error):
+            run.note(self._label(t.name, raw_args) + MAYBE)
             maybe = (f" [{t.name} may have happened, and it was not sent again: look it up first, "
                      "and repeat it only if it did not happen]")
         run.failed_result = True
-        self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=str(error)[:300],
+        self.tracer.event(run.trace_id, "tool_failed", tool=t.name, error=self.tracer.cut(str(error), 300),
                           fallback=backup)
         if backup:
             self.tracer.event(run.trace_id, "tool_fallback", frm=t.name, to=t.fallback)
@@ -1084,17 +1473,17 @@ class Harness:
         return f"ERROR: tool '{t.name}' failed: {said}{advice}"
 
     @staticmethod
-    def _label(t: Tool, raw_args: dict) -> str:
+    def _label(name: str, raw_args: dict) -> str:
         """One call, as `unresolved` names it."""
         sent = json.dumps(raw_args, default=str, sort_keys=True)
         if len(sent) > 120:             # shortened to read, and still told apart
-            sent = f"{sent[:110]}... #{hashlib.sha256(sent.encode()).hexdigest()[:6]}"
-        return f"{t.name} {sent}: "
+            sent = f"{_cut(sent, 110)}... #{hashlib.sha256(sent.encode()).hexdigest()[:6]}"
+        return f"{name} {sent}: "
 
     def _finish_tool(self, run: _Run, t: Tool, raw_args: dict, out: Any, key: str,
                      took: float | None = None) -> str:
         """Turn a tool's return value into the text the model sees, and confirm the key."""
-        sid, meta = run.scope, {}
+        meta: dict = {}
         run.failed_result = False
         # Kept apart, because a hook may change the result in place. Not `data`: it can hold
         # anything, and the action has already happened.
@@ -1106,9 +1495,16 @@ class Harness:
             except Exception as e:  # noqa: BLE001 - the action has happened: keep what it said
                 self.tracer.event(run.trace_id, "after_tool_error", tool=t.name,
                                   error=f"{type(e).__name__}: {e}")
-        # A retry of the very same call settles what the earlier one left open.
-        label = self._label(t, raw_args)
-        run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
+        # A retry of the very same call settles what the earlier one left open. It does not
+        # settle a write that may have happened: it may now have happened twice.
+        label = self._label(t.name, raw_args)
+        before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
+        # Nor does the same work given to a helper again settle what the helper left unknown.
+        run.unresolved = [u for u in run.unresolved if not u.startswith(label)
+                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE))]
+        if before:      # a call that says it did not work leaves the earlier ones as open as before
+            worked = said is None or said.status == "ok"
+            run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
         result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.
@@ -1128,13 +1524,13 @@ class Harness:
                 self.failures.record(run.trace_id, f"tool:{t.name}",
                                      (told.summary if told else "") or status, raw_args, task=run.task)
         if said is not None and said.status != "ok":
-            self._submitted[sid].pop(key, None)     # the tool reports that it did not happen
+            run.keys.submitted.pop(key, None)     # the tool reports that it did not happen
+            if key:
+                run.note(label + NOT_DONE)
             key = ""
         if key:
-            self._submitted[sid].pop(key, None)
-            self._seen[sid].add(key)
-        if t.dollars or t.gpu_minutes:
-            self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+            run.keys.submitted.pop(key, None)
+            run.keys.seen.add(key)
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)
@@ -1144,11 +1540,49 @@ class Harness:
         keep = 2000 if self.tracer.detail == "full" else 300
         if took is not None:
             meta["took"] = took
-        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=result[:keep], **meta)
+        shown = redact(result)[0] if self.tracer.redact else result
+        if len(shown) > keep:
+            meta["cut"] = True
+        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=shown[:keep], **meta)
         return result
 
+    def _cost(self, run: _Run, t: Tool, key: str = "") -> None:
+        if key in run.keys.submitted:
+            run.keys.submitted[key]["charged"] = True
+        if t.dollars or t.gpu_minutes:
+            try:
+                self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+            except BudgetExceeded as e:         # this did happen, so it is written down before the run stops
+                run.over = e
+
+    def _was_going(self, run: _Run) -> str:
+        """The answer for a write that had been sent when the run was stopped: nobody knows whether it happened."""
+        name = str(run.going["tool"])
+        run.note(self._label(name, run.going["args"]) + MAYBE)
+        run.failed_result = True
+        self.tracer.event(run.trace_id, "tool_failed", tool=name, error="the run was stopped before the answer came")
+        return (f"ERROR: the run was stopped while '{name}' was going. It may have happened, and it was not sent "
+                "again: look it up first, and repeat it only if it did not happen")
+
     def _run_tool(self, run: _Run, name: str, raw_args: dict, _depth: int = 0) -> str:
-        trace_id, sid = run.trace_id, run.scope
+        """Run one call. An idempotency key is held from here until the answer, waiting for a
+        person included, so that a run in another thread cannot act on the same key meanwhile."""
+        t = self.tools.get(name)
+        key = isinstance(raw_args, dict) and t is not None and t.risk is Risk.IRREVERSIBLE \
+            and str(raw_args.get("idempotency_key") or "")
+        if not key or run.keys.held.get(key) is run:      # its own: the backup of a tool that failed
+            return self._run_one(run, name, raw_args, _depth)
+        if run.keys.held.setdefault(key, run) is not run:
+            run.failed_result = True
+            self.tracer.event(run.trace_id, "idempotency_rejected", tool=name, reason="in use")
+            return "ERROR: another call with this idempotency_key is still going. This one did not run"
+        try:
+            return self._run_one(run, name, raw_args, _depth)
+        finally:
+            run.keys.held.pop(key, None)
+
+    def _run_one(self, run: _Run, name: str, raw_args: dict, _depth: int) -> str:
+        trace_id = run.trace_id
         t = self.tools.get(name)
         run.failed_result = True                # until the tool has answered
         if t is None:
@@ -1164,11 +1598,14 @@ class Harness:
         if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
             payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
         try:
-            args = t.args_model(**payload)
+            args = _keep(t.args_model(**payload))   # an item of an Iterable is checked only here
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
-        unsettled = str(raw_args.get("idempotency_key") or "") in self._submitted[sid]
+        except Exception as e:  # noqa: BLE001 - from a validator that checks while it is read
+            self.tracer.event(trace_id, "args_rejected", tool=name, error=self.tracer.cut(str(e), 300))
+            return f"ERROR: invalid arguments: {type(e).__name__}: {str(e)[:300]}"
+        unsettled = str(raw_args.get("idempotency_key") or "") in run.keys.submitted
         if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
             self.tracer.event(trace_id, "tool_skipped", tool=name)
             return self._tool_failed(run, t, raw_args, _Paused(
@@ -1180,38 +1617,54 @@ class Harness:
             if not key:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="missing")
                 return "ERROR: irreversible tool requires idempotency_key"
-            if key in self._seen[sid]:
+            if key in run.keys.seen:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="duplicate")
-                return "ERROR: duplicate idempotency_key"
-            if key in self._submitted[sid]:     # sent before, never confirmed
+                return ("ERROR: duplicate idempotency_key: an action with this key was already done for this "
+                        "user, so this one did not run. Only for a different action, send a key of its own")
+            if key in run.keys.submitted:     # sent before, never confirmed
                 settled = self._settle(run, t, args, raw_args, key)
                 if settled is not None:
                     return settled
-        refused = self._refused(run, t, args)
+        refused = self._refused(run, t, args, payload)
         if refused is not None:
+            if key:
+                run.note(self._label(name, raw_args) + NOT_DONE)
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**args.model_dump(mode="json"), "idempotency_key": key})
+            try:
+                shown = _will_run(args, plain=True)
+            except NotTaken as e:
+                self.tracer.event(trace_id, "args_rejected", tool=name, error=self.tracer.cut(str(e), 300))
+                return f"ERROR: invalid arguments: {e}"
+            denied = self._approve(run, t, {**shown, "idempotency_key": key}, payload)
             if denied is not None:
                 return denied
+            if _killed():                       # switched off while someone was deciding
+                self.tracer.event(trace_id, "tool_blocked", tool=name, reason="switched off")
+                return f"BLOCKED: the agent was switched off, so '{name}' did not run"
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
-            self._submitted[sid][key] = {"tool": name, "args": raw_args}
+            run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id}
             self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
+            self._persist(run)
+        elif t.risk is Risk.WRITE:              # the same evidence for a write: `resume` does not send it again
+            run.going = {"tool": name, "args": raw_args}
             self._persist(run)
 
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
-        began = time.time()
+        began, outside = time.time(), _OUTSIDE.set(run.untrusted)
         try:
-            out = (self._retry(run, lambda: t.fn(args), tool=name) if t.risk is Risk.READ
-                   else t.fn(args))
+            out = _ran(self._retry(run, lambda: t.fn(_keep(args)), tool=name) if t.risk is Risk.READ
+                       else t.fn(_keep(args)))
         except NotExecuted as e:
             self._mark(f"tool:{name}", _access_refused(e))
-            self._submitted[sid].pop(key, None)
+            run.keys.submitted.pop(key, None)
             return self._tool_failed(run, t, raw_args, e, _depth)
         except Exception as e:  # noqa: BLE001
             self._mark(f"tool:{name}", _access_refused(e))      # the service answered: it is up
+            if not _access_refused(e):          # it worked for a while before it failed
+                self._cost(run, t, key)
             if t.risk is not Risk.IRREVERSIBLE:
                 return self._tool_failed(run, t, raw_args, e, _depth)
             self.failures.record(trace_id, f"tool:{name}", str(e), raw_args, task=run.task)
@@ -1219,7 +1672,21 @@ class Harness:
             if settled is not None:
                 return settled
             return self._tool_failed(run, t, raw_args, e, _depth, recorded=True)
+        finally:
+            _OUTSIDE.reset(outside)
         self._mark(f"tool:{name}", True)
+        self._cost(run, t, key)
+        if key and isinstance(out, ToolResult) and out.status != "ok":
+            # No answer, returned or raised, is no answer. "failed" is believed, unless a lookup finds the action.
+            settled = self._settle(run, t, args, raw_args, key, error=RuntimeError(out.summary or out.status),
+                                   denied=out.status == "failed")
+            if settled is not None and key not in run.keys.submitted:
+                return settled              # looked up: it did happen
+            if settled is not None:         # still unknown: keep what the tool said and what the call cost
+                for item in out.unresolved or ():
+                    run.note(f"{self._label(name, raw_args)}{item}")
+                said = out.model_dump_json(exclude_none=True)
+                return f"{settled} The tool said: {wrap_tool_output(name, said) if t.untrusted_output else said}"
         return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
 
     # ------------------------------------------------------------ run state
@@ -1240,7 +1707,7 @@ class Harness:
                           gpu_minutes=b.gpu_minutes, unresolved=list(run.unresolved),
                           fallbacks=list(run.fallbacks), corrections=run.corrections,
                           routes=list(run.routes),
-                          answer=answer[:500])      # after output validation, so redacted
+                          answer=self.tracer.cut(answer, 500))
         done = getattr(self.route, "done", None)
         # Lets a route learn which model finished the task. An outage, the kill switch or a
         # backup's answer says nothing about the model that was chosen, so those are left out.
@@ -1258,8 +1725,19 @@ class Harness:
         done = ([d.split(" -> ")[0] for d in run.done] if stop_reason == "output_rejected"
                 else run.done)
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
+        run.unresolved = self._still_open(run)
+        if run.began:                   # with what it spent and what it left open
+            try:
+                self._persist(run)
+            except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped
+                self.tracer.event(run.trace_id, "run_error", error=f"{type(wrong).__name__}: {wrong}")
         self._end_event(run, "degraded", stop_reason, answer)
         return self._result(run, answer, "degraded", stop_reason)
+
+    @staticmethod
+    def _still_open(run: _Run) -> list[str]:
+        """Without the unknown outcomes that a later lookup settled, here or in a helper."""
+        return [u for u in run.unresolved if not (m := UNKNOWN.search(u)) or m[1] in run.keys.submitted]
 
     def _save(self, path: Path | None, state: dict) -> None:
         if path is None:
@@ -1274,7 +1752,7 @@ class Harness:
     def _state(self, run: _Run, status: str, answer: str = "", stop_reason: str = "") -> dict:
         step = None
         if run.calls is not None:
-            step = {"calls": run.calls, "results": run.results}
+            step = {"calls": run.calls, "results": run.results, "going": run.going}
         return {
             "trace_id": run.trace_id,
             "user_id": run.user_id,
@@ -1286,8 +1764,8 @@ class Harness:
             "messages": run.messages,
             "budget": run.budget.snapshot(),
             "done": run.done,
-            "seen": {sid: sorted(keys) for sid, keys in self._seen.items()},
-            "submitted": {sid: dict(calls) for sid, calls in self._submitted.items() if calls},
+            "seen": {run.user_id: sorted(list(run.keys.seen))},        # this user's: not those of other people
+            "submitted": {run.user_id: dict(run.keys.submitted)},
             "step": step,
             "unresolved": run.unresolved,
             "fallbacks": run.fallbacks,
@@ -1299,12 +1777,30 @@ class Harness:
             "bad_calls": run.bad_calls,
             "untrusted": run.untrusted,
             "told": run.told,
+            "verified": run.verified,
+            "artifact": run.artifact,
             "status": status,
             "answer": answer,
             "stop_reason": stop_reason,
         }
 
+    @staticmethod
+    def _left_open(path: Path | None, user_id: str, keys: _Keys) -> str:
+        """The irreversible action that the run saved here had sent, and never saw confirmed. What this file
+        knows of the customer's keys is taken over, so that a job that is given twice does not pay twice."""
+        try:
+            state = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+            keys.take(state, user_id)
+            going = (state.get("step") or {}).get("going")          # then a helper of it may have sent the action
+            return "" if state.get("status") == "ok" else next((
+                str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
+                if going or c.get("run") in (None, state.get("trace_id"))), "")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return ""                   # not a checkpoint of ours
+
     def _persist(self, run: _Run) -> None:
+        if run.checkpoint is None:
+            return
         self._save(run.checkpoint, self._state(run, "running"))
 
     def _config(self) -> str:
@@ -1349,7 +1845,7 @@ class Harness:
         verdict = out if isinstance(out, Verdict) else Verdict(passed=False)
         self._evaluated(run, verdict, "step")
         if not verdict.passed:
-            self._trouble(run, "a check failed: " + "; ".join(verdict.reasons)[:120])
+            self._trouble(run, "a check failed: " + _cut("; ".join(verdict.reasons), 120))
         text = verdict.suggestion.strip()
         if verdict.passed or not text:
             return
@@ -1404,7 +1900,7 @@ class Harness:
                                       retrying=True)
                     return self._send_back(run, text, [str(e)])
                 if e.fixable:
-                    run.note(str(e)[:300])
+                    run.note(_cut(str(e), 300))
                 raise
             if checked != text:         # the event says that it happened, never what was removed
                 self.tracer.event(run.trace_id, "output_redacted")
@@ -1430,7 +1926,7 @@ class Harness:
         # shortcut: by tool, so a later success with other arguments clears it; a tool that
         # needs more says so itself in ToolResult.unresolved.
         gap = ": the last call did not succeed"
-        run.unresolved = [u for u in run.unresolved     # this run's own, from before a note
+        run.unresolved = [u for u in self._still_open(run)     # this run's own, from before a note
                           if not self.tools.get(u.removesuffix(gap))]
         last = {c["tool"]: c for c in finished_calls(run.messages)}
         for name, call in last.items():
@@ -1478,27 +1974,29 @@ class Harness:
 
     # ------------------------------------------------------------ the loop
     def _execute(self, user_id: str, session_id: str, task: str,
-                 checkpoint: Path | None, resumed: dict | None, scope: str = "",
+                 checkpoint: Path | None, resumed: dict | None, keys: _Keys | None = None,
                  asker: str = "") -> RunResult:
+        user_id, session_id = str(user_id), str(session_id)     # a number or a UUID is fine
         token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
-        scoped = _SCOPE.set(_SCOPE.get())
+        held = _KEYS.set(_KEYS.get())
         asked = _ASKER.set(asker or user_id)
         opened = _OPEN.set(_OPEN.get())
         try:
-            return self._loop(user_id, session_id, task, checkpoint, resumed, scope or session_id)
+            return self._loop(user_id, session_id, task, checkpoint, resumed,
+                              keys if keys is not None else self._keys.setdefault(user_id, _Keys()))
         finally:
             _CURRENT.reset(token)
-            _SCOPE.reset(scoped)
+            _KEYS.reset(held)
             _ASKER.reset(asked)
             _OPEN.reset(opened)
 
     def _loop(self, user_id: str, session_id: str, task: str,
-              checkpoint: Path | None, resumed: dict | None, scope: str) -> RunResult:
+              checkpoint: Path | None, resumed: dict | None, keys: _Keys) -> RunResult:
         parent = _CURRENT.get()
         if resumed:
             run = _Run(resumed["trace_id"], user_id, session_id, task, list(resumed["messages"]),
                        Budget.restore(resumed["budget"]), list(resumed.get("done") or []),
-                       checkpoint, scope=scope, asker=_ASKER.get())
+                       checkpoint, keys=keys, asker=_ASKER.get())
             if resumed.get("instructions") == self._instructions():     # changed ones win
                 run.system, run.notes = str(resumed.get("system") or ""), str(resumed.get("notes") or "")
             run.unresolved = list(resumed.get("unresolved") or [])
@@ -1510,18 +2008,15 @@ class Harness:
             run.moves = list(resumed.get("moves") or [])
             run.trouble = list(resumed.get("trouble") or [])
             run.bad_calls = int(resumed.get("bad_calls") or 0)
-            run.untrusted = bool(resumed.get("untrusted"))
+            run.untrusted = bool(resumed.get("untrusted")) or _OUTSIDE.get()
             run.told = str(resumed.get("told") or "")
-            for sid, keys in (resumed.get("seen") or {}).items():
-                self._seen[sid].update(keys)
-            for sid, calls in (resumed.get("submitted") or {}).items():
-                self._submitted[sid].update(calls)
+            keys.take(resumed, *{user_id, session_id})      # before 0.7.0 they were kept by conversation
             step = resumed.get("step")
             if step:        # a step was in flight when the run stopped: finish it first
-                run.calls, run.results = list(step["calls"]), list(step["results"])
+                run.calls, run.results, run.going = list(step["calls"]), list(step["results"]), step.get("going")
             fork = resumed.get("forked_from")       # a copy is a task of its own in the trace
             self.tracer.event(run.trace_id, "run_start" if fork else "run_resumed",
-                              agent=self.name, user=user_id, env=self.env, task=task[:200],
+                              agent=self.name, user=user_id, env=self.env, task=self.tracer.cut(task, 200),
                               in_flight=bool(step), steps=run.budget.steps,
                               **({"forked_from": fork, "tools": [
                                   {"name": t.name, "risk": t.risk.value} for t in self.tools]}
@@ -1536,9 +2031,10 @@ class Harness:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
                        self.memory.history(_own(user_id, session_id))
                        + [{"role": "user", "content": task}],
-                       self.new_budget(), [], checkpoint, scope=scope, asker=_ASKER.get())
+                       self.new_budget(), [], checkpoint, keys=keys, asker=_ASKER.get(),
+                       untrusted=_OUTSIDE.get())
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=run.asker,
-                              env=self.env, task=task[:200], parent=parent or None,
+                              env=self.env, task=self.tracer.cut(task, 200), parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
                               config=self._config(), **run.budget.limits())
             if _killed():
@@ -1547,18 +2043,29 @@ class Harness:
                 self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
                 return self._stop(run, "preflight", "the agent's configuration is not safe "
                                   "for production: " + ", ".join(self._ready()))
-            if not self.rate.allow(user_id):
-                return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
+            if lost := self._left_open(checkpoint, user_id, keys):     # a new run here would wipe the only record of it
+                run.note(f"{lost}: outcome unknown")
+                return self._stop(run, "error", "an unfinished run is saved here, and nobody knows whether its "
+                                  f"'{lost}' happened. Continue it with resume(), or look the action up and delete the checkpoint")
 
         trace_id, budget = run.trace_id, run.budget
         _CURRENT.set(trace_id)
-        _SCOPE.set(run.scope)
+        _KEYS.set(run.keys)
         _OPEN.set((*_OPEN.get(), budget))
         try:
+            if not resumed and not self.rate.allow(user_id):
+                return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
+            run.began = True
+            if resumed:                     # a run that stopped at a limit does not get one more call
+                self._charge(run, count_step=False)
+            else:                           # or `resume` would give the answer of the run before this one
+                self._persist(run)
             while True:
                 if run.calls is None:
                     if _killed():           # also stops a run already going
                         return self._stop(run, "disabled", "agent temporarily disabled")
+                    if budget.steps >= getattr(budget, "max_steps", math.inf):      # before paying for one more
+                        raise BudgetExceeded(f"step limit {budget.max_steps} reached")
                     out, model_name = self._model_step(run)
                     self._charge(run, out.get("tokens", 0), dollars=float(out.get("dollars") or 0),
                                  gpu_minutes=float(out.get("gpu_minutes") or 0))
@@ -1569,11 +2076,10 @@ class Harness:
                                       **{k: out[k] for k in ("served", "usage") if out.get(k)},
                                       tool_calls=[c["name"] for c in out["tool_calls"]],
                                       planned=[self._plan(c) for c in out["tool_calls"]])
-                    if out.get("stop") in UNFINISHED:       # half a reply: run none of it
+                    if cut := unfinished(out.get("stop")):      # half a reply: run none of it
                         self.failures.record(trace_id, "model", f"unfinished reply: {out['stop']}",
                                              {"model": model_name}, task=task)
-                        return self._stop(run, "truncated", "the model's reply "
-                                          + UNFINISHED[out["stop"]])
+                        return self._stop(run, "truncated", "the model's reply " + cut)
                     if not out["tool_calls"] and not (out.get("text") or "").strip():
                         self.failures.record(trace_id, "model", "empty reply",
                                              {"model": model_name}, task=task)
@@ -1591,12 +2097,19 @@ class Harness:
                 while len(run.results) < len(run.calls):
                     call = run.calls[len(run.results)]
                     run.failed_result = False
-                    res = self._run_tool(run, call["name"], call["input"])
+                    if _killed():               # also between two calls of one reply
+                        return self._stop(run, "disabled", "agent temporarily disabled")
+                    res = self._was_going(run) if run.going else self._run_tool(run, call["name"], call["input"])
+                    run.going = None
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
-                    said = res.split("<tool_output ")[0].strip()[:60] or "finished"
+                    said = _cut(res.split("<tool_output ")[0].strip(), 60) or "finished"
                     run.done.append(f"{call['name']} -> {said}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res, "is_error": run.failed_result})
+                    self._persist(run)          # a call that ran is not run again by `resume`
+                    if run.over:
+                        raise run.over
+                    self._charge(run, count_step=False)     # a helper may have used up what was left
                     wrong = run.failed_result and res.startswith(("ERROR: invalid arguments", "ERROR: unknown tool"))
                     run.bad_calls = run.bad_calls + 1 if wrong else 0
                     if run.bad_calls >= 2:
@@ -1619,7 +2132,7 @@ class Harness:
             return self._stop(run, "stalled", str(e))
         except OutputRejected as e:
             self.failures.record(trace_id, "output", str(e), {"task": task}, task=task)
-            self.tracer.event(trace_id, "output_blocked", reason=str(e)[:200])
+            self.tracer.event(trace_id, "output_blocked", reason=self.tracer.cut(str(e), 200))
             return self._stop(run, "output_rejected", "the response failed a safety check")
         except Exception as e:  # noqa: BLE001
             error = f"{type(e).__name__}: {e}"
@@ -1639,14 +2152,16 @@ class Harness:
         Each call is a fresh run that sees only the work package it is given. The lead gets
         the answer, or a failure that says why, and what is still open lands in the lead's
         own `unresolved`. What it spends counts towards the lead's limits. The worker's own
-        approver decides on its irreversible tools, and a key it has used stays used for the
-        lead's whole session.
-        shortcut: those keys live in this process; a worker that must survive a crash in the
+        approver decides on its irreversible tools. It uses the lead's idempotency keys, so
+        what one of them has paid, the other does not pay again. In a thread of your own, call it through
+        `contextvars.copy_context().run`, or the worker does not know who the work is for, or
+        that the lead has read text from outside.
+        shortcut: a worker saves nothing while it works; one that must survive a crash in the
         middle of an irreversible call needs its own `run(checkpoint=)`.
         """
         def work(a: _Work) -> ToolResult:
             fresh = uuid.uuid4().hex        # the lead's rate limit already let this work in
-            r = self._execute(fresh, fresh, a.task, None, None, scope=_SCOPE.get(),
+            r = self._execute(fresh, fresh, a.task, None, None, keys=_KEYS.get(),
                               asker=_ASKER.get())
             done = r.status == "ok"
             return ToolResult(status="ok" if done else "failed", summary=r.answer,
@@ -1718,7 +2233,8 @@ class Harness:
                                unresolved=state.get("unresolved") or [],
                                fallbacks=state.get("fallbacks") or [],
                                routes=state.get("routes") or [],
-                               corrections=state.get("corrections") or 0, env=self.env)
+                               corrections=state.get("corrections") or 0, verified=state.get("verified"),
+                               artifact=state.get("artifact"), env=self.env)
             return result if structured else result.answer
         result = self._execute(state["user_id"], state["session_id"], state["task"], file, state)
         return result if structured else result.answer

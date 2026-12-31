@@ -42,7 +42,8 @@ from pathlib import Path
 from typing import Callable
 
 from ._live_page import PAGE
-from .core import Verdict, _scrub
+from .core import Verdict
+from .guards import redact_values
 
 LOCAL = ("127.0.0.1", "localhost", "::1")
 
@@ -161,7 +162,7 @@ class LiveView:
             self(json.dumps({"ts": round(time.time(), 3), "trace_id": trace_id, "event": event,
                              "id": key, "kind": kind, **more}, default=str))
 
-        say("decision_requested", **_scrub(data))
+        say("decision_requested", **redact_values(data))
         slot["done"].wait(self.decide_timeout)
         self._pending.pop(key, None)
         answer = slot["answer"]

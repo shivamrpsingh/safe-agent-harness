@@ -231,7 +231,8 @@ return ToolResult(status="environment_failure", summary="test database did not s
 `SessionMemory` is the last 20 conversation turns per session. It is not long-term memory.
 **API:** the checkpoint holds `trace_id`, `task`, `messages`, `budget`, `done`, `seen`, `status`,
 `answer`. Keep a `TaskRecord(path)` for what the investigation has learned. Pass it as
-`Harness(record=...)` and the model sees it at every step. Register `record.tools()` so the
+`Harness(record=...)` and every run starts with it in the prompt; what changes during a run the
+model sees in its tool results, and after a pause it is told. Register `record.tools()` so the
 agent can update it (`note_confirmed`, `note_rejected`, `note_next`, `note_unverified`).
 `MemoryStore(root, session_id, transcript_id)` holds knowledge across tasks as Markdown files in
 tiers: read-write for a session's scratchpad, read-only for shared knowledge, which changes only
@@ -297,10 +298,15 @@ ends with a `run_end` trace event carrying the same fields.
 - Its key is recorded as submitted, and the checkpoint saved, before the tool runs.
 - If the tool then fails, or the run dies and is resumed, the call is settled, not sent again.
   Give the tool `reconcile=fn`: it asks the external system and returns `None` if the action did
-  not happen, or a description of what exists if it did.
+  not happen, or a description of what exists if it did. Look it up by `idempotency_key`, which a tool gets
+  when it names it as an argument: by the order alone, an earlier refund looks like this one.
 - Without `reconcile`, the outcome is reported as unknown, the key stays blocked, and the item is
   listed in `RunResult.unresolved` for a person to check.
 - Raise `NotExecuted` from a tool when the action definitely did not happen. That frees the key.
+- A timeout is a timeout, raised or returned: `ToolResult(status="environment_failure")` from an irreversible
+  tool is settled in the same way. `status="failed"` means that it did not happen, such as a declined card. If
+  `reconcile` then finds the action all the same, the outcome is unknown.
+- A key counts for one user, in every conversation and for every helper agent, in one `Harness` object.
 - A different key for the same action is still a second action. Pass the key through to the
   external system so it can refuse the duplicate.
 - `max_seconds` counts active time. Time between a checkpoint and `resume()` does not count.

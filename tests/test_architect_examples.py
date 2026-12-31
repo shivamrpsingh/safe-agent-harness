@@ -95,7 +95,7 @@ def test_a_server_tool_is_irreversible_until_you_say_otherwise():
     assert tool.risk is Risk.IRREVERSIBLE and tool.untrusted_output
     result = Harness([FakeModel([("x", {"symbol": "a", "idempotency_key": "1"}), "done"])],
                      ToolRegistry([tool]), approver=lambda n, a: True).run("u", "s", "t", structured=True)
-    assert result.unresolved == ["x: the last call did not succeed"]
+    assert result.unresolved == ['x {"idempotency_key": "1", "symbol": "a"}: it did not happen']
 
 
 def test_the_guide_and_the_pictures_cover_all_thirty_decisions():
