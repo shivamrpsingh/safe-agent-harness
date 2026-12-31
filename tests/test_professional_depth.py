@@ -507,8 +507,8 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
     for a in seen[:2]:
         assert a["amount"] == a["amountUsd"] == a["amount_usd"] == 900
         assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
-    assert str(seen[0]["approved"]).startswith("(sent, but") and "(sent, but" in seen[1]["approved"]    # labelled, never True
-    assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"]["x"] == 7 and "(sent, but" in seen[1]["deep"]["y"]
+    assert all("(sent, but" in f"{a['approved']}." for a in seen[:2])         # labelled, never True
+    assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"]["x"] == 7 and "(sent, but" in f"{seen[1]['deep']['y']}."
     assert seen[0]["far"] == {"z": 5} and seen[1]["order"] == {"qty": 2, "price": 3, "total": 6}
     assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
 
@@ -621,6 +621,12 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
     class Nested(BaseModel):
         p: Part
 
+    class Plain(BaseModel):
+        amount: float
+
+    class Aliased(BaseModel):
+        payment: Plain = Field(alias="pay")
+
     class Named(BaseModel):
         a: str = Field(validation_alias=AliasPath("names", 0))
         b: str = Field(validation_alias=AliasPath("names", 1))
@@ -634,7 +640,10 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
                 lambda a: a.copy().get("amount_cents", 0) <= 50, lambda a: (a | {}).get("amount_cents", 0) <= 50,
                 lambda a: dict(a).get("amount_cents", 0) <= 50, lambda a: "amount_cents" not in a.keys(),
                 lambda a: (a.get("amount_cents") or 0) <= 50, lambda a: float(a.get("amount_cents", 0)) <= 50,
-                lambda a: not a.get("amount_cents"), lambda a: a.get("amount_cents") != 90000)),
+                lambda a: not a.get("amount_cents"), lambda a: a.get("amount_cents") != 90000,
+                lambda a: str(a.get("amount_cents", "")) != "90000", lambda a: a.get("amount_cents", "").find("9") < 0)),
+            (Aliased, {"pay": {"amount": 900, "amount_cents": 90000}}, lambda a: a["payment"].get("amount_cents", 0) <= 50),
+            (Aliased, {"pay": {"amount": 900, "amount_cents": 90000}}, lambda a: a["pay"].get("amount_cents", 0) <= 50),
             (Named, {"names": ["bob", "mallory"]}, lambda a: "mallory" not in a["names"])):
         ran, asked = [], []
         t = Tool("pay", "Pay.", model, lambda a: ran.append(a) or "paid", Risk.IRREVERSIBLE)
@@ -645,6 +654,62 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
         Harness([call], ToolRegistry([t]), approver=allow_all, before_tool=lambda t, a, v: None if rule(a) else "no").run("u", "s", "t")
         assert not ran
     assert asked[0]["names"] == ["bob", "mallory"]
+
+
+def test_a_name_the_tool_does_take_is_never_called_unused():
+    class Cents(BaseModel):
+        amount: float = 0
+
+        @model_validator(mode="before")
+        @classmethod
+        def cents(cls, v):
+            c = v.get("amount_cents", v.get("cents"))
+            return v if c is None else {"amount": c / 100}
+
+    class Address(TypedDict):
+        to: Annotated[str, Field(alias="toAddress")]
+
+    class Mail(BaseModel):
+        a: Address
+
+    def run(model, args, rule):
+        ran = []
+        t = Tool("act", "Act.", model, lambda a: ran.append(a) or "ok", Risk.IRREVERSIBLE)
+        call = ("act", {**args, "idempotency_key": "k"})
+        spy = Spy([call, "done"])
+        Harness([spy], ToolRegistry([t]), approver=policy_approver({"act": rule})).run("u", "s", "t")
+        seen = []
+        Harness([FakeModel([call, "done"])], ToolRegistry([t]), approver=allow_all,
+                before_tool=lambda n, a, v: seen.append(a) or (None if rule(a) else "no")).run("u", "s", "t")
+        return len(ran), seen[0]
+
+    # a legal call passes, one over the limit does not, however the rule reads it
+    assert run(Cents, {"amount_cents": 2000}, lambda a: a.get("amount_cents", 0) <= 5000)[0] == 2
+    for rule in (lambda a: a.get("amount_cents", 0) <= 5000, lambda a: "90000" not in str(a.get("amount_cents")),
+                 lambda a: "90000" not in json.dumps(a), lambda a: not isinstance(a.get("amount_cents"), int)):
+        assert run(Cents, {"amount_cents": 90000}, rule)[0] == 0
+    ok = lambda a: a["a"].get("toAddress", "").endswith("@co.com")  # noqa: E731
+    assert run(Mail, {"a": {"toAddress": "x@co.com"}}, ok)[0] == 2 and run(Mail, {"a": {"toAddress": "x@evil.com"}}, ok)[0] == 0
+    # both names for one value are shown as sent; one beside them that does nothing is not
+    ran, seen = run(Cents, {"amount_cents": 90000, "cents": 90000}, lambda a: True)
+    assert seen["amount_cents"] == seen["cents"] == 90000
+    ran, seen = run(Cents, {"amount_cents": 90000, "approved": True}, lambda a: True)
+    assert seen["amount_cents"] == 90000 and "(sent, but" in f"{seen['approved']}."
+    began = time.time()
+    assert run(Cents, {"amount_cents": 1, **{f"x{i}": i for i in range(5000)}}, lambda a: True)[0] == 2
+    assert time.time() - began < 5
+
+    class Numbers(BaseModel):
+        n: Any
+
+        @field_validator("n")
+        @classmethod
+        def whole(cls, v):
+            return (int(x) for x in v)
+    t = Tool("sum", "Sum.", Numbers, lambda a: str(sum(a.n)))
+    spy = Spy([("sum", {"n": ["x"]}), ("sum", {"n": ["1", "2"]}), "done"])
+    assert Harness([spy], ToolRegistry([t])).run("u", "s", "t", structured=True).status == "ok"
+    assert "invalid arguments: ValueError" in spy.seen[1][1]
 
 
 def test_a_legitimate_call_still_reaches_the_person_and_the_tool():
@@ -659,7 +724,7 @@ def test_a_legitimate_call_still_reaches_the_person_and_the_tool():
     t = Tool("send", "Send.", Send, lambda a: ran.append(a) or "sent", Risk.IRREVERSIBLE)
 
     def person(name, a, r):         # a channel shared by many tools, that prints what it gets
-        asked.append(f"{a.get('title', name)} {a.get('reason', '')} {json.dumps(a)} {r.model_dump_json()} {pickle.loads(pickle.dumps(copy.deepcopy(a)))}")
+        asked.append(f"{a.get('title', name)} {a.get('reason', '')} {[str(v)[:40] for v in a.values()]} {json.dumps(a)} {r.model_dump_json()} {pickle.loads(pickle.dumps(copy.deepcopy(a)))}")
         return True
     call = ("send", {"doc": {"title": "Plan", "amount": 900}, "reason": "because", "idempotency_key": "k"})
     for approver in (person, policy_approver({}, escalate=person), policy_approver({"send": lambda a: a.get("amount", 0) <= 50})):

@@ -7,6 +7,7 @@ traces, and fails honestly.
 from __future__ import annotations
 
 import contextvars
+import copy
 import hashlib
 import inspect
 import json
@@ -228,9 +229,10 @@ class NotTaken(Exception):
 
 
 class _Unused(str):
-    """Stands where the model sent a name the tool does not take. A person can read it; a rule
-    that decides by it raises. If the name were only missing, `a.get("amount_cents", 0) <= 50`
-    would pass; with the sent value there, a made-up `approved: true` would count."""
+    """Stands where the model sent a name that changes nothing. A person can print it, whole or
+    shortened; a rule that compares it raises. With the sent value there, a made-up
+    `approved: true` would count. A rule that passes because a name is there at all trusts the
+    model, whatever is shown."""
 
     def __new__(cls, name: str):
         self = super().__new__(cls, "(sent, but the tool does not take this)")
@@ -248,18 +250,55 @@ class _Unused(str):
     startswith = endswith = lower = upper = casefold = strip = split = _decide  # type: ignore[assignment]
 
 
-def _with_unused(view: Any, given: Any) -> Any:
-    """The view, plus every name the model sent beside it, each where it was sent."""
-    # shortcut: a key that validation rewrites (a date used as a dict key) counts as not taken, so
-    # a person is asked; compare the checked keys if that ever gets in the way
-    if isinstance(view, dict) and isinstance(given, dict):
-        out = {k: _with_unused(v, given.get(k)) for k, v in view.items()}
-        if all(isinstance(k, str) for k in view):
-            out.update({k: _Unused(k) for k in given if k not in view})
-        return out
-    if type(view) in (list, tuple) and isinstance(given, (list, tuple)):
-        return type(view)(_with_unused(v, given[i] if i < len(given) else None) for i, v in enumerate(view))
-    return view
+def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
+    """The view, plus every name the model sent that validation did not keep, where it was sent.
+    One the tool does take, under another name or changed on the way, has the value that was sent;
+    one that changes nothing holds an `_Unused`."""
+    left: list[tuple[dict, tuple, Any]] = []        # where it is shown, where it was sent, its value
+
+    def walk(view: Any, given: Any, path: tuple) -> Any:
+        if isinstance(view, dict) and isinstance(given, dict):
+            out = {}
+            for k, v in view.items():
+                # a value is shown under all its names, and was sent under one of them
+                name = k if k in given else next(
+                    (o for o in given if v and isinstance(v, (dict, list)) and o in view and view[o] == v), None)
+                out[k] = walk(v, given.get(name), (*path, name))
+            if all(isinstance(k, str) for k in view):
+                left.extend((out, (*path, k), v) for k, v in given.items() if k not in view)
+            return out
+        if type(view) in (list, tuple) and isinstance(given, (list, tuple)):
+            return type(view)(walk(v, given[i] if i < len(given) else None, (*path, i)) for i, v in enumerate(view))
+        return view
+
+    out = walk(view, given, ())
+    counts = _counts(model, given, list(dict.fromkeys(path for _, path, _ in left)))
+    for box, path, value in left:
+        box[path[-1]] = value if path in counts else _Unused(path[-1])
+    return out
+
+
+def _counts(model: type[BaseModel], given: dict, paths: list[tuple]) -> set[tuple]:
+    """Which of these names the tool takes: those without which the call would come out differently.
+    When that cannot be told, all of them, so what was sent is shown."""
+    # shortcut: validation runs again for each such name, and a default that is new every time (an
+    # id, the time) makes every name count; ask the schema instead if a validator ever costs much
+    def without(gone: list[tuple]) -> str | None:
+        less = copy.deepcopy(given)
+        for path in gone:
+            at = less
+            for step in path[:-1]:
+                at = at[step]
+            del at[path[-1]]
+        try:
+            return repr(_will_run(_keep(model(**less)), plain=True))
+        except Exception:  # noqa: BLE001 - it does not even fit without them
+            return None
+
+    if not paths or without(paths) == (whole := without([])):
+        return set()
+    alone = {p for p in paths if without([p]) != whole} if len(paths) <= 20 else set()
+    return alone or set(paths)          # two names for one value: neither counts alone
 
 
 def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
@@ -1149,7 +1188,7 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, _with_unused(_will_run(args), given), view)
+            why = self.before_tool(t.name, _with_sent(_will_run(args), given, t.args_model), view)
         except Exception as e:  # noqa: BLE001
             why = f"the rule for this tool failed ({e if isinstance(e, NotTaken) else type(e).__name__})"
         if why is None:
@@ -1168,7 +1207,7 @@ class Harness:
                           undo=t.undo)
         asked = time.time()
         try:
-            request.args = _with_unused(raw_args, given)
+            request.args = _with_sent(raw_args, given, t.args_model)
             ok = ask(self.approver, t.name, request.args, request)
         except Exception as e:  # noqa: BLE001 - approver failure = deny
             ok = str(e) if isinstance(e, NotTaken) else False
@@ -1355,6 +1394,9 @@ class Harness:
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
             return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
+        except (ValueError, TypeError) as e:        # from a validator that checks while it is read
+            self.tracer.event(trace_id, "args_rejected", tool=name)
+            return f"ERROR: invalid arguments: {type(e).__name__}: {str(e)[:300]}"
         unsettled = str(raw_args.get("idempotency_key") or "") in self._submitted[sid]
         if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
             self.tracer.event(trace_id, "tool_skipped", tool=name)
