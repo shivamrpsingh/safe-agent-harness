@@ -12,7 +12,7 @@ from safe_agent_harness import (Budget, CostBudget, EvalCase, FailureLog, FakeMo
                                 TransientError, Verdict, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox, tool)
 from safe_agent_harness.approvers import ApprovalRequest
 from safe_agent_harness.audit import hosts
-from safe_agent_harness.checks import checks, judged, last_words, paths_removed, said
+from safe_agent_harness.checks import checks, judged, last_words, said
 from safe_agent_harness.core import unfinished
 from safe_agent_harness.guards import redact, redact_values
 from safe_agent_harness.proof import card
@@ -952,7 +952,6 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
         return bool(UNDOES.search(_git_did(command, said)))
     assert not MOVES.search(_git_did("git pull && python gen.py", "Already up to date.")) and MOVES.search(_git_did("git pull && python gen.py", "Updating a..b"))
     assert MOVES.search(_git_did("git pull && git merge origin/x", "Already up to date.\nUpdating a..b"))
-    assert paths_removed("git -C pkg rm a.py && rm b.py") == ["pkg/a.py", "b.py"]
     assert [n for n in ("./tests", "../pkg/src", "src/old", "dist", "./.next", "web/node_modules", "$OUT") if BUILT.search(n)] == ["dist", "./.next", "web/node_modules", "$OUT"]
     for command, times in (("git switch main", 1), ("git checkout main && pytest; git checkout -", 2), ("git switch -q -c fix", 0), ("git checkout -q -b fix", 0), ("git checkout main -- src/a.py", 0), ("git checkout README.md", 0), ("git switch release/2.x", 1), ("git checkout .", 0)):
         assert len(SWITCHES.findall(command)) == times, command

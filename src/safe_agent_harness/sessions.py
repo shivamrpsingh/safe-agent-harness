@@ -54,7 +54,7 @@ UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|b
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
 # Where source stands, and a folder that is made again, not written: deleting that one changes nothing that was tested.
-# shortcut: known by its name. A folder of source with another name is told only for `git rm`; ask git what it tracks when that is not enough.
+# shortcut: known by its name. A folder of source with another name is told only when git deleted it and says so; ask git what it tracks when that is not enough.
 SOURCE = re.compile(r"(?:^|/)(?:src|lib|libs|apps?|packages|pkg|internal|cmd|crates|modules|components|pages|routes|api|server|client|backend|frontend|migrations|tests?|specs?|__tests__)(?:/|$)", re.IGNORECASE)
 BUILT = re.compile(r"\$|(?:^|/)(?:\.(?!\.?(?:/|$))[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
@@ -302,8 +302,9 @@ class Session:
                         folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
                         gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1]
                                      and not BUILT.search(n.removeprefix(where + "/"))
-                                     and (SOURCE.search(n.removeprefix(where + "/")) or re.search(GIT + r"rm\s[^;&|\n]*" + re.escape(n.rstrip("/").rsplit("/", 1)[-1]) + r"(?![\w.-])", did)))
+                                     and SOURCE.search(n.removeprefix(where + "/")))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
+                        gone += [_clean(os.path.join(where, n), 160) for n in re.findall(r"^rm '(.+)'$", _prompt(b.get("content")), re.MULTILINE)]      # git rm says what it deleted
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
