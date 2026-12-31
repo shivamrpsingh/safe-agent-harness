@@ -29,6 +29,7 @@ put it behind your own TLS and sign-in. Standard library only.
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hmac
 import json
@@ -381,7 +382,12 @@ class LiveView:
                 except OSError:                         # the browser tab went away
                     pass
 
-        self._server = ThreadingHTTPServer((host, port), Handler)
+        try:
+            self._server = ThreadingHTTPServer((host, port), Handler)
+        except OSError as e:                # another page, or another program, is there: take any free port, `url` says which
+            if e.errno != errno.EADDRINUSE or remote:       # others were given that address
+                raise
+            self._server = ThreadingHTTPServer((host, 0), Handler)
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, daemon=True,
                          name="liveview-server").start()
@@ -591,10 +597,7 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
     view.detail = cfg["watch"]
     agent.tracer.default_sink = agent.tracer.default_sink and store is None
     view.attach(agent)
-    try:
-        view.serve(port=port, open_browser=open_browser)
-    except OSError:                         # the port is taken: take any free one
-        view.serve(port=0, open_browser=open_browser)
+    view.serve(port=port, open_browser=open_browser)
     return view
 
 
@@ -606,7 +609,7 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
     """
     view = LiveView()
     url = view.serve(port=port, open_browser=open_browser)
-    print(f"Live view: {url}  (Ctrl+C to stop)")
+    print(f"Live view: {url}  (Ctrl+C to stop)" + ("" if f":{port}/" in url or not port else f"  Port {port} is in use, so this is another one."))
     try:
         if trace:
             print(f"Following {trace}")

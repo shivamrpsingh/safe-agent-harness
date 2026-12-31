@@ -39,7 +39,7 @@ PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri"
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|^(?!.*" + NEEDS + r").*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
 WORKTREE = re.compile(r"/(?:.*/)?\.(?:claude/)?worktrees/[^/]+/")
-LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome)\b|\blint\b")
+LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome|black|prettier|cargo fmt)\b|\blint\b")
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
 OWNER = re.compile(r"/(?:Users|home)/[^/\s]+|\b[A-Za-z]:\\Users\\[^\\\s]+")
 
@@ -294,6 +294,8 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         elif c.get("part"):                 # a part that passes takes back only its own failure
             row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
+        elif only and not c.get("tests") and any(not f or not set(f.split()) <= set(only.split()) for f in row["failed"]):
+            row["failed"].discard(only)     # a lint of one file does not take back what the lint of all found
         else:
             row["whole"], row["skipped"] = began, c.get("skipped")
             row["failed"].clear()

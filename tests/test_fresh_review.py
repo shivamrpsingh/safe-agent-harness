@@ -769,16 +769,30 @@ def test_the_same_payment_with_a_new_key_waits_for_the_first():
             raise TimeoutError("no answer")
         return "paid"
     end = run(twice, [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
-    assert len(ran) == 1 and [("outcome unknown" in u, "so it was not sent" in u) for u in end.unresolved] == [(True, False), (False, True)]
+    assert len(ran) == 1 and [("outcome unknown" in u, "so this one was not sent" in u) for u in end.unresolved] == [(True, False), (False, True)]
     ran.clear()
     end = run(twice, [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE, reconcile=lambda a: None)], approver=allow_all)
     assert len(ran) == 2 and [u.rsplit(": ", 1)[1] for u in end.unresolved] == ["it did not happen"]      # the lookup says so of the first
     ran.clear()
     end = run([twice[0], ("pay", {"amount": 6, "idempotency_key": "k2"}), "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
     assert len(ran) == 2 and len(end.unresolved) == 1        # another amount is another payment
+    # The first lookup is down and the next one finds the first payment: the second is told as not sent, and goes when it is sent again.
+    ran.clear()
+    looks = []
+    end = run([*twice[:2], twice[1], "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE, reconcile=lambda a: looks.append(1) or (_raise(OSError()) if len(looks) == 1 else "paid"))], approver=allow_all)
+    assert len(ran) == 2 and not end.unresolved, end.unresolved
     ran.clear()
     end = run([twice[0], ("pay", {"amount": 5.0, "idempotency_key": "k2"}), "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
     assert len(ran) == 1        # the same amount, written another way
+
+
+def test_a_later_job_and_its_approver_hear_of_the_open_payment():
+    asked = []
+    h = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k1"}), "I do not know.", ("pay", {"amount": 5, "idempotency_key": "k2"}), "Paid."])], ToolRegistry([
+                   Tool("pay", "Pay.", Amount, lambda a: "paid" if asked[1:] else _raise(TimeoutError()), Risk.IRREVERSIBLE)]), approver=lambda n, a, r: asked.append(r) or True)
+    h.run("u", "s", "pay")
+    end = h.run("u", "s", "try again", structured=True)
+    assert end.unresolved == ["pay: outcome unknown (idempotency_key k1)"] == asked[1].recent
 
 
 def test_a_blocked_answer_does_not_call_a_lost_payment_completed():

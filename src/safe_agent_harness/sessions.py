@@ -273,7 +273,7 @@ class Session:
                     if found:
                         rows = judged(found, b, bool(record.get("backgroundTaskId") or record.get("interrupted")))
                         done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
-                    elif command and doubtful(b):
+                    elif command and doubtful(b, command):
                         done["doubt"] = True
                     elif command and not b.get("is_error") and test_like(command):
                         done["test_like"] = True

@@ -432,7 +432,7 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
 NOT_DONE = "it did not happen"
 DUPLICATE = "ERROR: duplicate idempotency_key"
 USED = "its key was used before, so it was not sent"
-TWIN = "the same one was sent before and is not confirmed, so it was not sent"
+TWIN = "the same one was sent before with another key, so this one was not sent"
 UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
@@ -1380,7 +1380,7 @@ class Harness:
         """None when approved, or the text that tells the model it was not."""
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
                                   description=t.description.split("\n")[0], task=run.task,
-                                  recent=run.done[-5:], undo=t.undo, trace_id=run.trace_id,
+                                  recent=run.done[-5:] + [u for u in run.unresolved if UNKNOWN.search(u)][-3:], undo=t.undo, trace_id=run.trace_id,
                                   user_id=run.asker, untrusted=run.untrusted)
         self.tracer.event(run.trace_id, "approval_requested", tool=t.name, args=raw_args,
                           undo=t.undo)
@@ -1539,8 +1539,9 @@ class Harness:
         label = self._label(t.name, raw_args)
         before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
         # Nor does the same work given to a helper again settle what the helper left unknown.
-        run.unresolved = [u for u in run.unresolved if unknown or not u.startswith(label)
-                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE))]
+        twin = self._label(t.name, _keyless(raw_args)) + TWIN       # now it is sent
+        run.unresolved = [u for u in run.unresolved if u != twin and (unknown or not u.startswith(label)
+                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE)))]
         if before:      # a call that says it did not work leaves the earlier ones as open as before
             worked = said is None or said.status == "ok"
             run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
@@ -1695,14 +1696,22 @@ class Harness:
                     run.failed_result = True
                     return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
                               "did not run. Only if it is a different action, send it with a key of its own", USED)
-            for other, sent in list(run.keys.submitted.items()):        # the very same action, sent in this job under another key
-                if other == key or sent.get("job") != run.job or sent["tool"] not in (name, t.fallback):
-                    continue
+            for other, sent in list(run.keys.submitted.items()):        # the very same action, sent under another key and never confirmed
+                if other == key or other in run.keys.held or sent["tool"] not in (name, t.fallback):
+                    continue                                            # held: a worker is at that one now, and this is one more
                 by, theirs, was = self._sender(sent, t, args)
-                if _keyless(was) == _keyless(raw_args) or _keyless(dict(theirs)) == _keyless(dict(args)):       # a default may be written out
-                    settled = self._settle(run, by, theirs, was, other)
-                    if settled is not None:
-                        return no(settled, TWIN) if run.failed_result else settled
+                if _keyless(was) != _keyless(raw_args) and _keyless(dict(theirs)) != _keyless(dict(args)):      # a default may be written out
+                    continue
+                if sent.get("job") != run.job:                          # of an earlier job: it may be the rent of the next month. Said, not stopped
+                    run.note(f"{by.name}: outcome unknown (idempotency_key {other})")
+                    continue
+                settled = self._settle(run, by, theirs, was, other)
+                if settled is None:
+                    run.note(self._label(by.name, was) + NOT_DONE)
+                    continue
+                known, run.failed_result = not run.failed_result, True
+                return no(f"{settled}\nThis is about the same action, sent before with the key '{other}'. The one with the key '{key}' was not sent."
+                          + (" Only if one more is meant, send it again" if known else ""), TWIN)
         refused = self._refused(run, t, args, payload)
         if refused is not None:
             if key:

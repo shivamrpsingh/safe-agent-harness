@@ -121,6 +121,14 @@ RED_OR_UNSURE = {
     "a page with brackets in its name was deleted after": [("pytest -q", "9 passed"), ("rm 'app/[id]/page.tsx'", "")],
     "a folder was deleted after": [("pytest -q", "9 passed"), ("rm -rf src/old", "")],
     "a folder was deleted after, with git": [("pytest -q", "9 passed"), ("rm -rf scratch && git -C . rm -r cart", "rm 'cart/a.py'")],
+    "a type check of one file after all failed": [("mypy .", "Found 3 errors in 2 files (checked 9 source files)", True), ("mypy cart.py", "Success: no issues found"), ("pytest -q", "9 passed")],
+    "a build of another part": [("npm run build -w web", "Failed to compile.", True), ("npm run build -w api", "built"), ("npm test", "9 passed")],
+    "a build failed after the tests": [("go test ./...", "ok  \tx\t0.1s"), ("go build ./...", "./a.go:3:2: undefined: z", True)],
+    "a build failed in the same command": [("npm test && npx next build", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\nFailed to compile.", True)],
+    "a format check failed": [("pytest -q", "9 passed"), ("ruff format --check .", "Would reformat: cart.py", True)],
+    "browser tests failed behind a pipe": [("npm test", "9 passed"), ("npm run e2e | tail -5", "1 failed\n5 passed (10s)")],
+    "a test script failed behind a pipe": [("npm test", "9 passed"), ("./scripts/test.sh | tail -3", "1 failed, 3 passed in 0.1s")],
+    "the test script itself failed": [("npm test && npm run lint", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\n> x@1 posttest\n> node a.js\nnpm error Lifecycle script `test` failed with error:", True), ("npm run lint", "")],
     "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {
@@ -145,6 +153,11 @@ GREEN = {
     "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True), ("grep -r cart src && rm *.py", "", True)],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
     "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("git rm -nr cart; git status", "rm 'cart/a.py'"), ("git rm --dry-run -r cart", "rm 'cart/a.py'"), ("cat clean.log", "rm 'cart/a.py'"), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
+    "the script after it failed": [("npm test && npm run typecheck", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\n\n> x@1 typecheck\n> tsc\n\na.ts(3,5): error TS2307: x\nnpm error Lifecycle script `typecheck` failed with error:", True), ("npm run typecheck", "")],
+    "the type check after it failed": [("pytest -q && mypy .", "9 passed in 0.1s\nFound 1 error in 1 file (checked 3 source files)", True), ("mypy .", "Success: no issues found")],
+    "a lint of all after one of a folder": [("npx eslint src/a.ts", "\u2716 1 problem (1 error, 0 warnings)", True), ("npx eslint . --ext .ts --fix", ""), ("npm test", "9 passed")],
+    "the same file again": [("mypy --strict cart.py", "Found 1 error in 1 file", True), ("mypy ./cart.py", "Success"), ("pytest -q", "9 passed")],
+    "a build shown in part": [("npm test", "9 passed"), ("npx vite build 2>&1 | tail -2", "dist/a.js  3 kB\n\u2713 built in 1.24s")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
 }
 
