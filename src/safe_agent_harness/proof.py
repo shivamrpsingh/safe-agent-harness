@@ -198,6 +198,24 @@ def _reach(where: str) -> str:
     return re.sub(r"/(?:tests?|specs?|__tests__)$", "", where)
 
 
+PHASES = ("compile", "test", "package", "verify", "install", "deploy")          # of Maven: each runs those before it
+
+
+def _wider(name: str, was: str) -> bool:
+    """Whether the first command also does all that the second one does."""
+    (a, *does), (b, *did) = name.split(), was.split()
+    does, did = " ".join(does), " ".join(did)
+    if a == b == "cargo":
+        return does in ("test", "nextest", "build") and did in ("check", "build")
+    if a.startswith("mvn") and b.startswith("mvn"):
+        return does in PHASES and did in PHASES and PHASES.index(does) >= PHASES.index(did)
+    if a.startswith("gradle") and b.startswith("gradle"):
+        return does in ("check", "build") and did in ("test", "check")
+    if a == b == "go":
+        return does == "test" and did == "build"
+    return a in SCRIPTS and (b == "tsc" and bool(re.fullmatch(r"type-?check|types?|tsc|check-?types", does)) or b in ("eslint", "biome") and does == "lint")
+
+
 def _holds(one: tuple[str, str], other: tuple[str, str], only_part: bool) -> bool:
     """Whether a full pass of the first check, in its folder, settles the second one too.
 
@@ -207,7 +225,7 @@ def _holds(one: tuple[str, str], other: tuple[str, str], only_part: bool) -> boo
     if before in ("pytest", "py.test", "unittest"):
         return (program == before or program in ("make", "just", "tox", "nox")) and (there + "/").startswith(here + "/")
     js = ("jest", "vitest", "mocha", "ava", "node")
-    return here == there and (program in SCRIPTS and before in js or only_part and program in js and before in SCRIPTS)
+    return here == there and (_wider(name, was) or program in SCRIPTS and before in js or only_part and program in js and before in SCRIPTS)
 
 
 def tasks(events: Iterable[dict]) -> list[str]:
@@ -217,7 +235,7 @@ def tasks(events: Iterable[dict]) -> list[str]:
     return [e["trace_id"] for e in starts if e["parent"] not in known]
 
 
-def card(events: Iterable[dict], run: str) -> dict | None:
+def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | None:
     """The proof card of the task that `run` belongs to, or None when these events do not have its start."""
     events = _sound(events)
     parents = {e["trace_id"]: e["parent"] for e in events if e["event"] == "run_start"}
@@ -246,10 +264,11 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     ended: dict[str, dict | None] = dict.fromkeys(family)
     guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
+    elsewhere: dict[str, tuple[str, int]] = {}      # a temporary folder -> how the tests came out there, and when
 
     def aside(path: str) -> bool:
         """In a temporary folder: a copy or a note, not the work. Unless the whole task stands in one."""
-        return bool(SCRATCH.search(path + "/")) and not (folder and (path + "/").startswith(folder + "/"))
+        return not _everywhere and bool(SCRATCH.search(path + "/")) and not (folder and (path + "/").startswith(folder + "/"))
 
     def changed(path: Any, at: float) -> None:
         path = _real(str(path or ""))
@@ -260,12 +279,14 @@ def card(events: Iterable[dict], run: str) -> dict | None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
         if aside(where):
             if not folder or not re.search(rf"(?:^|\s){re.escape(folder)}(?:/|\s|$)", only):
+                if c.get("tests"):
+                    elsewhere[where] = (state, began)
                 return
             where = folder              # cd /tmp && pytest /the/project/tests
-        row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
+        row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "bad": -1, "failed": set(), "beside": False, "broke": False})
         row.update(runs=row["runs"] + 1, broke=broke, by="")
         if state == "failed":
-            row.update(whole=-1, part=-1, beside=bool(c.get("beside")))
+            row.update(whole=-1, part=-1, bad=began, beside=bool(c.get("beside")))
             row["failed"].add(only)
         elif state != "passed":
             row.update(whole=-1, part=-1)
@@ -276,7 +297,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             row["whole"], row["skipped"] = began, c.get("skipped")
             row["failed"].clear()
             for (there, name), other in checks.items():
-                if other is not row and other["tests"] and row["tests"] and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
+                if other is not row and (row["tests"] or not other["tests"]) and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
                     other.update(whole=began, by=str(c.get("name")), skipped=None)
                     other["failed"].clear()
 
@@ -338,6 +359,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
                         "" if broke else str(e["check"]) if ok and "check" in e else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
 
+    if elsewhere and not files and not checks:          # the whole task was done in a temporary copy or worktree
+        return card(events, run, True)
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
     def under(path: str, where: str) -> bool:
@@ -349,12 +372,13 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     rows, covered = [], set()
     for (where, name), c in checks.items():
         last = max([moved, *(at for path, at in code.items() if under(path, where))])
-        state = "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
+        old = bool(c["failed"]) and last > c["bad"]          # it failed, and nobody ran it again after the change that followed
+        state = "stale" if old else "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
             "stale" if max(c["whole"], c["part"]) >= 0 else "unknown"
         if state == "passed" and c["tests"]:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
-                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
+                     "old": old, "says": "failed, then files changed again" if old else "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
                      "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state] + (f", {c['skipped']} skipped" if state == "passed" and isinstance(c.get("skipped"), int) else ""),
                      "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
@@ -369,6 +393,8 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     level = "warn"
     if any(r["state"] == "failed" and r not in lint for r in rows):
         level, verdict = "bad", "Checks failed"
+    elif any(r["old"] and r["tests"] for r in rows):
+        verdict = "Checks failed, then files changed"
     elif not rows:
         level, verdict = ("warn", "No check was seen") if files else ("none", "No changed files were seen")
     elif not of_tests:
@@ -388,6 +414,13 @@ def card(events: Iterable[dict], run: str) -> dict | None:
 
     if lint and level == "good":
         level, verdict = "warn", "Tests passed, but a lint check did not"
+    if level == "good" and any(r["old"] for r in rows):
+        level, verdict = "warn", "Tests passed, but an earlier failure was not checked again"
+    if level == "good" and any(r["state"] == "unknown" and not r["broke"] for r in rows):
+        level, verdict = "warn", "Tests passed, but another result was not shown"
+    worse = [where for where, (state, at) in elsewhere.items() if state == "failed" and at > max((c["whole"] for c in checks.values() if c["tests"]), default=-1)]
+    if worse and level == "good":
+        level, verdict = "warn", "Tests passed, but not in a temporary folder"
     if unnamed and level == "good":
         level, verdict = "warn", "Passed, but not every changed file is known"
     if level == "good" and end is not None and (end.get("unresolved") or end.get("status") != "ok"):
@@ -397,6 +430,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}
     still = [f"{names.get(rid, 'An agent')} asks to run {tool.replace('_', ' ')}" + (f". To undo it later: {undo}" if undo else "") for (rid, tool), undo in asking.items()]
     still += weaker
+    still += ["The last tests in a temporary folder failed" + ("" if where.startswith("/tmp/made") else f": {OWNER.sub('~', where)}") for where in worse]
     if unnamed:
         still.append(f"{_n(unnamed, 'change')} whose file name was not recorded")
     still += [f"What {tool.replace('_', ' ')} read contained orders for the agent. It was passed on marked as data" for tool in dict.fromkeys(flagged)]

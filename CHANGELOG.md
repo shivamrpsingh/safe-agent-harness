@@ -166,6 +166,10 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **A suite says what it cannot see.** The summary names what no case measures, says when only a scripted model answered, and keeps outages apart from wrong answers. `max_cost=` and `max_seconds=` fail a case that is right but too dear or slow. `/sarathi-evals` now writes two suites: before, it offered a scripted suite for prompt changes, which such a suite cannot judge.
 - **A judge you can check.** `Judge` gives its reasons first, may say it cannot tell, does not reward length, and names a reply that was cut off. `judge_agreement` compares it with people. The audit points out a model that judges its own work, and `eval full` uses the last model in the list instead of the first.
 - **Traces show that an agent was changed**: `run_start` carries a short hash of its instructions, tools and models. A run that used none of its tools gets a note. `/sarathi-trace` works through the causes in order.
+- **The proof card says "Checks failed, then files changed"** when a failed check was not run again after the change that followed. A wider command settles a narrower one: `cargo test` after `cargo check`, `mvn verify` after `mvn test`, `npm run typecheck` after `tsc`.
+- **It is not green when a build or lint gave no readable result**, or when the last tests in a temporary copy failed. A log line, a commit message or a test name with "2 failed" in it no longer turns a clean run red.
+- **A payment asked for in a later job with an old key is named as not sent.** Only a repeat in the same job is silent. A new run no longer starts over a helper that stopped in the middle.
+- **Your own tools count as a check only by a clear name**, such as `run_tests`, `lint` or `build_project`: not `verify_customer` or `build_report`.
 
 ## 0.6.0
 

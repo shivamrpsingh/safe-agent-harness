@@ -105,7 +105,7 @@ PII_PATTERNS: dict[str, str] = {
              r"|(?:(?<![\w+])|(?<=\\[nrt]))\+(?:\d{1,3}[ .-]\d{4,5}[ .-]?\d{4,6}|\d{5,8}[ -]\d{4,6}|\d{11,14})(?!\d)",       # +91 98765 43210
     "aws_key": START + r"AKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
-    "api_key": (START + r"(?:(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    "api_key": (START + r"(?:(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|(?:rzp_(?:live|test)|sb_secret|whsec)_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{30,}"
                 r"|github_pat_\w{30,}|glpat-[\w-]{20,}|xox[abeoprs]-[\w-]{10,}|AIza[\w-]{30,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|SG\.[\w-]{16,}\.[\w-]{16,}|GOCSPX-[\w-]{20,}|\d{8,10}:AA[\w-]{33})"),
     "token": (START + r"eyJ(?:(?!-eyJ)[\w-]){8,}\.[\w-]{8,}\.[\w-]*"    # a signed web token
               r"|(?P<keep>(?i:(?<![a-z0-9])authorization(?:[\\\"'\])]{1,4}\s{0,3},|[\\\"'\])]{0,4}\s{0,3}(?::|=>?))"

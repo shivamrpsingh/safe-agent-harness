@@ -56,12 +56,12 @@ ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
-                    r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
+                    r"|(?<![\w-])[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
                     r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d{1,5}:\d{1,5}(?:[\s;&|)`\"']|$))[^\s:\"']+:[^\s\"']+)"
                     r"|\bcookie\s*:\s*(?:(?:[^\"'\s=;]+;\s*)*[^\"'\s=;]+=(?:\"[^\"]*\"|[^\"'\s]*)\s*)+"
                     r"|\bpass(?:word|phrase|code)\s*(?:is|are|to|->|=>|:)\s+(?=\S*[\d!@#$%^&*])\S{6,}"
                     r"|(?<=[?&])(?:sig|signature|code|sas|key|auth)=[^\s&\"']+|\bhttps://(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[^\s\"']+"
-                    r"|[\w-]*key[\w-]*=\S+"
+                    r"|(?<![\w-])[\w-]*key[\w-]*=\S+"
                     r"|\b(?:mysql\w*|mariadb[\w-]*)\b[^|;&]{0,200}?\s(?-i:-p)(?!\d+:\d+(?:\s|$))[^\s-]\S*|\bdocker\s+login\b[^|;&]{0,200}?\s-p[ =]?\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)

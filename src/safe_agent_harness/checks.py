@@ -66,6 +66,13 @@ IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b", re.IGNORECASE | re.MULTILINE)
 TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in \d|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b", re.IGNORECASE | re.MULTILINE)
+# How a test program words its own result. Beside a clean total, other lines about failures are a log, a commit or a name.
+TOTAL_LINE = re.compile(r"(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ \t,]+(?:tests?|specs?|suites?|checks?|cases?|examples?|runs?|assertions?|passed|passing|fail(?:ed|ing|ures?)?|errors?|errored|skipped|problems?|crashed|broken|interrupted|timed out|flaky|deselected|x?failed)\b"
+                        r"|\d+[ \t]*(?:/|of)[ \t]*\d|(?:tests?|specs?|suites?|files|summary|total|results?|found|ran|executed|cancelled|fail(?:ed|ures?)?|errors?)\b)", re.IGNORECASE)
+SURE = re.compile(r"[ \t]*(?:(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS)|.*\bthreshold\b", re.IGNORECASE)
+# How a build says that it broke.
+BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |^\*\*\* .*\bError [1-9]"
+                   r"|\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
 TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|:\("
@@ -73,13 +80,13 @@ TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\
 NO_TROUBLE = re.compile(r"\b0 (?:(?:tests?|suites?) )?(?:fail(?:ed|ing|ures?)?|errors?)\b", re.IGNORECASE)
 PLAYED = re.compile(r"^[ \t]*\d+ passed \([\d.]+(?:ms|s|m|h)\)", re.MULTILINE)       # Playwright tells what failed on the lines above
 SKIPPED = re.compile(r"\b([1-9]\d*) skipped\b|\bskipped[=:] ?([1-9]\d*)", re.IGNORECASE)
-GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ |\(pass\) ).*$", re.MULTILINE)      # one test that passed: its name may hold any words
+GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ |\(pass\) ).*$|^\S+::.*\bPASSED\b.*$|^.*\bPASSED\b \S+::.*$", re.MULTILINE)      # one test that passed: its name may hold any words
 PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:tests?[ \t]+)?(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b|\bTests run: [1-9]\d*, Failures: 0, Errors: 0\b|\b[1-9]\d* examples?, 0 failures\b|^OK \([1-9]\d* tests?|\b[1-9]\d* tests?, 0 failures\b|\bPassed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]", re.MULTILINE)
 GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
 SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
 COUNTS = re.compile(r"\b(\d{1,7})\s*(?:/|of|out of)\s*(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|pass|ok|succeeded)\b|\b(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|succeeded)\s+(?:out\s+)?of\s+(\d{1,7})\b", re.IGNORECASE)     # "8 of 10 passed"
 NONE_RAN = re.compile(r"\bno tests? (?:ran|found|to run|files|files found)\b|\b(?:collected|ran|running) 0 (?:items|tests)\b|\b0 (?:passed|passing|tests)\b|\btests 0\b|\bis up to date\.|\bnothing to be done for\b|\b\d+ (?:skipped|deselected)\b"
-                      r"|\btests are skipped\b|\bno examples found\b|\b0 examples\b|\bno tests executed\b|\bexecuted 0 tests\b|^> (?:echo|true|exit 0)\b[^&|;\n]*$", re.IGNORECASE | re.MULTILINE)
+                      r"|\btests are skipped\b|\bno examples found\b|\b0 examples\b|\bno tests executed\b|\bexecuted 0 tests\b|^> (?:echo|true|exit 0)\b[^&|;\n]*(?:&& ?(?:exit 0|true)[ \t]*)?$", re.IGNORECASE | re.MULTILINE)
 GIT_SPOKE = re.compile(r"^(?:To \S+$| ! \[|error: (?:failed to push|src refspec)|fatal: |remote: |On branch |nothing to commit|Everything up-to-date|\[[\w./-]+ (?:\(root-commit\) )?[0-9a-f]{7,}\])", re.MULTILINE)
 IDLE = re.compile(r":test (?:NO-SOURCE|SKIPPED)\b")                             # what Gradle says of a module with no tests
 DID = re.compile(r"^> Task \S*:test(?: UP-TO-DATE| FROM-CACHE)?[ \t]*$", re.MULTILINE)
@@ -91,7 +98,9 @@ BAD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"
 BAD_START = re.compile(r"\W*(?:false|failed|failure|\w*error|red(?=\W*\Z))\b(?![\"']?\s*[:=]\s*(?:0\b|null|none|false|[\"'\[{]\s*[\"'\]}]))", re.IGNORECASE)
 GOOD_RESULT = re.compile(r"[\"']?\b(?:exit[_ ]?(?:code|status)|return_?code)\b[\"']?\s*[:= ]\s*0\b|[\"'](?:passed|ok|success|succeeded)[\"']\s*:\s*(?:true|[1-9])"
                          r"|\A\W*(?:ok|true|pass(?:ed)?|success|succeeded|green|all (?:\w+ )?(?:tests|checks) pass(?:ed)?)\W*\Z", re.IGNORECASE)
-CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)        # a tool of your own that is a check
+# A tool of your own that is a check: run_tests, npm_test, lint, build_project. Not verify_customer, build_report or book_test_drive.
+CHECK_TOOL = re.compile(r"(?:^|__)(?:(?:run|execute|exec|do|npm|yarn|pnpm|go|cargo|make|all|the|unit|e2e|integration|project|smoke|regression|backend|frontend|api|web|ui)_?)*"
+                        r"(?:tests?|pytest|jest|vitest|lint(?:er)?|type_?check(?:er)?|build|verify|checks?)(?:_?(?:suites?|runner|run|all|code|project|app|repo|files?|changes?|unit|e2e))*$", re.IGNORECASE)
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
 BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
@@ -434,8 +443,18 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
         maybe_some = " ".join(doubt) if tests and not only else ""
         out.append({"name": name, "folder": folder, "tests": tests, "part": tests and bool(only or maybe_some or IN_TESTS.search(folder + "/")),
                     "only": (only or maybe_some)[:120], **({"doubt": True} if maybe_some else {}), "_out": p.out, "_after": after, "_own": own and not ignores, "_sifted": sifted, "_tail": tail, "_next": line[n + 1].words[:1] if after[0] == "&&" and n + 1 < len(line) else [], "_soft": "--if-present" in words,
+                    "_asks": n + 1 < len(line) and (after[0] == ";" and any("$?" in w for w in line[n + 1].words) or bool(piped) and len(line) > n + len(piped) + 1
+                                                    and any(re.search(r"PIPESTATUS\[0\]|pipestatus\[1\]", w) for w in line[n + len(piped) + 1].words)),
                     "_fixes": any(FIXES.match(w) for w in words), "_at": n})
     return out
+
+
+def _bad(words: re.Pattern, text: str, clean: bool) -> re.Match | None:
+    """Where this output says that something failed."""
+    for m in words.finditer(text):
+        if not clean or SURE.match(m[0]) or TOTAL_LINE.match(text, text.rfind("\n", 0, m.start()) + 1):
+            return m
+    return None
 
 
 def _hides(c: dict, text: str) -> bool:
@@ -500,7 +519,8 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     of_tests = [c for c in found if c["tests"]]
     # Totals that a cut-off output may leave alone: vitest and jest say on another line that a whole file failed.
     cut = re.search(r"^[ \t]*Tests:?[ \t].{0,200}?\b\d{1,9} passed", text, re.MULTILINE) and not re.search(r"Test (?:Files|Suites)\b", text)
-    good, bad, tests_bad = PASSED.search(text), FAILED.search(text), TESTS_FAILED.search(text)
+    good, plain = PASSED.search(text), GO_PASSED.sub("ok", text)       # shop/errors 1.2s is a package, not an error
+    bad, tests_bad = (_bad(words, plain, bool(good)) for words in (FAILED, TESTS_FAILED))
     bad = bad or not good and TRACEBACK.search(text)
     first = good or GO_PASSED.search(text) or DID.search(text)      # what stands above the first total is about something else
     after = text[first.start() if first else 0:]
@@ -509,9 +529,9 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     trouble, played = TROUBLE.search(NO_TROUBLE.sub("", after)), PLAYED.search(text)
     none = NONE_RAN.search(text) or IDLE.search(text) and not DID.search(text)
     if of_tests and len(of_tests) < len(found):           # a lint beside the tests does not answer for them
-        other_bad = FAILED.search(TESTS_FAILED.sub("", text))
+        other_bad = FAILED.search(TESTS_FAILED.sub("", plain))
     else:
-        other_bad = bad
+        other_bad = bad or not of_tests and BROKE.search(text)
     out = []
     for c in found:
         go = c["name"].startswith("go ")
@@ -523,8 +543,14 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
             passed_words = None         # the last package passed, and what the ones above it said is cut off
         alone = len(of_tests) == 1 if c["tests"] else len(found) == 1       # whose words they are is known
         beside = False
+        exit_told = re.search(r"(?<!\d)(\d{1,3})\D{0,3}\Z", text) if c["_asks"] and len(found) == 1 and not c["tests"] else None
         if unknown:
             state = ""
+        elif not c["tests"] and not c["_soft"] and first and any(
+                o["tests"] and o["_at"] > c["_at"] and all(a == "&&" for a in c["_after"][:o["_at"] - c["_at"]]) for o in found):
+            state = "passed"            # lint && tests: the tests ran, so the lint before them ended well
+        elif exit_told:
+            state = "failed" if int(exit_told[1]) else "passed"
         elif c["_own"] and not error:
             empty = none and not good and not (go and GO_PASSED.search(text)) \
                 or c["name"].startswith("dotnet") and not re.search(r"\bPassed[!:]|\bTotal(?: tests)?: [1-9]|\bsucceeded\b", text, re.IGNORECASE)

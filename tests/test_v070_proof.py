@@ -121,7 +121,7 @@ GREEN = {
     "the push after it failed": [("pytest -q && git push", "9 passed\nremote: denied", True)],
     "the project's script settles its tool": [("npx jest cart", "1 failed", True), ("npm test", "9 passed")],
     "a run at the root settles a folder": [("cd pkg && pytest -q", "1 failed", True), ("pytest -q", "9 passed")],
-    "a cd in brackets ends with them": [("(cd web && npm run lint); pytest -q | tail -1", "9 passed")],
+    "a cd in brackets ends with them": [("(cd web && npm run lint) && pytest -q | tail -1", "9 passed")],
     "a test named after failures": [("npx vitest run", "\u2713 retries after 2 failures\nTest Files  1 passed\nTests  9 passed")],
     "with a time limit": [("go test -timeout 60s ./...", "ok  \tx\t0.1s")],
     "behind env": [("env CI=1 pytest -q", "9 passed")],
@@ -189,7 +189,9 @@ def test_a_failure_in_a_copy_or_in_the_style_is_not_a_failed_test(shop):
     ok = step(2, "a", "Bash", answer(3, "a", "12 passed"), command="pytest -q")
     for n, command in enumerate(("cd /tmp/old && pytest -q", "T=/tmp; cd $T/old && pytest -q", "cd $TMPDIR/old && pytest -q", 'D=$(mktemp -d); cd "$D" && pytest -q', "npm --prefix /tmp/x test")):
         c, _ = shop(*ok, *step(10 + 2 * n, f"c{n}", "Bash", answer(11 + 2 * n, f"c{n}", "3 failed, 9 passed", True), command=command))
-        assert (c["verdict"], len(c["checks"])) == ("Checks passed", 1), command
+        assert (c["level"], c["verdict"], len(c["checks"])) == ("warn", "Tests passed, but not in a temporary folder", 1), command
+    c, _ = shop(*step(28, "z", "Bash", answer(29, "z", "12 passed"), command="pytest -q"))
+    assert (c["verdict"], len(c["checks"])) == ("Checks passed", 1)         # a try-out that failed before the tests passed is over
     c, _ = shop(*step(30, "r", "Bash", answer(31, "r", "Found 3 errors.", True), command="ruff check ."))
     assert (c["level"], c["verdict"]) == ("warn", "Tests passed, but a lint check did not") and "❌ `ruff check`" in c["markdown"]
     c, _ = shop(*step(32, "t", "Bash", answer(33, "t", "error TS2322", True), command="npx tsc --noEmit"))

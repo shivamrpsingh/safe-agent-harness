@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from safe_agent_harness import (Budget, CostBudget, EvalCase, FailureLog, FakeModel, Harness, MemorySink, NotExecuted, OllamaClient, OpenAIClient,
                                 OutputRejected, OutputValidator, Risk, Tool, ToolRegistry, ToolResult, Tracer,
-                                TransientError, Verdict, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox)
+                                TransientError, Verdict, allow_all, cli_approver, policy_approver, run_evals, run_in_sandbox, tool)
 from safe_agent_harness.approvers import ApprovalRequest
 from safe_agent_harness.audit import hosts
 from safe_agent_harness.checks import checks, judged, last_words, said
@@ -579,6 +579,7 @@ def test_what_an_eval_check_may_return():
         assert run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: back)], threshold=0).pass_rate == passed, back
     assert hosts(NS(name="gpt-oss:120b-cloud", client=NS(base_url="http://localhost:11434/v1"))) == ["ollama.com"]
     assert hosts(NS(name="x", host="unix:///var/run/model.sock")) == [] and hosts(NS(name="gpt-oss:120b-cloud", host="http://host.docker.internal:11434")) == ["host.docker.internal", "ollama.com"]
+    assert hosts(OllamaClient("gpt-oss:120b-CLOUD")) == ["ollama.com"]
     assert hosts(NS(name="support-cloud", client=NS(base_url="http://llm.internal:8000/v1"))) == ["llm.internal"]
 
 
@@ -674,6 +675,11 @@ def test_a_tool_written_with_yield_is_refused_and_a_failed_one_is_not_called_fin
     for f in (pages, type("Pages", (), {"__call__": lambda self, a: None} | {"__call__": pages})()):
         with pytest.raises(TypeError, match="yield"):
             Tool("pages", "Read.", Amount, f, Risk.READ)
+    with pytest.raises(TypeError, match="yield"):
+        @tool
+        def typed(amount: float):
+            "Pay."
+            yield "paid"
 
     def broken(a):
         raise ValueError("bad page")
@@ -703,6 +709,40 @@ def test_a_key_that_another_action_holds_does_not_answer_for_the_new_one():
     assert left(key("k1", amount=5), key("k1", amount=5.0)) == [] and paid == [5]             # the same amount, written in another way
     tools[0].reconcile = bank()
     assert left(key("k1", amount=5), key("k1", amount=7)) == ['pay {"amount": 7}: its key was used before, so it was not sent'] and paid == [5]     # looked up as it was sent
+
+
+def test_a_later_job_with_an_old_key_says_that_it_paid_nothing():
+    ran, january = [], ("pay", {"amount": 900, "idempotency_key": "rent"})
+    agent = Harness([FakeModel([january, january, "January is paid.", january, "February is paid."])], ToolRegistry([pay(ran)]), approver=allow_all)
+    first = agent.run("u", "jan", "pay the rent", structured=True)
+    assert first.unresolved == [] and len(ran) == 1             # asked twice in one job: a repeat, and nothing is open
+    later = agent.run("u", "feb", "pay the rent", structured=True)
+    assert len(ran) == 1 and "was not sent" in later.unresolved[0]
+
+
+def test_two_helpers_of_one_lead_repeat_a_payment_without_an_alarm():
+    ran, call = [], ("pay", {"amount": 5, "idempotency_key": "k"})
+    helper = Harness([FakeModel([call, "paid", call, "paid"])], ToolRegistry([pay(ran)]), approver=allow_all)
+    r = Harness([FakeModel([("cashier", {"task": "pay"}), ("cashier", {"task": "pay again"}), "done"])], ToolRegistry([helper.as_tool("cashier", "Pays.")])).run("u", "s", "t", structured=True)
+    assert len(ran) == 1 and r.unresolved == []
+
+
+def test_a_crash_in_the_payment_of_a_helper_is_not_forgotten_by_a_new_run(tmp_path):
+    class Crash(BaseException):
+        pass
+    ran, file = [], tmp_path / "job.json"
+
+    def crash(a):
+        ran.append(a)
+        raise Crash
+
+    def lead():
+        helper = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k"}), "paid"])], ToolRegistry([Tool("pay", "Pay.", Amount, crash, Risk.IRREVERSIBLE)]), approver=allow_all)
+        return Harness([FakeModel([("cashier", {"task": "pay"}), "done"])], ToolRegistry([helper.as_tool("cashier", "Pays.")]))
+    with pytest.raises(Crash):
+        lead().run("u", "s", "t", checkpoint=file)
+    again = lead().run("u", "s", "t", checkpoint=file, structured=True)
+    assert len(ran) == 1 and again.unresolved == ["cashier: outcome unknown"]
 
 
 def _raise(e):
@@ -748,6 +788,69 @@ def test_the_exit_wins_over_a_clean_total_and_what_comes_after_the_tests_does_no
     (folder / "package.json").write_text(json.dumps({"scripts": {"test": "mocha -r ts-node/register", "test:all": "npm run test --workspaces"}}))
     assert one("npm test | tail -4", "12 passing", where=str(folder)) == "passed" and one("npm run test:all | tail -4", last, where=str(folder)) == ""
     assert not checks("cargo nextest list") and not checks("TEST_DATABASE_URL=x npm test")[0]["part"] and not checks("dotnet test Shop.sln")[0]["part"]
+
+
+JEST = "Test Suites: 3 passed, 3 total\nTests:       20 passed, 20 total\n"
+
+
+@pytest.mark.parametrize("command,text,state", [
+    ("pytest -q 2>&1 | tail -3 && git log --oneline -1", "20 passed in 0.5s\nabc1234 Fix 3 failing tests", "passed"),
+    ("npx vitest run 2>&1 | tail -30", "stdout | sync.test.ts\nSync finished: 8 sent, 2 failed\n\n Test Files  4 passed (4)\n      Tests  20 passed (20)", "passed"),
+    ("pytest -v 2>&1 | tail -5", "tests/test_a.py::test_x[3 failures] PASSED\n==== 20 passed in 0.5s ====", "passed"),
+    ("go test ./... 2>&1 | tail", "ok  \tshop/cart\t0.004s\nok  \tshop/errors\t1.204s", "passed"),
+    # and what must stay red, whoever writes in front of it
+    ("npx vitest run 2>&1 | tail", " Test Files  1 failed | 3 passed (4)\n      Tests  20 passed (20)", "failed"),
+    ("pnpm -r test 2>&1 | tail", "packages/a test:       Tests  1 failed | 9 passed (10)\npackages/b test:       Tests  9 passed (9)", "failed"),
+    ("docker compose exec web pytest | tail", "web-1  | 1 failed, 9 passed", "failed"),
+    ("npm test 2>&1 | tail", "  18 passing (1s)\n  2 failing", "failed"),
+    ("npm test 2>&1 | tail", "Cart: 1 of 3 failed (33%)\n  18 passing (1s)", "failed"),
+    ("npm test", "> shop@1.0.0 test\n> echo \"Error: no test specified\" && exit 0\n\nError: no test specified", ""),
+    ("npm run build 2>&1 | tail -8", "Failed to compile.\n\n./src/a.ts:3:1", "failed"),
+    ("npm run build 2>&1 | tail -8", "error during build:\nCould not resolve './x'", "failed"),
+    ("npm run build; echo \"exit: $?\"", "compiled\nexit: 0", "passed"),
+    ("npx tsc --noEmit; echo \"exit: $?\"", "exit: 2", "failed"),
+    ("npm run lint && npm test 2>&1 | tail", JEST, "passed"),
+    ("npm run lint; npm test 2>&1 | tail", JEST, ""),
+])
+def test_only_the_words_of_the_program_decide(command, text, state):
+    assert one(command, text) == state
+
+
+def cart(*steps):
+    """The card of a made-up task: a file is changed, then each (command, what it printed, whether it failed); None is one more change."""
+    events, t = [{"event": "run_start", "trace_id": "r", "ts": 0, "task": "Fix it", "cwd": "/p"}], 0
+    for n, step in enumerate([None, *steps]):
+        call = {"trace_id": "r", "call_id": str(n), "tool": "Edit" if step is None else "Bash"}
+        done = {"files": ["/p/cart.py"]} if step is None else {"checks": judged(checks(step[0], "/p"), {"content": step[1], "is_error": step[2:] == (True,)})}
+        events += [call | {"event": "tool_call", "ts": t + 1, "args": {}}, call | {"event": "tool_result", "ts": t + 2, "status": "ok", **done}]
+        t += 2
+    return card(events + [{"event": "run_end", "trace_id": "r", "ts": t + 1, "status": "ok"}], "r")
+
+
+def test_an_old_failure_is_settled_or_told_as_old():
+    bad, good = ("error: could not compile\n1 failed", True), JEST
+    for first, then in (("cargo check", "cargo test"), ("mvn test", "mvn verify"), ("./gradlew test", "./gradlew build"), ("npx tsc --noEmit", "npm run typecheck && npm test")):
+        c = cart((first, *bad), None, (then, good))
+        assert c["level"] == "good", (first, c["verdict"])
+    assert cart(("npm test", *bad), None, ("npx jest", good))["verdict"] == "Checks failed, then files changed"          # jest is not all of npm test
+    assert cart(("npm test", *bad))["verdict"] == "Checks failed" and cart(("mvn verify", *bad), None, ("mvn test", good))["level"] == "warn"
+    assert cart(("npm test", good), ("npx tsc --noEmit | tail", ""))["verdict"] == "Tests passed, but another result was not shown"
+    assert cart(("npm test", good), ("cd /tmp/copy && npm test", "2 failed", True))["open"] == ["The last tests in a temporary folder failed: /tmp/copy"]
+
+
+def test_a_tool_of_the_business_is_not_a_test():
+    from safe_agent_harness.checks import CHECK_TOOL
+    for name in ("run_tests", "test", "pytest", "runTests", "mcp__ide__run_unit_tests", "npm_test", "lint", "typecheck", "type_check", "build", "build_project", "verify", "test_runner", "backend_tests"):
+        assert CHECK_TOOL.search(name), name
+    for name in ("verify_customer", "build_report", "build_invoice", "book_test_drive", "order_blood_test", "latest", "check_balance", "verify_address"):
+        assert not CHECK_TOOL.search(name), name
+
+
+def test_long_unbroken_text_is_masked_quickly():
+    began = time.time()
+    _clean("aZ9kQ" * 1600 + " my_token=abc", 160)
+    assert time.time() - began < .5 and "abc" not in _clean("my_token=abc", 160) and "hidden" not in _clean("--db-key=hidden", 160)
+    assert "9f8e" not in redact("rzp_live_9f8e7d6c5b4a32")[0]
 
 
 def test_other_ways_to_change_a_file_and_to_hide_one():

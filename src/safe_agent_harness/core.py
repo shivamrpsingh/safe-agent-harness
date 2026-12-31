@@ -42,6 +42,7 @@ log = logging.getLogger("safe_agent_harness")
 _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", default="")
 # The budgets of the runs that are open here, outermost first: a wait in one is a wait for all that called it.
 _CHARGING = threading.Lock()
+_JOB: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_job", default="")         # the run that started it all: a lead's, also in its workers
 _KEYS: contextvars.ContextVar[Any] = contextvars.ContextVar("sarathi_keys", default=None)       # those of the run that called this one
 _ASKER: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_asker", default="")
 # whether the agent that called this one had read text from outside
@@ -687,12 +688,7 @@ class Tool:
 
     def __post_init__(self) -> None:
         for f in filter(None, (self.fn, self.reconcile)):
-            if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
-                raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
-                                "function, for example one that calls asyncio.run")
-            if any(map(inspect.isgeneratorfunction, (f, getattr(f, "__call__", None)))):
-                raise TypeError(f"tool '{self.name}': nothing in a function with `yield` runs until someone reads it. "
-                                "Return the whole result")
+            _runs(self.name, f)
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -751,6 +747,16 @@ def _model_from_signature(fn: Callable) -> type[BaseModel]:
     return create_model(title, __config__=ConfigDict(extra="forbid"), **fields)
 
 
+def _runs(name: str, f: Callable) -> None:
+    """Refuse a function that does nothing when it is called."""
+    if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
+        raise TypeError(f"tool '{name}': an async function would never be awaited here. Write a plain "
+                        "function, for example one that calls asyncio.run")
+    if any(map(inspect.isgeneratorfunction, (f, getattr(f, "__call__", None)))):
+        raise TypeError(f"tool '{name}': nothing in a function with `yield` runs until someone reads it. "
+                        "Return the whole result")
+
+
 def tool(name: str | Callable | None = None, description: str | None = None,
          args_model: type[BaseModel] | None = None, *,
          risk: Risk = Risk.READ, fallback: str | None = None,
@@ -780,6 +786,7 @@ def tool(name: str | Callable | None = None, description: str | None = None,
         if args_model is not None:
             return Tool(tool_name, text, args_model, fn, risk, fallback, untrusted_output,
                         dollars, gpu_minutes, reconcile, undo, tuple(envs))
+        _runs(tool_name, fn)
         model = _model_from_signature(fn)
 
         def call(args: BaseModel) -> Any:
@@ -1062,7 +1069,7 @@ class _Keys:
     seen: set[str] = field(default_factory=set)                 # confirmed
     submitted: dict[str, dict] = field(default_factory=dict)    # sent, not confirmed
     held: dict[str, Any] = field(default_factory=dict)          # the run that is acting on it now
-    did: dict[str, str] = field(default_factory=dict)           # what a confirmed key was used for, in this process
+    did: dict[str, tuple[str, str]] = field(default_factory=dict)       # the job that used a confirmed key, and for what, in this process
 
     def take(self, saved: dict, *owners: str) -> None:
         """What a checkpoint knows of this customer, also when another process wrote it."""
@@ -1107,6 +1114,7 @@ class _Run:
     told: str = ""                       # resume(note=), given once the step in flight is done
     keys: _Keys = field(default_factory=_Keys)
     asker: str = ""                      # who the work is for: the user, also inside a worker
+    job: str = ""                        # the run that started it all: its own, or that of the lead
     system: str = ""                     # the system prompt, fixed when the run starts
     notes: str = ""                      # the notes inside it
 
@@ -1557,7 +1565,8 @@ class Harness:
         if key:
             run.keys.submitted.pop(key, None)
             run.keys.seen.add(key)
-            run.keys.did[key] = same = self._label(t.name, _keyless(raw_args))
+            same = self._label(t.name, _keyless(raw_args))
+            run.keys.did[key] = (run.job, same)
             run.unresolved = [u for u in run.unresolved if u not in (same + NOT_DONE, same + USED)]    # refused, then sent as it should be
         if CHECK_TOOL.search(t.name) and "check" not in meta:      # judged on all of it: the trace keeps only the start
             meta["check"] = judge_result(result[-200_000:], meta.get("status"), len(result) > 200_000)
@@ -1659,7 +1668,8 @@ class Harness:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="duplicate")
                 text = (DUPLICATE + ": an action with this key was already done for this "
                         "user, so this one did not run. Only for a different action, send a key of its own")
-                if run.keys.did.get(key) not in [self._label(n, _keyless(raw_args)) for n in (name, t.fallback) if n]:
+                # the same call in the same job is a repeat; in a later one it may be the rent of the next month
+                if run.keys.did.get(key) not in [(run.job, self._label(n, _keyless(raw_args))) for n in (name, t.fallback) if n]:
                     return no(text, USED)
                 done = self._label(name, _keyless(raw_args)) + USED     # it was going in another run, and is done now
                 run.unresolved = [u for u in run.unresolved if u != done]
@@ -1839,17 +1849,17 @@ class Harness:
             "stop_reason": stop_reason,
         }
 
-    @staticmethod
-    def _left_open(path: Path | None, user_id: str, session_id: str, keys: _Keys) -> str:
+    def _left_open(self, path: Path | None, user_id: str, session_id: str, keys: _Keys) -> str:
         """The irreversible action that the run saved here had sent, and never saw confirmed. What this file
         knows of the customer's keys is taken over, so that a job that is given twice does not pay twice."""
         try:
             state = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
             keys.take(state, *{user_id, session_id})        # as in `resume`
             going = (state.get("step") or {}).get("going")          # then a helper of it may have sent the action
+            at = self.tools.get(str(going["tool"])) if going else None
             return "" if state.get("status") == "ok" else next((
                 str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
-                if going or c.get("run") in (None, state.get("trace_id"))), "")
+                if going or c.get("run") in (None, state.get("trace_id"))), at.name if at and at.worker is not None else "")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return ""                   # not a checkpoint of ours
 
@@ -2037,6 +2047,7 @@ class Harness:
         held = _KEYS.set(_KEYS.get())
         asked = _ASKER.set(asker or user_id)
         opened = _OPEN.set(_OPEN.get())
+        job = _JOB.set(_JOB.get())
         try:
             return self._loop(user_id, session_id, task, checkpoint, resumed,
                               keys if keys is not None else self._keys.setdefault(user_id, _Keys()))
@@ -2045,6 +2056,7 @@ class Harness:
             _KEYS.reset(held)
             _ASKER.reset(asked)
             _OPEN.reset(opened)
+            _JOB.reset(job)
 
     def _loop(self, user_id: str, session_id: str, task: str,
               checkpoint: Path | None, resumed: dict | None, keys: _Keys) -> RunResult:
@@ -2106,6 +2118,8 @@ class Harness:
 
         trace_id, budget = run.trace_id, run.budget
         _CURRENT.set(trace_id)
+        run.job = _JOB.get() or trace_id
+        _JOB.set(run.job)
         _KEYS.set(run.keys)
         _OPEN.set((*_OPEN.get(), budget))
         try:
