@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import ASKS, asked
-from .checks import REFUSED, checks, doubtful, judged, last_words, outward, paths_removed, test_like, told
+from .checks import REFUSED, _text, checks, doubtful, judged, last_words, outward, paths_removed, test_like, told
 from .guards import redact
 from .proof import CODE_FILE, LEFTOVERS, TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
 
@@ -304,7 +304,8 @@ class Session:
                                      and not BUILT.search(n.removeprefix(where + "/"))
                                      and SOURCE.search(n.removeprefix(where + "/")))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
-                        gone += [_clean(os.path.join(where, n), 160) for n in re.findall(r"^rm '(.+)'$", _prompt(b.get("content")), re.MULTILINE)]      # git rm says what it deleted
+                        if not gone and re.search(GIT + r"rm\s(?![^;&|\n]*(?:-n|--dry-run|--cached)\b)", did):      # it says what it deleted, from the top of the repository
+                            gone = [_clean(os.path.join(where, n), 160) for n in re.findall(r"^rm '(.+)'$", _text(b), re.MULTILINE)]
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):

@@ -144,7 +144,7 @@ GREEN = {
     "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
     "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True), ("grep -r cart src && rm *.py", "", True)],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
-    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("git rm -r --cached node_modules && rm -rf scratch", ""), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
+    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("git rm -r -n cart", "rm 'cart/a.py'"), ("cat clean.log", "rm 'cart/a.py'"), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
 }
 
