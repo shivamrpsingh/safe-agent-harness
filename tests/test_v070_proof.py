@@ -482,3 +482,9 @@ def test_a_tool_that_changes_no_file_leaves_a_good_card_good(tool, args):
                                         ("save_thing", {"to": "src/app.ts"}), ("write_text", {"destination": "Makefile"})])
 def test_an_edit_is_noticed_whatever_the_tool_is_called(tool, args):
     assert _task(*_ran("edit_file", path="b.py"), *_ran("run_tests"), *_ran(tool, **args))["level"] == "warn"
+
+
+def test_a_deletion_is_named_in_the_folder_it_ran_in():
+    from safe_agent_harness.checks import paths_removed
+    assert paths_removed("cd web && rm a.ts && cd .. && rm b.py") == ["web/a.ts", "b.py"]
+    assert paths_removed("cd tests && mv helpers.py fixtures.py") == [] and paths_removed("rm ./a.py") == ["./a.py"]

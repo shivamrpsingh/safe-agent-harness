@@ -1818,7 +1818,7 @@ class Harness:
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
         run.unresolved = self._still_open(run)
         for call in (run.calls or [])[max(len(run.results) + bool(run.going), run.at + 1):]:       # asked for in the same reply, and never begun
-            sent = isinstance(call["input"], dict) and call["input"].get("idempotency_key") in run.keys.submitted      # before a crash: that one is unknown
+            sent = isinstance(call["input"], dict) and str(call["input"].get("idempotency_key")) in run.keys.submitted      # before a crash: that one is unknown
             if (t := self.tools.get(call["name"])) and t.risk is Risk.IRREVERSIBLE and not sent:
                 run.note(self._label(t.name, _keyless(call["input"])) + NOT_DONE)
         if run.began:                   # with what it spent and what it left open

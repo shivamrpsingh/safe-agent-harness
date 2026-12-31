@@ -661,11 +661,11 @@ def paths_removed(command: str) -> list[str]:
             at = os.path.join(at, words[1]) if len(words) == 2 and words[1] != "-" else ""
             continue
         words = words[1:] if words[:1] == ["git"] else words
-        names = [w for w in words[1:] if not w.startswith("-")]
+        names = [os.path.normpath(os.path.join(at, w)) if at else w for w in words[1:] if not w.startswith("-")]
         if words[:1] == ["rm"]:
-            out += [os.path.join(at, n) for n in names]
+            out += names
         elif words[:1] == ["mv"] and len(names) > 1 and not re.search(r"(?:^|/)(?:tests?|specs?|__tests__)(?:/|$)|(?:^|/)test_|[._-](?:test|spec)\.", names[-1]):
-            out += [os.path.join(at, n) for n in names[:-1]]
+            out += names[:-1]
     return out
 
 

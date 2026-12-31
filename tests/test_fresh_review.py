@@ -820,7 +820,7 @@ def test_what_a_tool_of_your_own_returns_is_read_word_for_word(text, state):
 def test_a_stopped_run_names_the_payments_it_never_reached(tmp_path, monkeypatch):
     ran = []
     off = Tool("off", "Off.", Title, lambda a: monkeypatch.setenv("AGENT_KILL_SWITCH", "1") or "ok", Risk.WRITE)
-    h = Harness([FakeModel([[("off", {"title": "x"}), ("pay", {"amount": 5, "idempotency_key": "a"}), ("pay", {"amount": 6, "idempotency_key": "b"})], "Both paid."])],
+    h = Harness([FakeModel([[("off", {"title": "x"}), ("pay", {"amount": 5, "idempotency_key": "a"}), ("pay", {"amount": 6, "idempotency_key": "b"}), ("off", {"idempotency_key": ["x"]})], "Both paid."])],
                 ToolRegistry([off, pay(ran)]), approver=lambda *a: True)
     r = h.run("u", "s", "pay both", checkpoint=tmp_path / "c.json", structured=True)
     assert not ran and r.stop_reason == "disabled" and [u.count("did not happen") for u in r.unresolved] == [1, 1], r
@@ -1009,7 +1009,7 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
                          ("call +91 98765 43210", "43210"), ("GOCSPX-abcdefghij_klmnopqrstu", "klmno"), ("npm_" + "a1" * 18, "a1a1"), ("SG.abcdefghijklmnop12.abcdefghijklmnop12", "mnop")):
         assert hidden not in _clean(text, 200), text
     assert "98765" not in redact(json.dumps("Call:\n+91 98765 43210"))[0] and "9876" not in redact("+919876543210")[0] and "123456" not in redact("Call +447911 123456")[0]
-    for text in ("redis-cli -h db -a hunter2 ping", "sshpass -p hunter2 ssh a@b", "sshpass -phunter2 ssh a@b", "aws configure set aws_secret_access_key hunter2", "https://api.telegram.org/bot123456789:hunter2" + "A" * 30):
+    for text in ("redis-cli -h db -a hunter2 ping", "sshpass -p hunter2 ssh a@b", "sshpass -phunter2 ssh a@b", "aws configure set aws_secret_access_key hunter2", "aws --profile x configure set --profile y aws_secret_access_key hunter2", "sshpass -p 'two hunter2' ssh a@b", 'redis-cli -a "two hunter2" ping', "https://api.telegram.org/bot123456789:hunter2" + "A" * 30):
         assert "hunter2" not in _clean(text, 200), text
     assert _clean("redis-cli -h db ping", 99) == "redis-cli -h db ping" and _clean("aws configure set region eu-west-1", 99) == "aws configure set region eu-west-1"
     assert "12345" not in _clean("mysql -u root -p12345 shop", 99) and "3306" in _clean("mysql -h db -P3306 -u root", 99)
