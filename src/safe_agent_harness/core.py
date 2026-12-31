@@ -122,8 +122,8 @@ class Tracer:
             data = {k: v for k, v in data.items() if k not in ("args", "result", "answer")}
             if "tool" in data:
                 data.pop("error", None)     # a tool's error text can quote what it was given
-            if kind == "approval_denied":
-                data.pop("reason", None)
+            if kind in ("approval_denied", "tool_blocked"):
+                data.pop("reason", None)    # a rule can quote it too
             if data.get("unresolved"):      # which tool and what kind, not what it was given
                 data["unresolved"] = [_which(str(u)) for u in data["unresolved"]]
             if "planned" in data:
@@ -139,7 +139,8 @@ class Tracer:
 def _which(open_item: str) -> str:
     """An open item without the arguments and the words of a tool that it may quote."""
     name = re.match(r"[\w-]+(?=:| \{)", open_item)
-    kind = next((k for k in (MAYBE, TWICE, "approval denied") if open_item.endswith(k)), "left something open")
+    kind = next((k for k in (TWICE, MAYBE, "approval denied", "outcome unknown", "the last call did not succeed")
+                 if k in open_item), "left something open")
     return f"{name[0] if name else 'the run'}: {kind}"
 
 
@@ -236,21 +237,24 @@ def _keep(value: Any, seen: dict | None = None) -> Any:
 
 
 class _Unused(str):
-    """Stands where the model sent a name that changes nothing. A person can print it, whole or
+    """Stands where the model sent a name that changes nothing, and for a computed field that
+    broke. A person can print it, whole or
     shortened; a rule that compares it raises. With the sent value there, a made-up
     `approved: true` would count. A rule that passes because a name is there at all trusts the
     model, whatever is shown."""
 
-    def __new__(cls, name: str):
-        self = super().__new__(cls, "(sent, but the tool does not take this)")
-        self.name = name
+    def __new__(cls, name: str, broke: str = ""):
+        self = super().__new__(cls, f"(could not be worked out: {broke})" if broke
+                               else "(sent, but the tool does not take this)")
+        self.name, self.broke = name, broke
         return self
 
     def __getnewargs__(self) -> tuple:
-        return (self.name,)
+        return self.name, self.broke
 
     def _decide(self, *_: Any) -> Any:
-        raise NotTaken(f"'{self.name}' is not an argument of this tool. Send the call again without it.")
+        raise NotTaken(f"'{self.name}' could not be worked out for this call ({self.broke})." if self.broke else
+                       f"'{self.name}' is not an argument of this tool. Send the call again without it.")
 
     __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __contains__ = _decide  # type: ignore[assignment]
     __bool__ = __len__ = __iter__ = __getitem__ = __hash__ = __int__ = __float__ = _decide  # type: ignore[assignment]
@@ -269,8 +273,8 @@ def _with_sent(view: Any, given: dict, model: type[BaseModel]) -> Any:
             for k, v in view.items():
                 # a value is shown under all its names, and was sent under one of them
                 name = k if k in given else None
-                if name is None and v and isinstance(v, (dict, list)):
-                    name = next((o for o in given if o in view and view[o] == v), None)
+                if name is None and isinstance(v, (dict, list)) and v:
+                    name = next((o for o in given if o in view and _same(view[o], v, v)), None)
                 out[k] = walk(v, given.get(name), (*path, name))
             if all(isinstance(k, str) for k in view):
                 left.extend((out, (*path, k), v) for k, v in given.items() if k not in view)
@@ -346,7 +350,9 @@ def _same(a: Any, whole: Any, again: Any) -> bool:
         return isinstance(a, dict) and a.keys() == whole.keys() and all(_same(a[k], whole[k], again[k]) for k in whole)
     if isinstance(whole, list) and isinstance(again, list) and len(whole) == len(again):
         return isinstance(a, list) and len(a) == len(whole) and all(map(_same, a, whole, again))
-    if whole != again:
+    if isinstance(whole, _Unused) or isinstance(a, _Unused):
+        return isinstance(whole, _Unused) and isinstance(a, _Unused)
+    if isinstance(again, _Unused) or whole != again:
         return repr(_Odd()) not in str(a)
     return type(a) is type(whole) and a == whole
 
@@ -378,16 +384,17 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
             try:
                 return getattr(value, n)
             except Exception as e:  # noqa: BLE001 - a computed field that breaks must not stop the call
-                return f"(could not be worked out: {type(e).__name__})"
+                return _Unused(n, type(e).__name__)
         real = {n: _will_run(read(n), plain, inside)
                 for n in (*(known if model else (f.name for f in fields(value))), *worked_out)}
         for name, info in known.items():
             for path in _names(info) if name in real else ():    # an InitVar is not kept
                 out = _put(out, path, real[name])
         out.update(real)
-        return to_jsonable_python(out, fallback=str) if plain else out
+        return out
     if isinstance(value, dict):
-        return {k: _will_run(v, plain, inside) for k, v in value.items()}
+        return {k if isinstance(k, str) or not plain else next(iter(to_jsonable_python({k: 0}, fallback=str))):
+                _will_run(v, plain, inside) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         shown = [_will_run(v, plain, inside) for v in value]
         if plain or isinstance(value, (list, deque)) or any(isinstance(v, BaseModel) for v in value):
@@ -400,7 +407,7 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
     if plain and isinstance(value, Decimal) and value.is_finite() and abs(value) < 10**15 \
             and Decimal(repr(float(value))) == value:
         return int(value) if value == int(value) else float(value)
-    return value
+    return to_jsonable_python(value, fallback=str) if plain and not isinstance(value, _Unused) else value
 
 
 MAYBE = "it may have happened: no answer came back"
@@ -1118,8 +1125,10 @@ class Harness:
         with _CHARGING:                         # helpers may run in several threads
             for b in {id(b): b for b in (run.budget, *_OPEN.get())}.values():
                 try:
-                    # `helper` only when it is one: a Budget of your own may not know the word
-                    b.charge(tokens, **kw, **({} if b is run.budget else {"helper": True}))
+                    # a Budget of your own may not know the word `helper`
+                    known = inspect.signature(b.charge).parameters
+                    helps = b is not run.budget and ("helper" in known or any(p.kind is p.VAR_KEYWORD for p in known.values()))
+                    b.charge(tokens, **kw, **({"helper": True} if helps else {}))
                 except BudgetExceeded as e:
                     over = over or e
         if over:

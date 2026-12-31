@@ -109,13 +109,17 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
         try:
             said = rule(args) if rule else False
             if isinstance(said, str):       # words are a no, as they are from an approver
-                why = said
+                why = f"the approval rule for {tool} returned text, and only True approves: {said}"
             elif said:
                 return True
         except NotTaken as e:
             why = str(e)
         except Exception as e:  # noqa: BLE001 - a broken rule escalates, never approves
-            why = f"the approval rule for {tool} broke ({type(e).__name__}: {str(e)[:150]})"
-        return ask(escalate, tool, args, request) or why or False
+            why = f"the approval rule for {tool} broke ({type(e).__name__})"    # its text can hold a password
+        said = ask(escalate, tool, args, request)
+        if said or not why:
+            return said
+        # after a person's no, do not suggest a way round it
+        return why if escalate is deny_all else f"Approval was refused, and {why.split('. Send')[0]}"
     approve.rules, approve.escalate = rules, escalate  # type: ignore[attr-defined]  # for the audit
     return approve
