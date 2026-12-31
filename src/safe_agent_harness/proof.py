@@ -265,6 +265,7 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
     guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
     switched = -1.0                         # when it last went to another branch
+    committed = put = -1.0                  # when edits were committed, and when they were left behind: stashed, or on the branch it went away from
     elsewhere: dict[str, tuple[str, int]] = {}      # a temporary folder -> how the tests came out there, and when
 
     def aside(path: str) -> bool:
@@ -339,8 +340,16 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
             guessed = guessed or bool(e.get("test_like"))
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
+            when, edit = began - .5 if e.get("early") else i, max(files.values(), default=-1)
+            committed = when if e.get("put") == "committed" else committed
+            if e.get("put") == "back":
+                put = -1.0
+            elif e.get("put") == "stashed" and edit > -1:
+                put = when
+            elif e.get("switched", 0) % 2 and -1 < edit < committed:       # the next one may go back
+                put = -1.0 if put > edit else when
             if e.get("switched"):               # to another branch: what passed there, with no edit there, is not about the edits before it
-                edit, passed = max(files.values(), default=-1), max((max(row["whole"], row["part"]) for row in checks.values()), default=-1)
+                passed = max((max(row["whole"], row["part"]) for row in checks.values()), default=-1)
                 here = bool(e.get("checks")) and not e.get("early")         # it checks first and switches then
                 if edit > -1 and (edit < switched < passed or here and (edit < switched or e["switched"] > 1)):
                     moved = i
@@ -386,10 +395,13 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
         old = bool(c["failed"]) and last > c["bad"]          # it failed, and nobody ran it again after the change that followed
         state = "stale" if old else "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
             "stale" if max(c["whole"], c["part"]) >= 0 else "unknown"
+        without = state in ("passed", "part") and c["tests"] and max(c["whole"], c["part"]) > put > max(code.values(), default=put)
+        if without:
+            state = "stale"
         if state == "passed" and c["tests"]:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
-                     "old": old, "says": "failed, then files changed again" if old else "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
+                     "old": old, "without": without, "says": "failed, then files changed again" if old else "passed, but these changes were stashed or on another branch" if without else "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
                      "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state] + (f", {c['skipped']} skipped" if state == "passed" and isinstance(c.get("skipped"), int) else ""),
                      "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
@@ -413,7 +425,7 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
     elif "unknown" in of_tests:
         verdict = "Not every result was shown" if len(of_tests) > 1 else "Result not shown"
     elif "stale" in of_tests:
-        verdict = "Changed since the tests passed"
+        verdict = "The tests ran without these changes" if all(r["without"] for r in rows if r["tests"] and r["state"] == "stale") else "Changed since the tests passed"
     elif "part" in of_tests:
         verdict = "Passed, but maybe not all the tests" if all(r["doubt"] for r in rows if r["tests"] and r["state"] == "part") else "Only part of the tests passed"
     elif weaker:

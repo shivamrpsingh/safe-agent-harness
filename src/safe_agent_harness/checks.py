@@ -65,30 +65,32 @@ TEMPORARY = re.compile(r"^(?:TMP|TEMP)(?:DIR)?$|_JOB_DIR$")
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]*[:=][ \t]*0\b|[ \t]+0\b(?![ \t]*[\w.]))(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found|occurred)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|^[ \t]*Errors[ \t]+[1-9]|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]*[:=][ \t]*0\b|[ \t]+0\b(?![ \t]*[\w.]))(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|^[ \t]*(?:Type )?Errors[ \t]+[1-9]|\b[1-9]\d* errors? occurred\b|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
 COLOUR = re.compile(r"\x1b\[[\d;]*[A-Za-z]")
 # How a test program words its own result. Beside a clean total, other lines about failures are a log, a commit or a name.
 TOTAL_LINE = re.compile(r"(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ \t,]+(?:tests?|specs?|suites?|checks?|cases?|examples?|runs?|assertions?|passed|passing|fail(?:ed|ing|ures?)?|errors?|errored|skipped|problems?|crashed|broken|interrupted|timed out|flaky|deselected|x?failed)\b"
-                        r"|\d+[ \t]*(?:/|of)[ \t]*\d|(?:tests?|specs?|suites?|files|summary|total|results?|found|ran|executed|cancelled|fail(?:ed|ures?)?|errors?)\b)", re.IGNORECASE)
-SURE = re.compile(r"[ \t]*(?:(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS|coverage failure)|.*\bthreshold\b", re.IGNORECASE)
+                        r"|\d+[ \t]*(?:/|of)[ \t]*\d|(?:tests?|specs?|suites?|files|summary|total|results?|found|ran|executed|cancelled|fail(?:ed|ures?)?|errors?(?!:[ \t]+\d+[ \t]+\w+[ \t]+[a-z]))\b)", re.IGNORECASE)       # Error: 3 failed payments, in a log
+SURE = re.compile(r"[ \t]*(?:(?:Type )?Errors[ \t]+[1-9]|(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS|coverage failure)|.*\bthreshold\b", re.IGNORECASE)
 # How a build says that it broke.
 BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |\bCode style issues found\b|^(?:\S*make\S*: )?\*\*\* .*\bError [1-9]"
                    r"|^(?![>$] )[^\n]*\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)       # not in the script that npm shows first
 VITE_BUILT = re.compile(r"^\u2713 built in [\d.]+m?s\s*\Z", re.MULTILINE)       # its last line, and only when all went well
 OWN_SCRIPT = re.compile(r"\bLifecycle script [`'\"]?([\w:.-]+)[`'\"]? failed")
+HEADER = re.compile(r"^[>$] \S", re.MULTILINE)       # npm, pnpm and Yarn show each script before they run it
 LATER = re.compile(r"\bcould not compile\b|\bfailed to compile\b|\berror during build\b|\bwould (?:be )?reformat|^Diff in \S|\bCode style issues found\b|\berror TS\d|\b\d+ problems? \(|\b\d+ errors?, \d+ warnings?\b|\bFound \d+ errors?\b|^\d+ issues?:", re.IGNORECASE | re.MULTILINE)       # what no test program says
 SCRIPT = re.compile(r"^> \S+@\S+ \S[^\n]*\n> .*$|^\$ .*$", re.MULTILINE)            # what npm, Yarn and Bun show first: the script itself
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
-TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|:\("
+TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|\bdid(?: not|n't) pass\b|\bSegmentation fault\b|^worker '[^'\n]+' crashed\b|:\("
                      r"|\bELIFECYCLE\b|\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)
+ODD = re.compile(r"\b[1-9]\d*(?: \w+){0,2} (?:errors?|failing|regressions?|KO)\b|^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|\bdid(?: not|n't) pass\b|\bSegmentation fault\b|\bcommand not found\b|^worker '[^'\n]+' crashed\b", re.IGNORECASE | re.MULTILINE)      # beside the clean total of a tool of your own
 NO_TROUBLE = re.compile(r"\b0 (?:(?:tests?|suites?) )?(?:fail(?:ed|ing|ures?)?|errors?)\b", re.IGNORECASE)
 PLAYED = re.compile(r"^[ \t]*\d+ passed \([\d.]+(?:ms|s|m|h)\)", re.MULTILINE)       # Playwright tells what failed on the lines above
 SKIPPED = re.compile(r"\b([1-9]\d*) skipped\b|\bskipped[=:] ?([1-9]\d*)", re.IGNORECASE)
 GOOD_LINE = re.compile(r"^[ \t]*(?:[\u2713\u2714\u221a]|ok \d+ |\(pass\) ).*$|^\S+::.*\bPASSED\b.*$|^.*\bPASSED\b \S+::.*$", re.MULTILINE)      # one test that passed: its name may hold any words
-PASSED = re.compile(r"\b[1-9]\d*[ \t]+(?:tests?[ \t]+)?(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b|\bTests run: [1-9]\d*, Failures: 0, Errors: 0\b|\b[1-9]\d* examples?, 0 failures\b|^OK \([1-9]\d* tests?|\b[1-9]\d* tests?, 0 failures\b|\bPassed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]", re.MULTILINE)
+PASSED = re.compile(r"\b(?i:pass(?:ed)?[ \t]*[:=][ \t]*[1-9]\d*[ \t,;|]+fail(?:ed|ures?)?[ \t]*[:=][ \t]*0)\b|\b[1-9]\d*[ \t]+(?:tests?[ \t]+)?(?:passed|passing)\b|\bpass[ \t]+[1-9][^\0]{0,80}\bfail[ \t]+0\b|\b[1-9]\d* pass\s+0 fail\b|\btest result: ok\. [1-9]|^Ran [1-9]\d* tests?\b[^\n]*\n\s*OK\b|\bTests run: [1-9]\d*, Failures: 0, Errors: 0\b|\b[1-9]\d* examples?, 0 failures\b|^OK \([1-9]\d* tests?|\b[1-9]\d* tests?, 0 failures\b|\bPassed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]", re.MULTILINE)
 GO_PASSED = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.MULTILINE)
 SOME_LEFT = re.compile(r"\b[1-9]\d* deselected\b")
 COUNTS = re.compile(r"\b(\d{1,7})\s*(?:/|of|out of)\s*(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|pass|ok|succeeded)\b|\b(\d{1,7})\s+(?:\w+\s+)?(?:passed|passing|succeeded)\s+(?:out\s+)?of\s+(\d{1,7})\b", re.IGNORECASE)     # "8 of 10 passed"
@@ -110,7 +112,7 @@ CHECK_TOOL = re.compile(r"(?:^|__)(?:(?:run|execute|exec|do|npm|yarn|pnpm|go|car
                         r"(?:tests?|pytest|jest|vitest|lint(?:er)?|type[_-]?check(?:er)?|build|verify|checks?)(?:[_-]?(?:suites?|runner|run|all|code|project|app|repo|files?|changes?|unit|e2e))*$", re.IGNORECASE)
 # How a coding tool words a refusal, and a command it left running.
 REFUSED = re.compile(r"\s*(?:The user doesn't want to|Permission (?:to use|for)\b.{0,300}denied|Claude requested permission)", re.DOTALL)
-BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground\b")
+BACKGROUND = re.compile(r"\bCommand\b.{0,120}\bbackground(?:ed)?\b")
 
 
 class Part:
@@ -525,10 +527,12 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     if counts:
         passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed
-    if FAILED.search(text) or TRACEBACK.search(text) and not passed or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
+    if FAILED.search(text) or TRACEBACK.search(text) and not passed or BAD_RESULT.search(text) or BAD_START.match(text) and not passed or BROKE.search(SCRIPT.sub("", text)):
         return "failed"
     if status == "ok" and not cut:
         return "passed"
+    if passed and ODD.search(text):
+        return ""                           # a clean total, and words of trouble beside it
     if cut or re.match(r"\(.*,\s*-?[1-9]\d*\)\Z|\(\s*-?[1-9]\d*\s*,", text, re.DOTALL) or BAD_START.match(text) or NONE_RAN.search(text) and not passed:
         return ""                           # what was cut off may be the worse half
     return "passed" if passed or GOOD_RESULT.search(text) else ""
@@ -545,7 +549,8 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
     unknown = background or bool(BACKGROUND.search(whole[:400] + "\n" + whole[-600:])) or bool(NOT_STARTED.search(text))
     of_tests = [c for c in found if c["tests"]]
     # Totals that a cut-off output may leave alone: vitest and jest say on another line that a whole file failed.
-    cut = re.search(r"^[ \t]*Tests:?[ \t].{0,200}?\b\d{1,9} passed", text, re.MULTILINE) and not re.search(r"Test (?:Files|Suites)\b", text)
+    cut = re.search(r"^[ \t]*Tests:?[ \t].{0,200}?\b\d{1,9} passed", text, re.MULTILINE) and not re.search(r"Test (?:Files|Suites)\b", text) \
+        or whole.lstrip().startswith("<persisted-output>")      # the tool kept the rest in a file
     good, plain = PASSED.search(text), GO_PASSED.sub("ok", text)       # shop/errors 1.2s is a package, not an error
     bad, tests_bad = (_bad(words, plain, bool(good)) for words in (FAILED, TESTS_FAILED))
     bad = bad or not good and TRACEBACK.search(text)
@@ -567,8 +572,10 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
         if error and c["_own"] and c["_after"] == [""]:     # it ran alone and did not end well, whatever its total says
             passed_words = None
         if error and good and not (tests_bad or cut or c["_out"]) and c["tests"] and len(of_tests) == 1 and c["_after"][0] == "&&" and any(o["_at"] > c["_at"] for o in found) \
-                and (SCRIPT.search(after) or LATER.search(after)) and not ((own := OWN_SCRIPT.search(text)) and own[1] == c["name"].split()[-1]):
+                and (HEADER.search(after) or LATER.search(after)) and not ((own := OWN_SCRIPT.search(text)) and own[1] == c["name"].split()[-1]):
             passed_words = True         # tests && lint: the lint ran, so the tests before it ended well, and the trouble is not theirs
+        if error and c["_after"][0] == "&&" and HEADER.search(text) and not HEADER.search(after) and len(found) > 1 and all(o["name"].split()[0] in SCRIPTS for o in found):
+            passed_words = None         # each script shows itself first, and the next one never did: this one ended badly after its total
         if passed_words and _hides(c, text):
             passed_words = None         # the last package passed, and what the ones above it said is cut off
         alone = len(of_tests) == 1 if c["tests"] else len(found) == 1       # whose words they are is known

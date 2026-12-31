@@ -802,6 +802,25 @@ def test_what_was_true_of_the_first_try_is_not_told_of_the_second():
     assert len(end.unresolved) == 1 and "this one was not sent" in end.unresolved[0], end.unresolved
 
 
+def test_a_payment_whose_key_went_to_another_one_is_still_named():
+    looks = []
+    end = run([("pay", {"amount": 5, "idempotency_key": "k1"}), ("pay", {"amount": 9, "idempotency_key": "k1"})],
+              [Tool("pay", "Pay.", Amount, lambda a: "paid" if a.amount == 9 else _raise(TimeoutError()), Risk.IRREVERSIBLE, reconcile=lambda a: looks.append(1) or (_raise(OSError()) if len(looks) == 1 else None))], approver=allow_all)
+    assert len(end.unresolved) == 1 and '"amount": 5' in end.unresolved[0] and "did not happen" in end.unresolved[0], end.unresolved
+
+
+@pytest.mark.parametrize("text, state", [("Passed: 10 Failed: 0", "passed"), ("passed=10 failed=0", "passed"), ("Passed: 10 Failed: 2", "failed"), ("10 Failed 0", ""), ("1 failed 0 skipped", "failed"),
+                                         ("12 passed\nerror during build:\nx", "failed"), ("12 passed\nnpm ERR! code 1", "failed"), ("12 passed, 2 did not pass", ""), ("12 passed\nSegmentation fault", ""),
+                                         ("12 passed. TypeScript: 3 type errors", ""), ("12 examples, 0 failures, 1 error occurred outside of examples", "failed")])
+def test_what_a_tool_of_your_own_returns_is_read_word_for_word(text, state):
+    assert said(text) == state
+
+
+def test_a_secret_is_hidden_for_its_name():
+    clean = redact_values({"password": "hunter2", "apiKey": "abc", "client_secret": 1234, "next_token": "p2", "max_tokens": 50, "note": "password policy", "deep": [{"db-password": "x"}]})
+    assert clean == {"password": "[REDACTED:secret]", "apiKey": "[REDACTED:secret]", "client_secret": "[REDACTED:secret]", "next_token": "p2", "max_tokens": 50, "note": "password policy", "deep": [{"db-password": "[REDACTED:secret]"}]}
+
+
 def test_a_later_job_and_its_approver_hear_of_the_open_payment():
     asked = []
     h = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k1"}), "I do not know.", ("pay", {"amount": 5, "idempotency_key": "k2"}), "Paid."])], ToolRegistry([

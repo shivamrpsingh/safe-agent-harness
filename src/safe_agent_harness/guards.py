@@ -158,9 +158,14 @@ def _strings(v: Any) -> list[str]:
     return [s for x in v for s in _strings(x)] if isinstance(v, list) else [v] if isinstance(v, str) else []
 
 
-def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None) -> Any:
+# A name that says its value is a secret, whatever the value looks like. Not `next_token` or `max_tokens`.
+SECRET_NAME = re.compile(r"(?:^|_)(?:password|passwd|passphrase|passcode|pwd|secret|(?:api|access|private|secret)_?key|(?:access|auth|refresh|api|session|bearer)_?token|credentials?)$|^token$")
+
+
+def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None, names: bool = True) -> Any:
     """Redact inside dicts and lists, so that JSON stays JSON. A value is read together with its name,
-    because `authorization` says what the word beside it is. `number` says which numbers are private."""
+    because `authorization` says what the word beside it is. `number` says which numbers are private, and
+    `names` whether a value called `password` or `api_key` is hidden for its name alone."""
     if isinstance(value, dict):
         out: dict = {}
         for k, v in value.items():
@@ -174,12 +179,15 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
                     (v,) = json.loads(clean).values() if found else (v,)
                 except ValueError:
                     v = f"[REDACTED:{found[0]}]"
+            if names and isinstance(k, str) and v and isinstance(v, (str, int)) and not isinstance(v, bool) \
+                    and SECRET_NAME.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k).replace("-", "_").lower()) and not str(v).startswith("[REDACTED"):
+                v = "[REDACTED:secret]"
             while name in out:              # two addresses become one word: keep both values
                 name = f"{name} again"
-            out[name] = redact_values(v, kinds, number)
+            out[name] = redact_values(v, kinds, number, names)
         return out
     if isinstance(value, (list, tuple)):
-        return [redact_values(v, kinds, number) for v in value]
+        return [redact_values(v, kinds, number, names) for v in value]
     if isinstance(value, str):
         return redact(value, kinds)[0]
     if value is None or isinstance(value, bool):
@@ -244,7 +252,7 @@ class OutputValidator:
         if self.redact_kinds != [] and self.schema is None:
             text = redact(text, self.redact_kinds)[0]
         elif self.redact_kinds != []:       # value by value, so that it is still JSON; other numbers than cards and phones stay
-            safe = redact_values(data, self.redact_kinds, _is_card)
+            safe = redact_values(data, self.redact_kinds, _is_card, names=False)        # an answer may be about a field of that name
             if safe != data:
                 text = json.dumps(safe, ensure_ascii=False)
                 try:

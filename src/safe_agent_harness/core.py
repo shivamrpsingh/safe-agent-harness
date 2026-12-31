@@ -1695,6 +1695,8 @@ class Harness:
                     run.failed_result = True
                     return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
                               "did not run. Only if it is a different action, send it with a key of its own", USED)
+                if not same:                    # the key goes to another action now: the first one did not happen, and nothing else will say so
+                    run.note(self._label(by.name, was) + NOT_DONE)
             for other, sent in list(run.keys.submitted.items()):        # the very same action, sent under another key and never confirmed
                 if other == key or other in run.keys.held or sent["tool"] not in (name, t.fallback):
                     continue                                            # held: a worker is at that one now, and this is one more

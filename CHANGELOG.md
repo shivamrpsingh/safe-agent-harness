@@ -174,6 +174,9 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **"Completed so far" names only what worked.** What was denied or lost is told as not confirmed, also when the answer itself was blocked.
 - **`tsc | grep error` that finds nothing is no longer called failed**, and neither is a build that passed before a `git push` that did not.
 - **More failures are seen**: `go`, `cargo`, `dotnet`, `next` and `vite` builds, `vue-tsc`, `golangci-lint`, format checks with `--check`, and `e2e` and `validate` scripts. A lint, a type check or a build of one part does not take back the failure of all.
+- **What a tool of your own returns is read word for word.** "Passed: 10 Failed: 0" is a pass, and a clean total with a broken build below it is not.
+- **Tests that ran without the changes do not count**: after `git stash`, or on another branch once the changes were committed. A merge, a pull or going back brings them back. A deleted folder counts when git ever kept it, whatever its name.
+- **A value called `password`, `api_key` or `client_secret` is hidden in traces and the failure log for its name**, whatever it looks like.
 - **Tests that passed stay passed when the next script fails**, as in `npm test && npm run lint`, and what `mypy` says is not told of `pytest`.
 - **`safe-agent-harness watch` starts when its port is in use.** It takes a free one and says which.
 - **Tests that passed on other files do not count.** Edits put away with `git stash`, or left behind on another branch, are not what was tested. A source file or folder that is deleted or moved after the tests undoes the check.
