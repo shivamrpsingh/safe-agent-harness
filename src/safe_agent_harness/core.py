@@ -20,11 +20,13 @@ import time
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, allow_all, ask
 from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
@@ -37,6 +39,8 @@ _CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_run", de
 _CHARGING = threading.Lock()
 _SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_scope", default="")
 _ASKER: contextvars.ContextVar[str] = contextvars.ContextVar("sarathi_asker", default="")
+# whether the agent that called this one had read text from outside
+_OUTSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar("sarathi_outside", default=False)
 _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("sarathi_budgets", default=())
 
 
@@ -147,6 +151,35 @@ class FailureLog:
 
 
 # ---------------------------------------------------------------- memory
+def _will_run(args: BaseModel, plain: bool = False) -> dict:
+    """What a call will really do: every checked value, defaults and hidden fields included, under
+    its name and its alias. A rule that reads either one then sees the same value. `plain` is for
+    people and policies: values a JSON file can hold, and a Decimal as a number."""
+    out = args.model_dump()
+    out = out if isinstance(out, dict) else {}
+    for name, field in type(args).model_fields.items():
+        value = out.setdefault(name, getattr(args, name))
+        if plain and isinstance(value, Decimal) and value.is_finite():
+            out[name] = int(value) if value == value.to_integral_value() else float(value)
+    if plain:
+        out = to_jsonable_python(out, fallback=str)
+    for name, field in type(args).model_fields.items():
+        for alias in (field.alias, field.validation_alias):
+            if isinstance(alias, str):
+                out.setdefault(alias, out[name])
+    return out
+
+
+MAYBE = "it may have happened: no answer came back"
+TWICE = "it may have happened twice: the first call got no answer, and the second worked"
+
+
+def _no_answer(e: Exception) -> bool:
+    """The call was sent and nothing came back, so it may have happened."""
+    return isinstance(e, (TransientError, TimeoutError)) or "timeout" in type(e).__name__.lower() or (
+        isinstance(e, ConnectionError) and not isinstance(e, ConnectionRefusedError))
+
+
 def _own(user_id: str, session_id: str) -> str:
     """The name a conversation is kept under. Two users may pick the same session id."""
     return json.dumps([user_id, session_id])
@@ -968,7 +1001,7 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, args.model_dump(), view)
+            why = self.before_tool(t.name, _will_run(args), view)
         except Exception as e:  # noqa: BLE001
             why = f"the rule for this tool failed ({type(e).__name__})"
         if why is None:
@@ -1044,8 +1077,8 @@ class Harness:
         if then is not None and then.risk is not Risk.READ:
             backup = None
         maybe = ""
-        if unsure and isinstance(error, TransientError):
-            run.note(f"{self._label(t, raw_args)}it may have happened: no answer came back")
+        if unsure and _no_answer(error):
+            run.note(self._label(t, raw_args) + MAYBE)
             maybe = (f" [{t.name} may have happened, and it was not sent again: look it up first, "
                      "and repeat it only if it did not happen]")
         run.failed_result = True
@@ -1106,9 +1139,13 @@ class Harness:
             except Exception as e:  # noqa: BLE001 - the action has happened: keep what it said
                 self.tracer.event(run.trace_id, "after_tool_error", tool=t.name,
                                   error=f"{type(e).__name__}: {e}")
-        # A retry of the very same call settles what the earlier one left open.
+        # A retry of the very same call settles what the earlier one left open. It does not
+        # settle a write that may have happened: it may now have happened twice.
         label = self._label(t, raw_args)
+        twice = label + MAYBE in run.unresolved or label + TWICE in run.unresolved
         run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
+        if twice:
+            run.note(label + TWICE)
         result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.
@@ -1192,7 +1229,7 @@ class Harness:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**args.model_dump(mode="json"), "idempotency_key": key})
+            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key})
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash
@@ -1202,7 +1239,7 @@ class Harness:
             self._persist(run)
 
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
-        began = time.time()
+        began, outside = time.time(), _OUTSIDE.set(run.untrusted)
         try:
             out = (self._retry(run, lambda: t.fn(args), tool=name) if t.risk is Risk.READ
                    else t.fn(args))
@@ -1219,6 +1256,8 @@ class Harness:
             if settled is not None:
                 return settled
             return self._tool_failed(run, t, raw_args, e, _depth, recorded=True)
+        finally:
+            _OUTSIDE.reset(outside)
         self._mark(f"tool:{name}", True)
         return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
 
@@ -1480,6 +1519,7 @@ class Harness:
     def _execute(self, user_id: str, session_id: str, task: str,
                  checkpoint: Path | None, resumed: dict | None, scope: str = "",
                  asker: str = "") -> RunResult:
+        user_id, session_id = str(user_id), str(session_id)     # a number or a UUID is fine
         token = _CURRENT.set(_CURRENT.get())    # so this run's own id is undone on the way out
         scoped = _SCOPE.set(_SCOPE.get())
         asked = _ASKER.set(asker or user_id)
@@ -1510,7 +1550,7 @@ class Harness:
             run.moves = list(resumed.get("moves") or [])
             run.trouble = list(resumed.get("trouble") or [])
             run.bad_calls = int(resumed.get("bad_calls") or 0)
-            run.untrusted = bool(resumed.get("untrusted"))
+            run.untrusted = bool(resumed.get("untrusted")) or _OUTSIDE.get()
             run.told = str(resumed.get("told") or "")
             for sid, keys in (resumed.get("seen") or {}).items():
                 self._seen[sid].update(keys)
@@ -1536,7 +1576,8 @@ class Harness:
             run = _Run(uuid.uuid4().hex[:12], user_id, session_id, task,
                        self.memory.history(_own(user_id, session_id))
                        + [{"role": "user", "content": task}],
-                       self.new_budget(), [], checkpoint, scope=scope, asker=_ASKER.get())
+                       self.new_budget(), [], checkpoint, scope=scope, asker=_ASKER.get(),
+                       untrusted=_OUTSIDE.get())
             self.tracer.event(run.trace_id, "run_start", agent=self.name, user=run.asker,
                               env=self.env, task=task[:200], parent=parent or None,
                               tools=[{"name": t.name, "risk": t.risk.value} for t in self.tools],
