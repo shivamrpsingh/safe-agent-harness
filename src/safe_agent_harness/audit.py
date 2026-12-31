@@ -26,6 +26,9 @@ from .core import Harness, Risk
 WRITE_VERBS = {"send", "delete", "pay", "refund", "charge", "transfer", "remove", "drop",
                "cancel", "publish", "deploy", "write", "update", "create", "post", "execute",
                "purchase", "buy", "email", "merge", "close", "revoke", "grant", "set"}
+# Of those, the ones that cannot be taken back without asking somebody.
+FINAL_VERBS = {"send", "delete", "pay", "refund", "charge", "transfer", "drop", "publish",
+               "purchase", "buy", "email", "revoke"}
 # Words that suggest a tool returns content written by someone else.
 OUTSIDE = ("fetch", "web", "url", "http", "browse", "scrape", "download", "search", "inbox",
            "email", "file", "document", "retriev", "rag", "page", "crawl")
@@ -98,9 +101,8 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
             "State the purpose and a never-do list in system=.")
     if len(tools) > 12:
         add("P2.many-tools", "advice", f"The agent has {len(tools)} tools, which is hard to test.",
-            "Remove tools the purpose does not need, and load rarely used ones on demand. "
-            "Split into agents only for a reason you can name: context, parallel work, or "
-            "narrower permissions.")
+            "Remove tools the purpose does not need. If all are needed, give a group of rarely "
+            "used ones to a worker agent and pass worker.as_tool(...) instead.")
 
     # Three letters at a time, so it holds without spaces between words and across endings.
     bags = [{t.description.lower()[i:i + 3] for i in range(len(t.description))} for t in tools]
@@ -131,6 +133,11 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                 "changes something.",
                 "Tag it Risk.WRITE or Risk.IRREVERSIBLE. If it only reads, rename it or "
                 "ignore this finding by id.")
+        if t.risk is Risk.WRITE and not t.undo and t.name.split("_")[0].lower() in FINAL_VERBS:
+            add(f"P4.write-named-final:{t.name}", "advice",
+                f"{t.name} is tagged write, so it runs with no approval, but its name says it "
+                "cannot be taken back.",
+                "Tag it Risk.IRREVERSIBLE, or set undo= to how your code or the agent reverses it.")
         # P5 input distrust
         # whole words only: "profile" is not "file"
         words = re.findall(r"[a-z]+", f"{t.name} {t.description}".lower())
@@ -145,20 +152,28 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
                     f"{t.name} cannot tell whether it already happened, so a lost reply ends "
                     "as 'outcome unknown' for a person to check.",
                     "Add reconcile=fn that asks the external system and returns None if the "
-                    "action did not happen.")
+                    "action did not happen. If the service takes an idempotency key, declare "
+                    "idempotency_key in the arguments and pass it on.")
             if not t.undo:
                 add(f"R6.no-undo:{t.name}", "advice",
                     f"An approver is not told how to reverse {t.name}.",
                     "Set undo= to one sentence on how a person can reverse it.")
 
     # P4 approvals
-    if harness.approver is allow_all:
+    if allow_all in (harness.approver, getattr(harness.approver, "escalate", None)):
         add("P4.allow-all", "blocking", "The approver approves every irreversible action.",
             "Use policy_approver with a human escalate=. allow_all is for tests only.")
     elif irreversible and harness.default_approver:
         add("P4.no-approver", "advice",
             "There is no approver, so every irreversible action will be denied.",
             "Pass approver=policy_approver({...}, escalate=<a human channel>).")
+
+    if irreversible and harness.before_tool is None and any(t.untrusted_output for t in tools):
+        add("P5.outside-text-can-act", "advice",
+            "The agent reads text from outside and can also do what cannot be undone, so a "
+            "planted instruction may reach the approver looking like normal work.",
+            "Pass before_tool=fn that refuses or narrows those tools when view['untrusted'] is "
+            "true, and have the approver look at request.untrusted.")
 
     # P7 limits
     budget = harness.new_budget()

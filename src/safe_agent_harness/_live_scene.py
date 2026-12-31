@@ -209,7 +209,7 @@ const ICON = {
 // Which drawing each event of the harness gets. The self-check fails when a kind is missing.
 const KIND = {
   run_start: "start", run_resumed: "start", model_step: "model", model_failed: "alert", model_fallback: "swap",
-  model_routed: "up", route_error: "alert", model_skipped: "swap", tool_skipped: "stop", env_blocked: "stop", tool_blocked: "gate", after_tool_error: "alert",
+  model_routed: "up", route_error: "alert", model_skipped: "swap", tool_skipped: "stop", retry: "swap", env_blocked: "stop", tool_blocked: "gate", after_tool_error: "alert",
   preflight_failed: "stop", run_error: "alert", monitor_error: "alert", eval: "check", correction_suggested: "fix",
   correction_applied: "fix", correction_rejected: "fix", decision_requested: "wait", decision_made: "gate",
   args_rejected: "gate", idempotency_rejected: "gate", approval_requested: "wait", approval_granted: "gate",
@@ -230,7 +230,7 @@ const STAGE = { task: "start", model: "model", gate: "gate", tool: "read", check
 // layer diagram, with who asked in front.
 const FLOW = [
   ["ask", "Asked", "start", ["run_start", "run_resumed"]],
-  ["model", "Model", "model", ["model_step", "model_failed", "model_fallback", "model_routed", "route_error", "model_skipped", "degraded"]],
+  ["model", "Model", "model", ["model_step", "model_failed", "model_fallback", "model_routed", "route_error", "model_skipped", "retry", "degraded"]],
   ["gate", "Gate", "gate", ["approval_requested", "approval_granted", "approval_denied", "approver_error", "args_rejected",
                             "idempotency_rejected", "unknown_tool", "decision_requested", "decision_made", "env_blocked", "tool_blocked",
                             "preflight_failed"]],
