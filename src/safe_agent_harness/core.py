@@ -1696,8 +1696,11 @@ class Harness:
                     return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
                               "did not run. Only if it is a different action, send it with a key of its own", USED)
             for other, sent in list(run.keys.submitted.items()):        # the very same action, sent in this job under another key
-                if other != key and sent.get("job") == run.job and sent["tool"] in (name, t.fallback) and _keyless(sent["args"]) == _keyless(raw_args):
-                    settled = self._settle(run, *self._sender(sent, t, args), other)
+                if other == key or sent.get("job") != run.job or sent["tool"] not in (name, t.fallback):
+                    continue
+                by, theirs, was = self._sender(sent, t, args)
+                if _keyless(was) == _keyless(raw_args) or _keyless(dict(theirs)) == _keyless(dict(args)):       # a default may be written out
+                    settled = self._settle(run, by, theirs, was, other)
                     if settled is not None:
                         return no(settled, TWIN) if run.failed_result else settled
         refused = self._refused(run, t, args, payload)

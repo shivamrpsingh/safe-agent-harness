@@ -72,7 +72,7 @@ TOTAL_LINE = re.compile(r"(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ 
                         r"|\d+[ \t]*(?:/|of)[ \t]*\d|(?:tests?|specs?|suites?|files|summary|total|results?|found|ran|executed|cancelled|fail(?:ed|ures?)?|errors?)\b)", re.IGNORECASE)
 SURE = re.compile(r"[ \t]*(?:(?-i:FAIL(?:ED)?|not ok)\b|Failed!|E {3}|error TS|coverage failure)|.*\bthreshold\b", re.IGNORECASE)
 # How a build says that it broke.
-BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |^(?:\S*make\S*: )?\*\*\* .*\bError [1-9]"
+BROKE = re.compile(r"^\W*Failed to compile\b|\berror during build\b|\bbuild failed\b|\bELIFECYCLE\b|\bLifecycle script\b[^\n]{0,60}\bfailed\b|^npm (?:error|ERR!) code \S|\bcould not compile\b|^vet: |\bCode style issues\b|^(?:\S*make\S*: )?\*\*\* .*\bError [1-9]"
                    r"|^(?![>$] )[^\n]*\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)       # not in the script that npm shows first
 SCRIPT = re.compile(r"^> \S+@\S+ \S[^\n]*\n> .*$|^\$ .*$", re.MULTILINE)            # what npm, Yarn and Bun show first: the script itself
 TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that passes may log one

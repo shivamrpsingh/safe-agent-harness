@@ -16,7 +16,7 @@ from safe_agent_harness.checks import checks, judged, last_words, said
 from safe_agent_harness.core import unfinished
 from safe_agent_harness.guards import redact, redact_values
 from safe_agent_harness.proof import card
-from safe_agent_harness.sessions import MOVES, SWITCHES, UNDOES, _clean, _git_did
+from safe_agent_harness.sessions import BUILT, MOVES, SWITCHES, UNDOES, _clean, _git_did
 
 
 class Amount(BaseModel):
@@ -776,6 +776,9 @@ def test_the_same_payment_with_a_new_key_waits_for_the_first():
     ran.clear()
     end = run([twice[0], ("pay", {"amount": 6, "idempotency_key": "k2"}), "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
     assert len(ran) == 2 and len(end.unresolved) == 1        # another amount is another payment
+    ran.clear()
+    end = run([twice[0], ("pay", {"amount": 5.0, "idempotency_key": "k2"}), "Paid."], [Tool("pay", "Pay.", Amount, lost, Risk.IRREVERSIBLE)], approver=allow_all)
+    assert len(ran) == 1        # the same amount, written another way
 
 
 def test_a_blocked_answer_does_not_call_a_lost_payment_completed():
@@ -885,6 +888,7 @@ def test_the_exit_of_the_last_command_is_not_the_one_of_the_check():
         ("npx tsc --noEmit && git commit -m x", "Exit code 1\nnothing to commit, working tree clean", ""),
         ("npx tsc --noEmit && git commit -m x", "Exit code 2\nsrc/a.ts(1,2): error TS2322: no", "failed"),
         ("npm run build && git push", "Exit code 1\nerror during build:\nsrc/a.ts: no such export", "failed"),
+        ("npm run format:check && git commit -m x", "Exit code 1\n[warn] src/a.ts\n[warn] Code style issues found in the above file.", "failed"),
         ("npx tsc --noEmit", "Exit code 2", "failed")):
         assert [r["state"] for r in judged(checks(command), {"content": text, "is_error": True})] == [state], command
     assert cart(("npx tsc --noEmit | grep error", "Exit code 1", True), ("npm test", JEST))["level"] == "warn"
@@ -947,6 +951,8 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
     def _undid(command, said):
         return bool(UNDOES.search(_git_did(command, said)))
     assert not MOVES.search(_git_did("git pull && python gen.py", "Already up to date.")) and MOVES.search(_git_did("git pull && python gen.py", "Updating a..b"))
+    assert MOVES.search(_git_did("git pull && git merge origin/x", "Already up to date.\nUpdating a..b"))
+    assert [n for n in ("./tests", "../pkg/src", "src/old", "dist", "./.next", "web/node_modules", "$OUT") if BUILT.search(n)] == ["dist", "./.next", "web/node_modules", "$OUT"]
     for command, times in (("git switch main", 1), ("git checkout main && pytest; git checkout -", 2), ("git switch -q -c fix", 0), ("git checkout -q -b fix", 0), ("git checkout main -- src/a.py", 0), ("git checkout README.md", 0), ("git switch release/2.x", 1), ("git checkout .", 0)):
         assert len(SWITCHES.findall(command)) == times, command
     assert not _undid("git -C sub stash", "No local changes to save") and not _undid("git stash", "No local changes to save") and _undid("git stash && git pull", "No local changes to save\nUpdating a..b") and _undid("git stash", "Saved working directory")

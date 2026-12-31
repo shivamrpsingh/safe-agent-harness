@@ -54,7 +54,7 @@ UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|b
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
 # A folder that is made again, not written: deleting it changes nothing that was tested.
-BUILT = re.compile(r"\$|(?:^|/)(?:\.[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
+BUILT = re.compile(r"\$|(?:^|/)(?:\.(?!\.?(?:/|$))[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
@@ -76,7 +76,8 @@ def _git_did(command: str, said: str) -> str:
     line = _plain(command)
     if "No local changes" in said:
         line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
-    if re.search(r"Already up.to.date|Current branch \S+ is up to date", said):        # not "Your branch is up to date with", which a stash says too
+    # not "Your branch is up to date with", which a stash says too
+    if len(re.findall(r"Already up.to.date|Current branch \S+ is up to date", said)) >= len(re.findall(GIT + r"(?:pull|merge|rebase)\b", line)):
         line = re.sub(GIT + r"(?:pull|merge|rebase)\b", "", line)
     return line
 
@@ -297,7 +298,7 @@ class Session:
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                         folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
-                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n))
+                        gone = [_clean(os.path.join(where, n), 160) for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n.removeprefix(where + "/")))
                                 and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
                         if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
