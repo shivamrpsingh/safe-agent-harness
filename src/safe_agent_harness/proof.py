@@ -10,7 +10,6 @@ import re
 import shlex
 from collections import Counter
 from collections.abc import Iterable
-from itertools import pairwise
 from typing import Any
 
 from .checks import SCRIPTS, checks as in_command, edited, paths_removed
@@ -32,8 +31,10 @@ EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patc
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
-NAMES_FILE = re.compile(r"edit|write|patch|file|diff|code", re.IGNORECASE)
-A_FILE = re.compile(r"[\w./@-]+\.[A-Za-z]\w{0,4}")
+NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|script)(?:_|$)|edit$|write(?!_?(?:todos?|stdin))", re.IGNORECASE)
+# shortcut: a tool of your own is judged by its name and arguments, and a doubt is a warning, never a pass; report `files` on its result to be exact
+A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
+CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
@@ -309,11 +310,12 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             args = call.get("args") if isinstance(call.get("args"), dict) else {}
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
-                named = {k: v for k, v in args.items() if v and isinstance(v, str)}
-                path = next((v for k, v in named.items() if PATH_ARG.fullmatch(k)), None) or next(
-                    (v for v in named.values() if A_FILE.fullmatch(v)), None)
+                path = next((v for k, v in args.items() if v and isinstance(v, str) and PATH_ARG.fullmatch(k)), None)
+                writes = NAMES_FILE.search(tool.rsplit("__", 1)[-1])
+                if not path and not writes:     # its name does not say so, but what it was given does
+                    path = next((v for v in args.values() if isinstance(v, str) and CODE_FILE.fullmatch(v)), None)
                 changed(path, i)
-                unnamed += not path and not e.get("files") and bool(NAMES_FILE.search(tool))
+                unnamed += not path and not e.get("files") and bool(writes)
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
@@ -409,8 +411,11 @@ def _chosen(args: dict, folder: str) -> str:
             known = in_command(line) or in_command("pytest " + line if name.lower().startswith("a") else "")
             part = next((str(c.get("only") or line) for c in known if c.get("part")), "")
             if not known:       # a script of your own: a test file it is given, not the script itself
-                part = next((w for before, w in pairwise(line.split()) if ONE_TEST.search(w)
-                             and not re.search(r"(?:^|/)(?:python[\d.]*|node|ruby|php)$", before)), "")
+                given = re.sub(r"^(?:\w+=\S*\s+)+", "", line).split()
+                at = 1
+                if given and re.fullmatch(r"(?:\S*/)?(?:python[\d.]*|node|ruby|php)", given[0]):
+                    at = next((n for n, w in enumerate(given[1:], 2) if not w.startswith("-")), 1)
+                part = next((w for w in given[at:] if ONE_TEST.search(w) or A_FILTER.match(w)), "")
             if part:
                 return part
             continue
@@ -418,7 +423,7 @@ def _chosen(args: dict, folder: str) -> str:
             if PICKS.match(name) and _real(word) != folder and any(
                     w.strip("/").removeprefix("./") not in WHOLE for w in word.split()):
                 return word
-            if ONE_TEST.search(word) and name != "config":
+            if ONE_TEST.search(word) and not re.search(r"config|setup|settings", name, re.IGNORECASE):
                 return word
     return ""
 
