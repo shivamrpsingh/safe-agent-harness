@@ -343,6 +343,6 @@ def test_a_tool_that_changes_no_file_leaves_a_good_card_good(tool, args):
 
 
 @pytest.mark.parametrize("tool, args", [("save_document", {"destination": "src/app.py"}), ("update_module", {"module": "src/a.py"}), ("mcp__fs__write", {"destination": "a"}),
-                                        ("save_thing", {"to": "src/app.ts"})])
+                                        ("save_thing", {"to": "src/app.ts"}), ("write_text", {"destination": "Makefile"})])
 def test_an_edit_is_noticed_whatever_the_tool_is_called(tool, args):
     assert _task(*_ran("edit_file", path="b.py"), *_ran("run_tests"), *_ran(tool, **args))["level"] == "warn"

@@ -31,7 +31,8 @@ EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patc
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
-NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|script)(?:_|$)|edit$|^write$", re.IGNORECASE)      # a tool that changes files, whatever its arguments are called
+NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|script)(?:_|$)|edit$|write(?!_?(?:todos?|stdin))", re.IGNORECASE)
+# shortcut: a tool of your own is judged by its name and arguments, and a doubt is a warning, never a pass; report `files` on its result to be exact
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
 CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
