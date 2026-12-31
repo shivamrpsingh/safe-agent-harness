@@ -39,7 +39,7 @@ HOW = re.compile(r"-(?:[qvsxlbBdUSeE]+|r[A-Za-z]*|vv+|[nj](?:\d+|=?auto)|ntp|W\S
                  r"|head(?:ed|less)|ui|forbid-only|fully-parallel|all|all-features|all-targets|workspaces?|release|locked|offline|frozen|continue|stacktrace|info|scan|build-cache|daemon|rerun-tasks|parallel|experimental-[\w-]+|allow-[\w-]+"
                  r"|cache-clear|nf|new-first|ff|failed-first|random-order\S*|randomly-\S+|dist|maxprocesses|reruns[\w-]*|asyncio-mode|reuse-db|create-db|keepdb|nomigrations|browser|base-url|html|self-contained-html|alluredir"
                  r"|if-present|ignore-scripts|nocapture|test-threads|test-concurrency|test-timeout|test-reporter[\w-]*|test-force-exit|test-coverage[\w-]*|import|output|repeat-each|max-failures|global-timeout|maxfail|nologo|snapshot|sequence[\w.-]*|isolate|globals"
-                 r"|testTimeout|retry|typecheck|recursive|exit|ds|doctest-modules|show-output|console|testdox|output-on-failure|test-dir|top-level-directory)(?:=|$)",
+                 r"|testTimeout|retry|typecheck|recursive|exit|ds|doctest-modules|show-output|console|testdox|output-on-failure|test-dir|top-level-directory|benchmark-(?:disable|enable)|hypothesis-[\w-]+|logger|verbosity)(?:=|$)|-D(?:spring|file\.encoding|java|user)\S*=",
                  re.IGNORECASE)
 NARROWS = re.compile(r"(?:addopts|testpaths|norecursedirs|python_\w+|collect_\w+)\s*=", re.IGNORECASE)     # pytest settings that pick tests
 USUAL = re.compile(r"(?:\S*/)?(?:pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|\.?\w+(?:\.config)?\.[cm]?[jt]s(?:on)?|\.\w+rc(?:\.\w+)?|phpunit\.xml(?:\.dist)?)$")       # a settings file with its usual name
@@ -50,7 +50,7 @@ SETS = ("PYTEST_ADDOPTS=", "GOFLAGS=")          # what the shell hands a test to
 NOT_TESTS = re.compile(r"--ignore(?:-glob)?[= ]\S*(?:node_modules|venv|build|dist|\.git|\.tox)\b\S*")
 # An option followed by a value of its own, which is not a file to test.
 VALUED = re.compile(r"-(?:n|p|c|o|W|j|r|w|C|I|D|T|timeout|coverprofile|covermode|coverpkg|count|cpu|parallel)$|--(?:maxfail|tb|cov|cov-report|cov-config|durations|rootdir|config|reporters?|numprocesses|timeout|jobs|color|junitxml|junit-xml|workers|basetemp|log-level"
-                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd|output|repeat-each|max-failures|global-timeout|browser|base-url|trace|dist|asyncio-mode|reruns|reruns-delay|html|alluredir|test-concurrency|test-timeout|test-reporter|test-reporter-destination|import|override-ini|seed|testTimeout|retry|ds|console|test-dir)$")
+                    r"|log-cli-level|retries|maxWorkers|max-workers|require|extension|features|target|configuration|outputFile|parallel|confcutdir|import-mode|environment|pool|root|rootDir|dir|cwd|output|repeat-each|max-failures|global-timeout|browser|base-url|trace|dist|asyncio-mode|reruns|reruns-delay|html|alluredir|test-concurrency|test-timeout|test-reporter|test-reporter-destination|import|override-ini|seed|testTimeout|retry|ds|console|test-dir|logger|verbosity|hypothesis-(?:seed|profile|verbosity))$")
 ALL = re.compile(r"(?:\./)?(?:\.|\.\.\.|(?:tests?|specs?|__tests__)/?|(?:(?:tests?|specs?|__tests__)/)?\*\*/\*[\w.*{},]*)$|\d+$|discover$|--$|[\w./-]+\.slnx?$")
 # A value handed to make, just or rake that is likely to pick tests: make test ARGS="-k total".
 GIVEN = re.compile(r"(?!\w*(?:URL|DB|DATABASE|HOST|PORT|ENV|KEY|TOKEN|USER)\w*=)(?:\w*(?:ARG|OPT|FLAG|TEST|FILTER|ONLY|PKG|PACKAGE|SUITE|PATTERN)\w*|K)=\S", re.IGNORECASE)
@@ -653,16 +653,19 @@ def test_like(command: str) -> bool:
 
 
 def paths_removed(command: str) -> list[str]:
-    """What `rm` and `git rm` were told to delete, and what `mv` took away, with where it went when that is known."""
-    out = []
+    """What `rm` and `git rm` were told to delete, and what `mv` took away, in the folder that a `cd` before it went to."""
+    out, at = [], ""
     for p in parts(command):
         words = _bare(p)[0]
+        if words[:1] == ["cd"]:
+            at = os.path.join(at, words[1]) if len(words) == 2 and words[1] != "-" else ""
+            continue
         words = words[1:] if words[:1] == ["git"] else words
         names = [w for w in words[1:] if not w.startswith("-")]
         if words[:1] == ["rm"]:
-            out += names
+            out += [os.path.join(at, n) for n in names]
         elif words[:1] == ["mv"] and len(names) > 1 and not re.search(r"(?:^|/)(?:tests?|specs?|__tests__)(?:/|$)|(?:^|/)test_|[._-](?:test|spec)\.", names[-1]):
-            out += names[:-1]
+            out += [os.path.join(at, n) for n in names[:-1]]
     return out
 
 

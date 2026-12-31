@@ -173,6 +173,8 @@ GREEN = {
     "a log that counts failures": [("npm test 2>&1 | tail -20", "  console.error\n    Error: 3 failed payments\n\nTest Suites: 3 passed, 3 total\nTests:       12 passed, 12 total")],
     "merged, then tested on main": [("git commit -am x && git checkout main && git merge fix", "Switched"), ("pytest -q", "9 passed")],
     "looked at main and came back": [("git commit -am x", "[fix 1a2b3c4] x"), ("git switch main", "Switched"), ("git switch -", "Switched"), ("pytest -q", "9 passed")],
+    "tidied up in a folder of its own": [("pytest -q", "9 passed"), ("B=/scratch; cd $B/s && rm -rf * && rm -f app.log", "")],
+    "options that pick no tests": [("pytest -q --benchmark-disable --hypothesis-seed 3", "9 passed in 0.1s")],
     "another repository switched its branch": [("git commit -am x", "[fix 1a2b3c4] x"), ("cd ../other && git switch main", "Switched"), ("git -C ../other switch dev", "Switched"), ("git -C ../other switch main", "Switched"), ("pytest -q", "9 passed")],
     "committed before the stash": [("git commit -am x", "[fix 1a2b3c4] x"), ("git stash", "Saved working directory"), ("pytest -q", "9 passed")],
     "taken out of the stash again": [("git stash", "Saved working directory"), ("git stash pop", "Dropped"), ("pytest -q", "9 passed")],
