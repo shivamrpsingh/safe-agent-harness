@@ -815,6 +815,8 @@ JEST = "Test Suites: 3 passed, 3 total\nTests:       20 passed, 20 total\n"
     ("npm run lint; echo $?; git status --porcelain | wc -l", "1\n0", ""),
     ("npm run build 2>&1 | tail -3; echo ${PIPESTATUS[0]}", "done in 3s\n1", "failed"),
     ("npm run build | tail -20", "> shop@1.0.0 build\n> tsc -p . || exit 1\n", ""),
+    ("npm run build; echo \"[exit:$?]\"", "[exit:1]", "failed"),
+    ("npm run build 2>&1 | tail -n 1", "> Build failed because of webpack errors", "failed"),
     ("make build 2>&1 | tail -5", "make: *** [Makefile:2: build] Error 1", "failed"),
     ("npx mocha --color | tail -20", "\x1b[32m  5 passing\x1b[0m\n\x1b[31m  1 failing\x1b[0m", "failed"),
 ])
@@ -833,9 +835,10 @@ def cart(*steps):
     return card(events + [{"event": "run_end", "trace_id": "r", "ts": t + 1, "status": "ok"}], "r")
 
 
-def test_a_lint_that_failed_is_not_saved_by_tests_that_ran_before_it():
-    rows = judged(checks("pytest tests/unit; ruff check . && pytest tests/e2e"), {"content": "5 passed in 0.2s\nFound 1 error.", "is_error": True})
-    assert [r["state"] for r in rows if r["name"] == "ruff check"] != ["passed"]
+def test_a_lint_that_failed_is_not_saved_by_other_tests():
+    for command, text, error in (("pytest tests/unit; ruff check . && pytest tests/e2e", "5 passed in 0.2s\nFound 1 error.", True), ("ruff check . && pytest tests/a; pytest tests/b", "Found 1 error.\n3 passed in 0.1s", False)):
+        rows = judged(checks(command), {"content": text, "is_error": error})
+        assert [r["state"] for r in rows if r["name"] == "ruff check"] != ["passed"], command
 
 
 def test_an_old_failure_is_settled_or_told_as_old():
