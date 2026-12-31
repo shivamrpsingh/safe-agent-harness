@@ -810,15 +810,16 @@ def test_a_payment_whose_key_went_to_another_one_is_still_named():
 
 
 @pytest.mark.parametrize("text, state", [("Passed: 10 Failed: 0", "passed"), ("passed=10 failed=0", "passed"), ("Passed: 10 Failed: 2", "failed"), ("10 Failed 0", ""), ("1 failed 0 skipped", "failed"),
-                                         ("12 passed\nerror during build:\nx", "failed"), ("3 checks failed: 0 rows returned", "failed"), ("10 passed 0 errors", "passed"), ("build failed, retrying\nTests: 5 passed, 5 total", "passed"), ("12 passed\nnpm ERR! code 1", "failed"), ("12 passed, 2 did not pass", ""), ("12 passed\nSegmentation fault", ""),
+                                         ("12 passed\nerror during build:\nx", "failed"), ("3 checks failed: 0 rows returned", "failed"), ("passed: 12 failed: 0 in 3.2s", "passed"), ("passed: 8 failed: 0 skipped 1", "passed"), ("4 passed\n3 e2e errors", ""),
+                                         ("Failed to compile.\n./a.js: x\n\nTests: 12 passed, 12 total", "failed"), ("10 passed 0 errors", "passed"), ("build failed, retrying\nTests: 5 passed, 5 total", "passed"), ("12 passed\nnpm ERR! code 1", "failed"), ("12 passed, 2 did not pass", ""), ("12 passed\nSegmentation fault", ""),
                                          ("12 passed. TypeScript: 3 type errors", ""), ("12 examples, 0 failures, 1 error occurred outside of examples", "failed")])
 def test_what_a_tool_of_your_own_returns_is_read_word_for_word(text, state):
     assert said(text) == state
 
 
 def test_a_secret_is_hidden_for_its_name():
-    clean = redact_values({"password": "hunter2", "apiKey": "abc", "client_secret": 1234, "next_token": "p2", "max_tokens": 50, "note": "password policy", "pwd": "/srv/app", "DBPassword": ["x"], "PGPASSWORD": "x", "deep": [{"db-password": "x"}]})
-    assert clean == {"password": "[REDACTED:secret]", "apiKey": "[REDACTED:secret]", "client_secret": "[REDACTED:secret]", "next_token": "p2", "max_tokens": 50, "note": "password policy", "pwd": "/srv/app", "DBPassword": "[REDACTED:secret]", "PGPASSWORD": "[REDACTED:secret]", "deep": [{"db-password": "[REDACTED:secret]"}]}
+    clean = redact_values({"password": "hunter2", "apiKey": "abc", "client_secret": 1234, "next_token": "p2", "max_tokens": 50, "note": "password policy", "pwd": "/srv/app", "APIkey": "abc", "db_pwd": 12, "DBPassword": ["x"], "PGPASSWORD": "x", "deep": [{"db-password": "x"}]})
+    assert clean == {"password": "[REDACTED:secret]", "apiKey": "[REDACTED:secret]", "client_secret": "[REDACTED:secret]", "next_token": "p2", "max_tokens": 50, "note": "password policy", "pwd": "/srv/app", "APIkey": "[REDACTED:secret]", "db_pwd": "[REDACTED:secret]", "DBPassword": "[REDACTED:secret]", "PGPASSWORD": "[REDACTED:secret]", "deep": [{"db-password": "[REDACTED:secret]"}]}
 
 
 def test_a_later_job_and_its_approver_hear_of_the_open_payment():

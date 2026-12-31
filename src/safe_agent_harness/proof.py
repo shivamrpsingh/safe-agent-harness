@@ -345,17 +345,18 @@ def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | 
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
             when, edit = began - .5 if e.get("early") else i, max(files.values(), default=-1)
+            its = {path: at for path, at in files.items() if f"{path}/".startswith(_real(str(e.get("git_in") or "/")).rstrip("/") + "/")} if e.get("git") else {}
             for step in _words(e.get("git")):
                 if step == "commit":
                     committed = when
                 elif step == "stash":
-                    stashed |= {path: when for path, at in files.items() if at > committed}
-                elif step == "pop":
-                    stashed.clear()
+                    stashed |= {path: when for path, at in its.items() if at > committed}
+                elif step == "pop":         # the latest one
+                    stashed = {path: at for path, at in stashed.items() if at < max(stashed.values())}
                 elif step == "merge":       # a pull too: it may bring what was merged elsewhere
                     left.clear()
                 elif step == "switch":      # shortcut: the second one is taken for the way back. Ask for the branch when that is not enough
-                    left = {} if left else {path: when for path, at in files.items() if at <= committed}
+                    left = {path: at for path, at in left.items() if path not in its} | {path: when for path, at in its.items() if at <= committed and path not in left}
             if e.get("switched"):               # to another branch: what passed there, with no edit there, is not about the edits before it
                 passed = max((max(row["whole"], row["part"]) for row in checks.values()), default=-1)
                 here = bool(e.get("checks")) and not e.get("early")         # it checks first and switches then

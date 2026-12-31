@@ -54,7 +54,7 @@ UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|b
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
 # What takes edits away and what brings them back.
-STEPS = re.compile(GIT + r"(?:(?P<commit>commit\b)|(?P<pop>stash\s+(?:pop|apply)\b)|(?P<stash>stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b))|(?P<merge>(?:merge|pull|rebase|cherry-pick|am)\b(?!-)))"
+STEPS = re.compile(GIT + r"(?:(?P<commit>commit\b)|(?P<pop>stash\s+(?:pop|apply)\b|apply\b(?!\s+--(?:check|stat)))|(?P<stash>stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b))|(?P<merge>(?:merge|pull|rebase|cherry-pick|am)\b(?!-)))"
                    r"|(?P<switch>" + SWITCHES.pattern + ")")
 # Where source stands, and a folder that is made again, not written: deleting that one changes nothing that was tested.
 # Known by its name. Of any other folder, git is asked whether it ever kept it.
@@ -328,6 +328,9 @@ class Session:
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
                         done["switched"] = len(SWITCHES.findall(_plain(command)))
                         done["git"] = [m.lastgroup for m in STEPS.finditer(did)][:50]
+                        if done["git"]:         # in which folder: cd web && git ..., git -C web ...
+                            to = re.match(r"\s*cd\s+([^\s;&|]+)", command) or re.search(r"\bgit\s+-C\s+([^\s;&|]+)", command)
+                            done["git_in"] = _clean(os.path.normpath(os.path.join(where, os.path.expanduser(to[1].strip("'\"")) if to else "")), 200)
                     if found and last_words(command):
                         done["early"] = True                    # what it changed, it changed before it checked
                     out.append(done)

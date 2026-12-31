@@ -65,9 +65,9 @@ TEMPORARY = re.compile(r"^(?:TMP|TEMP)(?:DIR)?$|_JOB_DIR$")
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
 
 # What a check prints.
-FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]*[:=][ \t]*0\b(?![ \t]+\w+\b(?![ \t]*[:=]))|[ \t]+0\b(?![ \t]*[\w.]))(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found|occurred)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
+FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+|(?!\w+(?:[ \t]*[:=][ \t]*0\b|[ \t]+0\b(?![ \t]*[\w.]))))(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|\b[1-9]\d* errors?\b(?=[ \t]+(?:in|found|occurred)\b|[,.)]|[ \t]*$)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}"
                     r"|\berror TS\d+|\b(?:fail|failures|errors)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
-TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+)?(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]*[:=][ \t]*0\b(?![ \t]+\w+\b(?![ \t]*[:=]))|[ \t]+0\b(?![ \t]*[\w.]))(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|^[ \t]*(?:Type )?Errors[ \t]+[1-9]|\b[1-9]\d* errors? occurred\b|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
+TESTS_FAILED = re.compile(r"\b[1-9]\d*[ \t]+(?:(?:tests?|specs?|suites?|checks?|cases?|examples?)[ \t]+|(?!\w+(?:[ \t]*[:=][ \t]*0\b|[ \t]+0\b(?![ \t]*[\w.]))))(?:failed|failing|failures?|timed out|errored|crashed|broken|interrupted)\b(?![ \t]+(?:attempts?|log-?ins?|requests?|retry|retries|tries|times)\b)|^[ \t]*(?-i:FAIL(?:ED)?|not ok)\b|^Failed!|^E {3}|\b[1-9]\d* errors? in [\d.]+ ?s\b|^[ \t]*(?:Type )?Errors[ \t]+[1-9]|\b[1-9]\d* errors? occurred\b|\b(?:fail|failures)[:=]?[ \t]*[1-9]|\bcancelled [1-9]|\bthreshold\b[^\n]{0,80}\bnot met\b|\bdoes not meet\b[^\n]{0,40}\bthreshold\b|\bcoverage failure\b", re.IGNORECASE | re.MULTILINE)
 COLOUR = re.compile(r"\x1b\[[\d;]*[A-Za-z]")
 # How a test program words its own result. Beside a clean total, other lines about failures are a log, a commit or a name.
 TOTAL_LINE = re.compile(r"(?!\s*Error:[ \t]+\d+[ \t]+\w+[ \t]+[a-z])(?:\S+(?: \S+)?[ \t]*[:|][ \t]*)?[\W\u2139]*(?:\d+%?[ \t,]+(?:tests?|specs?|suites?|checks?|cases?|examples?|runs?|assertions?|passed|passing|fail(?:ed|ing|ures?)?|errors?|errored|skipped|problems?|crashed|broken|interrupted|timed out|flaky|deselected|x?failed)\b"
@@ -85,7 +85,7 @@ TRACEBACK = re.compile(r"^Traceback \(most", re.MULTILINE)       # a test that p
 # Words of trouble beside a total. When the exit is lost behind a pipe, they leave it open whether all went well.
 TROUBLE = re.compile(r"^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|^Traceback \(most|\*\*\* .*\bError\b|\b(?-i:FAIL(?:ED|URE)?)\b|\bfail(?:ed|ures?)\b(?!\s+to\b|\s*[:=]?\s*0\b)|\bnot met\b|\bdid(?: not|n't) pass\b|\bSegmentation fault\b|^worker '[^'\n]+' crashed\b|:\("
                      r"|\bELIFECYCLE\b|\bexit(?:ed)?(?: with)?(?: code| status)?(?::? |=)[1-9]", re.IGNORECASE | re.MULTILINE)
-ODD = re.compile(r"\b[1-9]\d*(?: [a-z]+){0,2} (?:errors?|failing|regressions?|KO)\b|^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|\bdid(?: not|n't) pass\b|\bSegmentation fault\b|\bcommand not found\b|^worker '[^'\n]+' crashed\b", re.IGNORECASE | re.MULTILINE)      # beside the clean total of a tool of your own
+ODD = re.compile(r"\b[1-9]\d*(?: [a-z]\w*){0,2} (?:errors?|failing|regressions?|KO)\b|^\W*(?:\w+ )?(?:error|err!)(?=\W|$)|\bdid(?: not|n't) pass\b|\bSegmentation fault\b|\bcommand not found\b|^worker '[^'\n]+' crashed\b", re.IGNORECASE | re.MULTILINE)      # beside the clean total of a tool of your own
 NO_TROUBLE = re.compile(r"\b0 (?:(?:tests?|suites?) )?(?:fail(?:ed|ing|ures?)?|errors?)\b", re.IGNORECASE)
 PLAYED = re.compile(r"^[ \t]*\d+ passed \([\d.]+(?:ms|s|m|h)\)", re.MULTILINE)       # Playwright tells what failed on the lines above
 SKIPPED = re.compile(r"\b([1-9]\d*) skipped\b|\bskipped[=:] ?([1-9]\d*)", re.IGNORECASE)
@@ -527,7 +527,8 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     if counts:
         passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed
-    if FAILED.search(text) or TRACEBACK.search(text) and not passed or BAD_RESULT.search(text) or BAD_START.match(text) and not passed or BROKE.search(SCRIPT.sub("", text[first.start() if first else 0:])):
+    if FAILED.search(text) or TRACEBACK.search(text) and not passed or BAD_RESULT.search(text) or BAD_START.match(text) and not passed or BROKE.search(SCRIPT.sub("", text[first.start() if first else 0:])) \
+            or re.search(r"^\W*Failed to compile\b|^\W*error during build\b", text, re.IGNORECASE | re.MULTILINE):
         return "failed"
     if status == "ok" and not cut:
         return "passed"

@@ -159,7 +159,7 @@ def _strings(v: Any) -> list[str]:
 
 
 # A name that says its value is a secret, whatever the value looks like. Not `next_token` or `max_tokens`.
-SECRET_NAME = re.compile(r"(?:password|passwd|passphrase|_pwd)$|(?:^|_)(?:passcode|secret|(?:api|access|private|secret)_?key|(?:access|auth|refresh|api|session|bearer)_?token|credentials?)$|^token$")
+SECRET_NAME = re.compile(r"(?:password|passwd|passphrase)$|(?:^|_)(?:pwd|passcode|secret|(?:api|access|private|secret)_?key|(?:access|auth|refresh|api|session|bearer)_?token|credentials?)$|^token$")
 
 
 def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None, names: bool = True) -> Any:
@@ -180,7 +180,8 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
                 except ValueError:
                     v = f"[REDACTED:{found[0]}]"
             if names and not kinds and isinstance(k, str) and v and isinstance(v, (str, int, list, tuple)) and not isinstance(v, bool) \
-                    and SECRET_NAME.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", k).replace("-", "_").lower()) and not re.fullmatch(r"\[REDACTED:\w+\]", str(v)):
+                    and any(SECRET_NAME.search(n.replace("-", "_").lower()) for n in (k, re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", k))) \
+                    and not (k.lower() == "pwd" and "/" in str(v)) and not re.fullmatch(r"\[REDACTED:\w+\]", str(v)):
                 v = "[REDACTED:secret]"
             while name in out:              # two addresses become one word: keep both values
                 name = f"{name} again"
