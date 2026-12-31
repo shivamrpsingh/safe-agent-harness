@@ -84,6 +84,12 @@ def cli_approver(tool: str, args: dict, request: ApprovalRequest | None = None) 
     return answer.strip().lower() == "y"
 
 
+def rules_of(approver: Approver | None) -> dict:
+    """The rules of a `policy_approver`. Your own approver may use that name for anything."""
+    rules = getattr(approver, "rules", None)
+    return rules if isinstance(rules, dict) else {}
+
+
 def policy_approver(rules: dict[str, Callable[[dict], bool]],
                     escalate: Approver = deny_all) -> Approver:
     """Auto-approve when a per-tool rule passes, otherwise escalate.

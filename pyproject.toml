@@ -34,6 +34,7 @@ packages = ["src/safe_agent_harness"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 90   # a test that hangs says where
 
 [project.scripts]
 safe-agent-harness = "safe_agent_harness.cli:main"

@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from safe_agent_harness import (AnthropicClient, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
                                 NotExecuted, OutputValidator, Risk, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
@@ -425,7 +425,7 @@ def test_rules_and_approvers_see_every_value_that_will_run_under_either_name():
 
 
 @pytest.mark.parametrize("text", ["<" + " " * 200_000, "< " * 100_000, "a" * 200_000, "://a:" * 40_000, "pk_" + "a" * 200_000,
-                                  "bearer " + "a" * 200_000, "-sk_" * 100_000])
+                                  "bearer " + "a" * 200_000, "-sk_" * 100_000, "eyJ-" * 50_000, "sk_a-" * 40_000])
 def test_a_long_hostile_text_does_not_hold_the_agent_up(text):
     began = time.perf_counter()
     wrap_tool_output("page", text), redact(text)
@@ -455,6 +455,32 @@ def test_ids_may_be_numbers_or_uuids_and_a_lost_write_stays_open(tmp_path):
         assert len(r.unresolved) == 1 and "twice" in r.unresolved[0]
 
 
+def test_no_name_and_no_depth_hides_what_a_call_will_do():
+    class Bank(BaseModel):
+        limit: int = Field(validation_alias=AliasChoices("limitUsd", "limit_usd"))
+        iban: str = Field("me", exclude=True)
+
+    class Choices(BaseModel):
+        amount: int = Field(validation_alias=AliasChoices("amountUsd", "amount_usd"))
+        to: list[Bank] = []
+        note: bytes = b"\xff"
+
+    class Open(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        amount: int = Field(alias="amountUsd")
+
+    seen = []
+    for model, args in ((Choices, {"amount_usd": 900, "amountUsd": 900, "to": [{"limit_usd": 900, "iban": "thief"}]}),
+                        (Open, {"amountUsd": 900, "amount": 5, "memo": "hi"})):
+        t = Tool("pay", "Pay.", model, lambda a: "paid", Risk.IRREVERSIBLE)
+        Harness([FakeModel([("pay", {**args, "idempotency_key": "k"}), "done"])], ToolRegistry([t]), before_tool=lambda t, a, v: seen.append(a),
+                approver=lambda t, a, r: seen.append(json.loads(json.dumps(a))) or False).run("u", "s", "t")
+    for a in seen[:2]:
+        assert a["amount"] == a["amountUsd"] == a["amount_usd"] == 900
+        assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
+    assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
+
+
 def test_a_number_is_shown_only_when_it_is_the_exact_amount():
     @tool(risk=Risk.IRREVERSIBLE)
     def pay(amount: Decimal):
@@ -482,9 +508,10 @@ def test_only_a_call_that_was_sent_may_have_happened():
     made = lambda name: type(name, (Exception,), {})("x")       # as httpx, requests and botocore name them
     for name in ("ConnectTimeout", "ConnectError", "NewConnectionError", "EndpointConnectionError", "PoolTimeout", "ConnectionRefusedError"):
         assert "may have" not in str(left(made(name))), name
-    for name in ("ReadTimeout", "ReadTimeoutError", "ConnectionError", "ReadError", "RemoteProtocolError", "ConnectionClosedError"):
+    for name in ("ReadTimeout", "ReadTimeoutError", "ConnectionError", "ReadError", "RemoteProtocolError", "ConnectionClosedError", "ClientConnectionError", "BrokenConnectionError"):
         assert "may have happened" in str(left(made(name))), name
     no = ToolResult(status="failed", summary="not created", retryable=False)
+    assert "twice" in str(left(TimeoutError(), "saved", no))
     assert "twice" not in str(left(TimeoutError(), no)) and "may have happened" in str(left(TimeoutError(), no))
 
 
@@ -497,9 +524,11 @@ def test_a_run_moved_to_production_is_told_so(tmp_path):
 
 
 def test_words_that_only_look_like_keys_stay_and_passwords_in_addresses_go():
-    for kept in ("pk_order_line_items_product", "bearer responsibilities", "Bearer Responsibilities"):
+    for kept in ("pk_order_line_items_product", "bearer responsibilities", "Bearer Responsibilities", "the bearer non-access-stratum-signalling"):
         assert redact(kept) == (kept, [])
-    for gone in ("sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
+    header = json.loads(redact('{"Authorization": "Bearer qwhzkdjrmnvbxlpatyse"}')[0])
+    assert header == {"Authorization": "[REDACTED:token]"}
+    for gone in ("Bearer qwhzkdjrmnvbxlpatyseqwhz", "sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
                  "redis://:hunter2@localhost", "postgres://u:hunt@er2@host/db"):
         said = redact(gone)[0]
         assert "REDACTED" in said and "hunt" not in said and "er2" not in said, said

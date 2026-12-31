@@ -231,7 +231,8 @@ return ToolResult(status="environment_failure", summary="test database did not s
 `SessionMemory` is the last 20 conversation turns per session. It is not long-term memory.
 **API:** the checkpoint holds `trace_id`, `task`, `messages`, `budget`, `done`, `seen`, `status`,
 `answer`. Keep a `TaskRecord(path)` for what the investigation has learned. Pass it as
-`Harness(record=...)` and the model sees it at every step. Register `record.tools()` so the
+`Harness(record=...)` and every run starts with it in the prompt; what changes during a run the
+model sees in its tool results, and after a pause it is told. Register `record.tools()` so the
 agent can update it (`note_confirmed`, `note_rejected`, `note_next`, `note_unverified`).
 `MemoryStore(root, session_id, transcript_id)` holds knowledge across tasks as Markdown files in
 tiers: read-write for a session's scratchpad, read-only for shared knowledge, which changes only

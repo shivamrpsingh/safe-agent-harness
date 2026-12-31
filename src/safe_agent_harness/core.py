@@ -151,34 +151,51 @@ class FailureLog:
 
 
 # ---------------------------------------------------------------- memory
-def _will_run(args: BaseModel, plain: bool = False) -> dict:
-    """What a call will really do: every checked value, defaults and hidden fields included, under
-    its name and its alias. A rule that reads either one then sees the same value. `plain` is for
-    people and policies: values a JSON file can hold, and a Decimal as a number."""
-    out = args.model_dump()
-    out = out if isinstance(out, dict) else {}
-    for name, field in type(args).model_fields.items():
-        value = out.setdefault(name, getattr(args, name))
-        # only where the number is exactly the amount: anything else stays text, and a rule that
-        # compares it fails and asks a person
-        if plain and isinstance(value, Decimal) and value.is_finite() and abs(value) < 10**15 \
-                and Decimal(repr(float(value))) == value:
-            out[name] = int(value) if value == int(value) else float(value)
-    if plain:
-        out = to_jsonable_python(out, fallback=str)
-    for name, field in type(args).model_fields.items():
-        for alias in (field.alias, field.validation_alias):
-            if isinstance(alias, str):
-                out.setdefault(alias, out[name])
-    return out
+def _names(field: Any) -> set[str]:
+    """Every other name a value of this field can be given under."""
+    also = getattr(field.validation_alias, "choices", [field.validation_alias])
+    return {a for a in (field.alias, *also) if isinstance(a, str)}
+
+
+def _will_run(value: Any, given: dict | None = None, plain: bool = False) -> Any:
+    """What a call will really do: each checked value under its name and all its aliases, defaults
+    and hidden fields included, at every depth. A rule sees the same value whichever name it reads,
+    and never one the model wrote beside it. `plain` is for people and policies: text, numbers,
+    lists and dicts only."""
+    if isinstance(value, BaseModel):
+        kind = type(value)
+        out = {**(given or {}), **(value.model_extra or {})}
+        real = {n: _will_run(getattr(value, n), None, plain)
+                for n in (*kind.model_fields, *kind.model_computed_fields)}
+        for name, field in kind.model_fields.items():
+            out.update(dict.fromkeys(_names(field), real[name]))
+        out.update(real)
+        return to_jsonable_python(out, fallback=str) if plain else out
+    if isinstance(value, dict):
+        return {k: _will_run(v, None, plain) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        shown = [_will_run(v, None, plain) for v in value]
+        if plain or isinstance(value, list) or any(isinstance(v, BaseModel) for v in value):
+            return shown
+        return value if isinstance(value, (set, frozenset)) else tuple(shown)
+    if plain and isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    # only where the number is exactly the amount: anything else stays text, and a rule that
+    # compares it fails and asks a person
+    if plain and isinstance(value, Decimal) and value.is_finite() and abs(value) < 10**15 \
+            and Decimal(repr(float(value))) == value:
+        return int(value) if value == int(value) else float(value)
+    return value
 
 
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
 
 
-# by name, because each HTTP library has its own: never connected, and connected but cut off
-NOT_SENT = re.compile(r"connect(ion)?(timeout|error|refused)|newconnection|nameresolution|pooltimeout", re.I)
+# By name, because each HTTP library has its own. The first list holds only names that surely mean
+# "never connected"; every other connection error may have been cut off after it was sent.
+NOT_SENT = re.compile(r"connecttimeout|connecterror|connectorerror|connectionrefused|newconnection"
+                      r"|endpointconnection|nameresolution|pooltimeout", re.I)
 CUT_OFF = re.compile(r"timeout|connection|disconnected|(read|write|protocol)error|incompleteread", re.I)
 
 
@@ -187,7 +204,7 @@ def _no_answer(e: Exception) -> bool:
     if isinstance(e, TransientError):
         return True
     name = type(e).__name__
-    if NOT_SENT.search(name) and name != "ConnectionError":     # requests uses that one for both
+    if NOT_SENT.search(name):
         return False
     return isinstance(e, (TimeoutError, ConnectionError)) or bool(CUT_OFF.search(name))
 
@@ -1004,7 +1021,7 @@ class Harness:
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
-    def _refused(self, run: _Run, t: Tool, args: BaseModel) -> str | None:
+    def _refused(self, run: _Run, t: Tool, args: BaseModel, payload: dict) -> str | None:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
@@ -1013,7 +1030,7 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, _will_run(args), view)
+            why = self.before_tool(t.name, _will_run(args, payload), view)
         except Exception as e:  # noqa: BLE001
             why = f"the rule for this tool failed ({type(e).__name__})"
         if why is None:
@@ -1154,10 +1171,11 @@ class Harness:
         # A retry of the very same call settles what the earlier one left open. It does not
         # settle a write that may have happened: it may now have happened twice.
         label = self._label(t, raw_args)
-        twice = label + MAYBE in run.unresolved or label + TWICE in run.unresolved
+        before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
         run.unresolved = [u for u in run.unresolved if not u.startswith(label)]
-        if twice:       # a second call that says it did not work leaves the first as open as before
-            run.note(label + (TWICE if said is None or said.status == "ok" else MAYBE))
+        if before:      # a call that says it did not work leaves the earlier ones as open as before
+            worked = said is None or said.status == "ok"
+            run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
         result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.
@@ -1236,12 +1254,12 @@ class Harness:
                 settled = self._settle(run, t, args, raw_args, key)
                 if settled is not None:
                     return settled
-        refused = self._refused(run, t, args)
+        refused = self._refused(run, t, args, payload)
         if refused is not None:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key})
+            denied = self._approve(run, t, {**_will_run(args, payload, plain=True), "idempotency_key": key})
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash
@@ -1693,7 +1711,9 @@ class Harness:
         the answer, or a failure that says why, and what is still open lands in the lead's
         own `unresolved`. What it spends counts towards the lead's limits. The worker's own
         approver decides on its irreversible tools, and a key it has used stays used for the
-        lead's whole session.
+        lead's whole session. In a thread of your own, call it through
+        `contextvars.copy_context().run`, or the worker does not know who the work is for, or
+        that the lead has read text from outside.
         shortcut: those keys live in this process; a worker that must survive a crash in the
         middle of an irreversible call needs its own `run(checkpoint=)`.
         """

@@ -104,10 +104,11 @@ PII_PATTERNS: dict[str, str] = {
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
     "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
                 r"|\bgithub_pat_\w{30,}|\bglpat-[\w-]{20,}|\bxox[abeoprs]-[\w-]{10,}|\bAIza[\w-]{30,}"),
-    "token": (r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"                # a signed web token
-              r"|(?i:\bauthorization\W{1,5}bearer\s+)[\w.~+/-]{16,}=*"
-              # on its own it must not be a word: "bearer responsibilities"
-              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
+    "token": (r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"                # a signed web token
+              # named as a header, or on its own when it is not a word: "bearer responsibilities"
+              r"|(?i:(?:(?<=authorization: )|(?<=authorization:)|(?<=authorization\": \")|(?<=authorization\":\")"
+              r"|(?<=authorization': '))bearer\s+)[\w.~+/-]{16,}=*"
+              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[A-Za-z]{24}[\w.~+/-]*)=*"),
     "private_key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     "url_password": r"(?<=://)[^\s:/@]*:[^\s/]+(?=@)",
 }
