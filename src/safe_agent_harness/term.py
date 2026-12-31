@@ -39,7 +39,7 @@ MARKS: dict[str, tuple[str, str]] = {
     "approval_denied": ("✗", "bad"), "approver_error": ("✗", "bad"), "args_rejected": ("✗", "bad"),
     "idempotency_rejected": ("✗", "bad"), "unknown_tool": ("✗", "bad"), "env_blocked": ("✗", "bad"),
     "tool_blocked": ("✗", "bad"), "after_tool_error": ("!", "warn"),
-    "preflight_failed": ("✗", "bad"), "tool_skipped": ("!", "warn"), "retry": ("↻", "warn"),
+    "preflight_failed": ("✗", "bad"), "tool_skipped": ("!", "warn"), "tool_retry": ("↻", "warn"), "model_retry": ("↻", "warn"),
     "tool_submitted": ("◆", "info"), "tool_call": ("○", "info"), "tool_result": ("✓", "good"),
     "tool_failed": ("✗", "bad"), "tool_fallback": ("⇄", "warn"), "reconciled": ("✓", "good"),
     "reconcile_error": ("✗", "bad"), "outcome_unknown": ("?", "bad"), "output_redacted": ("!", "warn"),

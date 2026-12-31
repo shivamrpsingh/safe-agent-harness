@@ -20,6 +20,9 @@ Use the sarathi skill.
 
 Scaffold a new agent for: $ARGUMENTS
 
+First, one check: if every step is already known, an agent is the wrong shape. Say so, and offer plain
+code with one model call where judgement is needed. Go on with an agent if I still want one.
+
 Start by running `safe-agent-harness new "<name>"` to write a working agent and its tests, then
 replace its sample tools and contract. Follow the SKILL.md build order. Ask me for the purpose, never-do list, and tools
 if they aren't given, and up to three more questions where the answer would change the design:

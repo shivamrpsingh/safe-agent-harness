@@ -56,6 +56,8 @@ def test_a_dear_or_slow_case_fails_and_an_outage_is_not_a_wrong_answer():
     assert slow.pass_rate == 0 and "limit 0.0s" in slow.summary()
     down = run_evals(_agent(Down), [_case("a", good=False)])
     assert down.results[0].lost and "no answer from the model: 1" in down.summary()
+    crash = run_evals(_agent(Down), [EvalCase("a", "x", lambda *a: 1 / 0)])
+    assert crash.results[0].lost                            # the check fell over an outage
     broken = run_evals(_agent(Real), [EvalCase("a", "x", lambda *a: 1 / 0)])
     assert not broken.results[0].lost                       # the case's own check broke
 
@@ -64,7 +66,16 @@ def test_two_versions_are_compared_case_by_case():
     even = [0.5] * 40
     assert compare_evals(_suite([0.2] * 40), _suite([0.9] * 40))["verdict"] == "better"
     assert compare_evals(_suite([0.9] * 40), _suite([0.2] * 40))["verdict"] == "worse"
-    assert compare_evals(_suite([1.0] * 40), _suite([1.0] * 40))["verdict"] == "not worse"
+    assert compare_evals(_suite([1.0] * 60), _suite([1.0] * 60))["verdict"] == "not worse"
+    few = compare_evals(_suite([1.0] * 40), _suite([1.0] * 40))     # 40 cases can miss one in 20
+    assert few["verdict"] == "cannot tell" and few["range"][0] == -0.075
+    from safe_agent_harness.evals import EvalReport, EvalResult
+
+    def ten(passed):                                                # 20 cases, 10 runs each
+        return EvalReport([EvalResult(f"c{i}", k < p, "", [])
+                                                for i, p in enumerate(passed) for k in range(10)])
+    assert compare_evals(ten([10] * 20), ten([9] + [10] * 19))["verdict"] == "cannot tell"   # a small loss proves nothing
+    assert compare_evals(ten([5] * 20), ten([6] * 20))["verdict"] == "better"               # every case gained
     assert compare_evals(_suite(even, seed=1), _suite(even, seed=2))["verdict"] == "cannot tell"
     got = compare_evals(_suite([1.0] * 40), _suite([1.0] * 39 + [0.0]))
     assert got["worse_cases"] == ["case 39"]
@@ -108,6 +119,8 @@ def test_a_lenient_judge_is_caught_by_people():
     work = [("a", {"task": "t"}, True)] * 9 + [("b", {"task": "t"}, False)]
     got = judge_agreement(_says('{"reasons": [], "passed": true, "score": 1}'), work)
     assert got["agreement"] == 0.9 and got["beyond_chance"] == 0 and got["wrongly_passed"] == (1, 1)
+    cut = judge_agreement(_says('{"reasons": ["it', stop="max_tokens"), work)
+    assert cut["undecided"] == 10 and cut["wrongly_passed"] == (0, 0)      # it judged nothing
     unsure = judge_agreement(_says('{"reasons": [], "passed": null}'), work)
     assert unsure["undecided"] == 10 and unsure["agreement"] == 0
 
@@ -117,6 +130,11 @@ def test_no_model_judges_its_own_work_unseen():
     own = Harness([a], ToolRegistry([]), verifier=Judge(a)).audit()
     other = Harness([a], ToolRegistry([]), verifier=Judge(b)).audit()
     assert "O4.judge-is-the-agent" in [f.id for f in own.advice]
+    alone = Harness([a], ToolRegistry([]), verifier=Judge(a))
+    wire(alone, LiveView(), eval="full")
+    assert [f.id for f in alone.audit().advice].count("O4.judge-is-the-agent") == 1
+    alone.verifier = None
+    assert "O4.judge-is-the-agent" in [f.id for f in alone.audit().advice]     # seen through the page's monitor
     assert "O4.judge-is-the-agent" not in [f.id for f in other.advice]
     record = MemorySink()
     Harness([a], ToolRegistry([]), verifier=_says('{"passed": true}'), tracer=Tracer(record)).run("u", "s", "t")

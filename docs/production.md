@@ -28,6 +28,12 @@ agent = Harness(
 with `AGENT_ENV=production` set by the deploy config. The model named here needs 30-day
 data retention on your Anthropic account; under zero data retention use `claude-opus-5-5`.
 
+**If data must stay somewhere**, add `model_hosts=["bedrock-runtime.eu-central-1.amazonaws.com"]`. The
+agent is then not built when any model, the backup, a judge or a worker's model calls another address, or
+does not say which one it calls. It checks the address only: where the provider processes and stores the
+data is set by the endpoint, the account, and your contract. On the Claude API the address is the same
+everywhere, so the region is a setting there: `params={"inference_geo": "us"}`.
+
 ## The loop
 
 One run is a cycle with gates. Every arrow is a trace event, so the live view and your trace

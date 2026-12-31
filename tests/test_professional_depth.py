@@ -40,7 +40,7 @@ def test_only_a_read_is_tried_again(risk, runs):
 
     result, record, _ = go([("pay", {"amount": 5, "idempotency_key": "k-1"} if risk is Risk.IRREVERSIBLE
                              else {"amount": 5}), "done"], [pay], approver=allow_all)
-    assert len(ran) == runs and len(record.of("retry")) == runs - 1
+    assert len(ran) == runs and len(record.of("tool_retry")) == runs - 1
     assert bool(result.unresolved) is True                  # nobody claims to know
 
 
@@ -68,7 +68,9 @@ def test_a_write_that_may_have_happened_is_not_handed_to_another_writer():
     ran.clear(), go(call, pair(NotExecuted("refused at the door")))
     assert ran == ["send", "other"]                         # it surely did not happen
     ran.clear(), go(call, pair(TransientError("timeout"), Risk.READ))
-    assert ran == ["send", "other"]                         # reading twice does no harm
+    assert ran == ["send", "other"]                         # reading does no harm
+    result, _, model = go(call, pair(TransientError("timeout"), Risk.READ))
+    assert "may have happened" in result.unresolved[0] and "look it up first" in model.seen[-1][1]
 
 
 def test_a_write_that_works_on_the_second_call_is_no_longer_open():
@@ -209,6 +211,44 @@ def test_the_system_prompt_does_not_change_during_a_run(tmp_path):
         Harness([again], ToolRegistry(record.tools()), record=record, system=system).resume(path, fork_to=tmp_path / f"{kept}.json",
                                                                                           note="go on")
         assert (again.seen[0][0] == state["system"]) is kept and again.seen[0][0].startswith(system)
+        assert ("notes kept" in again.seen[0][1]) is kept        # new instructions bring the new notes along
+    # what somebody else noted while the run was paused is told, not written into the old prompt
+    record.confirm("The sea is deep.")
+    again = Spy(["done"])
+    Harness([again], ToolRegistry(record.tools()), record=record, system="Work.").resume(path)
+    assert again.seen[0][0] == state["system"] and "notes kept" in again.seen[0][1] and "The sea is deep." in again.seen[0][1]
+    # what the prompt holds is saved, not what the notes say by the time of the save
+    late = TaskRecord(tmp_path / "late.json")
+    late.confirm("Old.")
+
+    @tool
+    def jot(x: int):
+        """Another run notes something while this one is at work."""
+        late.confirm("New.")
+
+    @tool
+    def stop(x: int):
+        """The process dies."""
+        raise KeyboardInterrupt
+    tools = ToolRegistry([jot, stop])
+    with pytest.raises(KeyboardInterrupt):
+        Harness([Spy([("jot", {"x": 1}), ("stop", {"x": 1})])], tools, record=late).run("u", "s", "t", checkpoint=tmp_path / "late")
+    again = Spy(["done"])
+    Harness([again], tools, record=late).resume(tmp_path / "late")
+    assert "New." not in again.seen[0][0] and "New." in again.seen[0][1]
+
+
+def test_a_lite_trace_does_not_quote_what_a_retried_tool_was_given():
+    @tool
+    def look(q: str):
+        """Look something up."""
+        raise TransientError(f"timeout looking up {q}")
+
+    record = MemorySink()
+    tracer = Tracer(record)
+    tracer.detail = "lite"
+    Harness([FakeModel([("look", {"q": "blue whale"}), "done"])], ToolRegistry([look]), retry_base=0, tracer=tracer).run("u", "s", "t")
+    assert len(record.of("tool_retry")) == 2 and "blue whale" not in str(record.of("tool_retry"))
 
 
 class Api:
@@ -232,6 +272,9 @@ def test_the_growing_history_is_cached_and_the_stored_one_is_untouched():
     out = AnthropicClient("claude-sonnet-5-6", client=api, cache=True).step("sys", history, [])
     sent = api.calls[0][1]
     assert sent["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"} and "cache_control" in sent["system"][0]
+    many = [*history, {"role": "assistant", "content": "x"}, {"role": "user", "content": [{"type": "text", "text": "a"}] * 30}]
+    AnthropicClient("claude-sonnet-5-6", client=api, cache=True).step("sys", many, [])
+    assert [i for i, m in enumerate(api.calls.pop()[1]["messages"]) if "cache_control" in str(m)] == [0, 2]
     assert history == [{"role": "user", "content": "task"}] and "cache_control" not in sent      # refused by Bedrock
     assert out["usage"] == {"input": 100, "cache_read": 900, "cache_write": 0, "output": 10}
     AnthropicClient("claude-sonnet-5-6", client=api, params={"betas": ["x"]}).step("sys", history, [])
@@ -254,6 +297,9 @@ def test_prices_follow_the_model_wherever_it_runs():
         return AnthropicClient(name, client=Api(**usage), params=params).step("", [{"role": "user", "content": "x"}], [])["dollars"]
     plain = bill()
     assert bill(inference_geo="us") == pytest.approx(1.1 * plain) == pytest.approx(bill(params={"inference_geo": "us"}))
+    dated = Api(model="claude-haiku-4-5-20251001")
+    assert AnthropicClient("anthropic.claude-haiku-4-5", client=dated).step("", [{"role": "user", "content": "x"}], [])[
+        "dollars"] == pytest.approx(1.1 * _price("claude-haiku-4-5", 100, 10))
     assert bill("eu.anthropic.claude-sonnet-5-6") == pytest.approx(1.1 * plain) and bill(speed="fast") == pytest.approx(2 * plain)
 
 
@@ -307,3 +353,25 @@ def test_the_audit_sees_a_final_action_tagged_as_a_write_and_outside_text_that_c
     assert "P4.write-named-final:send_contract" in found and "P5.outside-text-can-act" in found
     assert found["P4.allow-all"] == "blocking"              # behind a policy it still says yes to everything
     assert "P5.outside-text-can-act" not in ids([refund, page], before_tool=lambda *a: None)
+
+
+def test_the_audit_sees_a_final_verb_at_the_end_of_a_write_tool_name_but_not_in_the_middle():
+    @tool(risk=Risk.WRITE)
+    def customer_refund(order: str):
+        """Refund an order in full to the card it was paid with."""
+
+    @tool(risk=Risk.WRITE)
+    def order_Delete(order: str):
+        """Delete an order and all of its lines from the shop."""
+
+    @tool(risk=Risk.WRITE)
+    def mark_refund_seen(order: str):
+        """Note on an order that someone has looked at its refund."""
+
+    @tool(risk=Risk.WRITE)
+    def update_email(address: str):
+        """Change the address we write to in a customer's profile."""
+
+    report = Harness([FakeModel([])], ToolRegistry([customer_refund, order_Delete, mark_refund_seen, update_email])).audit()
+    found = {f.id for f in report.findings if f.id.startswith("P4.write-named-final")}
+    assert found == {"P4.write-named-final:customer_refund", "P4.write-named-final:order_Delete"}

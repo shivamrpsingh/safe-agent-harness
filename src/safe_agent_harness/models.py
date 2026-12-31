@@ -45,6 +45,11 @@ class ModelRefused(RuntimeError):
     """The model declined (stop_reason "refusal"). The harness falls back to its next model."""
 
 
+def _plain(model: str) -> str:
+    """"us.anthropic.claude-haiku-4-5-20251001-v1:0" and "claude-haiku-4-5@20251001" are one model."""
+    return re.sub(r"([-@]\d{8})?(-v\d+(:\d+)?)?$", "", re.split(r"anthropic[./]", model)[-1])
+
+
 def _price(model: str, input_tokens: int, output_tokens: int, cache_read: int = 0,
            cache_write: int = 0, hour_write: int = 0, times: float = 1.0) -> float:
     """`hour_write` is the part of `cache_write` that is kept for an hour.
@@ -52,8 +57,7 @@ def _price(model: str, input_tokens: int, output_tokens: int, cache_read: int = 
     shortcut: a Google Cloud region is not part of the model name, so its 10% is not added;
     give that agent a lower dollar limit.
     """
-    # "us.anthropic.claude-haiku-4-5-20251001-v1:0" and "claude-haiku-4-5@20251001" are one model
-    name = re.sub(r"([-@]\d{8})?(-v\d+(:\d+)?)?$", "", re.split(r"anthropic[./]", model)[-1])
+    name = _plain(model)
     if "anthropic." in model and not model.startswith("global."):
         times *= REGIONAL_X
     pin, pout, pread = _PRICES.get(name, _UNKNOWN)
@@ -139,13 +143,15 @@ class AnthropicClient:
         if self.cache_system and system:
             kwargs["system"] = [{"type": "text", "text": system,
                                  "cache_control": {"type": "ephemeral"}}]
-        if self.cache and kwargs["messages"]:   # a mark on the last block works on every platform
-            *before, last = kwargs["messages"]
-            said = last["content"]
-            blocks = [{"type": "text", "text": said}] if isinstance(said, str) else list(said)
-            if last["role"] == "user" and blocks and blocks != [{"type": "text", "text": ""}]:
+        if self.cache:
+            # Marks on the last blocks work on every platform; the automatic field does not. The
+            # turn before is marked too: a step with many calls puts it out of reach otherwise.
+            sent = kwargs["messages"]
+            for i in [i for i, m in enumerate(sent) if m["role"] == "user" and m["content"]][-2:]:
+                said = sent[i]["content"]
+                blocks = [{"type": "text", "text": said}] if isinstance(said, str) else list(said)
                 blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
-                kwargs["messages"] = [*before, {**last, "content": blocks}]
+                sent[i] = {**sent[i], "content": blocks}
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
         for name, value in self.params.items():     # effort and a schema share output_config
@@ -170,7 +176,7 @@ class AnthropicClient:
         write = _field(usage, "cache_creation_input_tokens", 0) or 0
         served = _field(resp, "model", None) or self.name  # a fallback model bills at its rate
         # Bedrock answers with the plain name, so the endpoint is read from the one we asked for.
-        priced = self.name if "anthropic." in self.name and served in self.name else served
+        priced = self.name if _plain(self.name) == _plain(served) else served
         hour = _field(_field(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
         times = ((REGIONAL_X if "us" in (_field(usage, "inference_geo"), kwargs.get("inference_geo"))
                   else 1.0) * (FAST_X if _field(usage, "speed") == "fast" else 1.0))

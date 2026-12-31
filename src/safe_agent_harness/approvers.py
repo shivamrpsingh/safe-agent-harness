@@ -98,5 +98,5 @@ def policy_approver(rules: dict[str, Callable[[dict], bool]],
         except Exception:  # noqa: BLE001 - a broken rule escalates, never approves
             pass
         return ask(escalate, tool, args, request)
-    approve.escalate = escalate  # type: ignore[attr-defined]     # for the audit
+    approve.rules, approve.escalate = rules, escalate  # type: ignore[attr-defined]  # for the audit
     return approve
