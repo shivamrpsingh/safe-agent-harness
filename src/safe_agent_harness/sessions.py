@@ -51,7 +51,7 @@ MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|-
 GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
 UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
-SWITCHES = re.compile(GIT + r"(?:switch|checkout)\s+(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$))|\.)")       # to a branch that was there
+SWITCHES = re.compile(GIT + r"(?:switch|checkout)\s+(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$))|\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$))")       # to a branch that was there
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
@@ -272,9 +272,10 @@ class Session:
                     elif command and not b.get("is_error") and test_like(command):
                         done["test_like"] = True
                     moves = bool(MOVES.search(_plain(command)))
+                    ran = not b.get("is_error") or not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content"))
                     if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]]} for c in test_changes(None, "", None, command)] \
-                            if not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content")) else []
+                            if ran else []
                     else:
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]], "new": [_clean(n, 60) for n in c["new"]]}
                                          for c in test_changes(record, name, self._edits.get(str(b.get("tool_use_id"))), command)]
@@ -293,7 +294,7 @@ class Session:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
                         # shortcut: a folder that was deleted is not told, most are builds; tell it when git can say what was in it
                         gone = [_clean(os.path.join(where, n), 160) for n in paths_removed(command) if CODE_FILE.fullmatch(n.replace("*", "x"))]
-                        if gone and not b.get("is_error"):      # git lists only what is still there
+                        if gone and ran:                        # git lists only what is still there
                             done["files"] = gone[:200]
                     if command and not isinstance(diff, dict) and not b.get("is_error"):
                         done["switched"] = len(SWITCHES.findall(_plain(command)))

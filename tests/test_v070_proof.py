@@ -117,6 +117,7 @@ RED_OR_UNSURE = {
     "it passed on another branch, with a tool of your own": [("git switch main", "Switched"), ("mcp__ci__run_tests", "9 passed"), ("git switch fix", "Switched")],
     "it passed on another branch, and left at once": [("git switch main", "Switched"), ("pytest -q; git switch -", "9 passed")],
     "a file was deleted after": [("pytest -q", "9 passed"), ("rm src/cart.py", "")],
+    "a file was deleted by a command that failed later": [("pytest -q", "9 passed"), ("rm src/cart.py && grep -r cart src", "", True)],
     "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {
@@ -137,6 +138,7 @@ GREEN = {
     "back to main when it is done": [("git checkout fix", "Switched"), "edit", ("pytest -q", "9 passed"), ("git commit -am x && git checkout main", "Switched")],
     "tested, and looked at another branch": [("pytest -q", "9 passed"), ("git switch main", "Switched"), ("git switch -", "Switched")],
     "a deletion was refused": [("pytest -q", "9 passed"), ("rm src/cart.py", "The user doesn't want to proceed with this tool use.", True)],
+    "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
     "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
     "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml", "")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
