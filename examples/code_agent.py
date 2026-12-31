@@ -77,6 +77,8 @@ def code_tools(root: Path, most: int = 50) -> list[Tool]:
         around it when it does not, or set replace_all when every match should change."""
         file = inside(path)
         text = file.read_text(encoding="utf-8")
+        if old == new:
+            return failed("`old` and `new` are the same, so nothing would change")
         count = text.count(old) if old else 0
         if count == 0:
             return failed("`old` is not in the file: read the file again and copy the exact text")
@@ -103,7 +105,7 @@ def tested(answer: str, view: dict) -> Verdict:
     edits = [i for i, c in enumerate(calls) if c["tool"] in ("edit_file", "write_file") and c["ok"]]
     passed = [i for i, c in enumerate(calls) if c["tool"] == "run_tests" and c["ok"]]
     if not edits:
-        return Verdict(passed=False, reasons=["nothing was changed yet: make the change that was asked for"])
+        return Verdict(passed=False, reasons=["nothing was changed: make the change, or say why none is needed"])
     if passed and passed[-1] > edits[-1]:
         return Verdict(passed=True)
     return Verdict(passed=False, reasons=["the tests have not passed since the last edit"])
