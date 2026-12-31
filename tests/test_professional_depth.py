@@ -1,8 +1,10 @@
 """Faults found while mapping the Professional guide: repeated writes, what approvers see,
 what leaves by the stop message, whose data it is, and what a step really costs."""
+import copy
 import io
 import json
 import os
+import pickle
 import stat
 import time
 import uuid
@@ -14,7 +16,7 @@ from itertools import islice
 from typing import Annotated, Any, Generator, Iterable
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field, model_validator
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field, field_validator, model_validator
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
@@ -486,7 +488,7 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
     class Choices(BaseModel):
         amount: int = Field(validation_alias=AliasChoices("amountUsd", "amount_usd"))
         to: list[Bank] = []
-        note: bytes = b"\xff"
+        note: bytes = Field(default_factory=lambda: b"\xff")
         box: Box
         x: int = Field(validation_alias=AliasPath("deep", "x"))
         z: int = Field(validation_alias=AliasChoices("z", AliasPath("far", "z")))
@@ -505,8 +507,8 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
     for a in seen[:2]:
         assert a["amount"] == a["amountUsd"] == a["amount_usd"] == 900
         assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
-    assert not {"approved"} & {*seen[0], *seen[1]}      # a key the tool does not take
-    assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"] == {"x": 7}
+    assert str(seen[0]["approved"]).startswith("(sent, but") and "(sent, but" in seen[1]["approved"]    # labelled, never True
+    assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"]["x"] == 7 and "(sent, but" in seen[1]["deep"]["y"]
     assert seen[0]["far"] == {"z": 5} and seen[1]["order"] == {"qty": 2, "price": 3, "total": 6}
     assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
 
@@ -627,6 +629,12 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
             (Cents, {"amount_cents": 90000}, lambda a: a.get("amount_cents", 0) <= 5000),
             (Cents, {"amount_cents": 90000}, lambda a: "amount_cents" not in a or a["amount_cents"] <= 5000),
             (Nested, {"p": {"amountUsd": 900}}, lambda a: a["p"].get("amountUsd", 0) <= 50),
+            *((Cents, {"amount_cents": 90000}, r) for r in (
+                lambda a: a.pop("amount_cents", 0) <= 50, lambda a: a.setdefault("amount_cents", 0) <= 50,
+                lambda a: a.copy().get("amount_cents", 0) <= 50, lambda a: (a | {}).get("amount_cents", 0) <= 50,
+                lambda a: dict(a).get("amount_cents", 0) <= 50, lambda a: "amount_cents" not in a.keys(),
+                lambda a: (a.get("amount_cents") or 0) <= 50, lambda a: float(a.get("amount_cents", 0)) <= 50,
+                lambda a: not a.get("amount_cents"), lambda a: a.get("amount_cents") != 90000)),
             (Named, {"names": ["bob", "mallory"]}, lambda a: "mallory" not in a["names"])):
         ran, asked = [], []
         t = Tool("pay", "Pay.", model, lambda a: ran.append(a) or "paid", Risk.IRREVERSIBLE)
@@ -637,6 +645,44 @@ def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
         Harness([call], ToolRegistry([t]), approver=allow_all, before_tool=lambda t, a, v: None if rule(a) else "no").run("u", "s", "t")
         assert not ran
     assert asked[0]["names"] == ["bob", "mallory"]
+
+
+def test_a_legitimate_call_still_reaches_the_person_and_the_tool():
+    class Doc(BaseModel):
+        title: str = ""
+        amount: int = 0
+
+    class Send(BaseModel):
+        doc: Doc
+
+    ran, asked = [], []
+    t = Tool("send", "Send.", Send, lambda a: ran.append(a) or "sent", Risk.IRREVERSIBLE)
+
+    def person(name, a, r):         # a channel shared by many tools, that prints what it gets
+        asked.append(f"{a.get('title', name)} {a.get('reason', '')} {json.dumps(a)} {r.model_dump_json()} {pickle.loads(pickle.dumps(copy.deepcopy(a)))}")
+        return True
+    call = ("send", {"doc": {"title": "Plan", "amount": 900}, "reason": "because", "idempotency_key": "k"})
+    for approver in (person, policy_approver({}, escalate=person), policy_approver({"send": lambda a: a.get("amount", 0) <= 50})):
+        Harness([FakeModel([call, "done"])], ToolRegistry([t]), approver=approver).run("u", "s", "t")
+    assert len(ran) == 3 and len(asked) == 2 and "does not take this" in asked[0] and "because" not in asked[0]
+    # the model is told what to leave out, and the same key can be used again
+    model = Spy([call, ("send", {k: v for k, v in call[1].items() if k != "reason"}), "done"])
+    Harness([model], ToolRegistry([t]), approver=lambda n, a, r: bool(a.get("reason") or "none")).run("u", "s", "t")
+    assert len(ran) == 4 and "'reason' is not an argument" in "".join(m for _, m in model.seen)
+
+    class Lower(BaseModel):
+        to: Any
+
+        @field_validator("to")
+        @classmethod
+        def low(cls, v):
+            return map(str.lower, v)
+
+    ran.clear(), asked.clear()
+    t = Tool("mail", "Mail.", Lower, lambda a: ran.append(list(a.to)) or "sent", Risk.IRREVERSIBLE)
+    Harness([FakeModel([("mail", {"to": ["A@X"], "idempotency_key": "k"}), "done"])], ToolRegistry([t]),
+            approver=lambda n, a, r: asked.append(a["to"]) or True, before_tool=lambda n, a, v: None if all(a["to"]) else "no").run("u", "s", "t")
+    assert ran == asked == [["a@x"]]
 
 
 def test_a_number_is_shown_only_when_it_is_the_exact_amount():

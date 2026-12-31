@@ -25,6 +25,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import partial
 from pathlib import Path
+from types import GeneratorType
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, create_model
@@ -174,7 +175,8 @@ def _put(box: Any, path: tuple, value: Any) -> Any:
 
 
 # what pydantic hands the tool for an `Iterable` or `Generator`: checked only while it is read, once
-_LAZY = type(TypeAdapter(Iterable[int]).validate_python([]))
+# and what a validator of your own may return
+_LAZY = (type(TypeAdapter(Iterable[int]).validate_python([])), GeneratorType, map, filter, zip)
 
 
 class _Items(Iterator):
@@ -192,7 +194,7 @@ def _keep(value: Any, seen: dict | None = None) -> Any:
     """Make every read-once argument one that can be looked at first, and touch nothing else.
     Used again before each reader, so each starts from the first item."""
     seen = {} if seen is None else seen         # an object can point back at itself
-    if isinstance(value, (_LAZY, _Items)):
+    if isinstance(value, (*_LAZY, _Items)):
         return _Items([_keep(v, seen) for v in (value.items if isinstance(value, _Items) else value)])
     if id(value) in seen:
         return seen[id(value)][1]
@@ -221,41 +223,42 @@ def _keep(value: Any, seen: dict | None = None) -> Any:
     return value
 
 
-class _Shown(dict):
-    """What a rule reads. A name the model sent and the tool does not take must not look merely
-    absent, or `a.get("amount_cents", 0) <= 50` passes. Reading one raises, and a rule that raises
-    refuses the call or asks a person."""
-
-    sent: frozenset = frozenset()
-
-    def _known(self, key: Any) -> bool:
-        there = super().__contains__(key)
-        if not there and key in self.sent:
-            raise KeyError(f"'{key}' was sent, but it is not what the tool receives")
-        return there
-
-    __contains__ = _known
-
-    def get(self, key: Any, default: Any = None) -> Any:
-        return self[key] if self._known(key) else default
+class NotTaken(Exception):
+    """A rule used a value that the model sent and the tool does not take."""
 
 
-def _sent(value: Any) -> frozenset:
-    """Every name the model used, at any depth."""
-    # shortcut: one set for the whole call, so a rule also raises on a name sent only elsewhere in
-    # it; keep the names per level if that ever refuses a call it should not
-    if isinstance(value, dict):
-        return frozenset(value).union(*map(_sent, value.values()))
-    return frozenset().union(*map(_sent, value)) if isinstance(value, list) else frozenset()
+class _Unused(str):
+    """Stands where the model sent a name the tool does not take. A person can read it; a rule
+    that decides by it raises. If the name were only missing, `a.get("amount_cents", 0) <= 50`
+    would pass; with the sent value there, a made-up `approved: true` would count."""
+
+    def __new__(cls, name: str):
+        self = super().__new__(cls, "(sent, but the tool does not take this)")
+        self.name = name
+        return self
+
+    def __getnewargs__(self) -> tuple:
+        return (self.name,)
+
+    def _decide(self, *_: Any) -> Any:
+        raise NotTaken(f"'{self.name}' is not an argument of this tool. Send the call again without it.")
+
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __contains__ = _decide  # type: ignore[assignment]
+    __bool__ = __len__ = __iter__ = __getitem__ = __hash__ = __int__ = __float__ = _decide  # type: ignore[assignment]
+    startswith = endswith = lower = upper = casefold = strip = split = _decide  # type: ignore[assignment]
 
 
-def _for_rules(view: Any, sent: frozenset) -> Any:
-    if isinstance(view, dict):
-        out = _Shown((k, _for_rules(v, sent)) for k, v in view.items())
-        out.sent = sent
+def _with_unused(view: Any, given: Any) -> Any:
+    """The view, plus every name the model sent beside it, each where it was sent."""
+    # shortcut: a key that validation rewrites (a date used as a dict key) counts as not taken, so
+    # a person is asked; compare the checked keys if that ever gets in the way
+    if isinstance(view, dict) and isinstance(given, dict):
+        out = {k: _with_unused(v, given.get(k)) for k, v in view.items()}
+        if all(isinstance(k, str) for k in view):
+            out.update({k: _Unused(k) for k in given if k not in view})
         return out
-    if isinstance(view, (list, tuple)) and not hasattr(view, "_fields"):
-        return type(view)(_for_rules(v, sent) for v in view) if type(view) in (list, tuple) else view
+    if type(view) in (list, tuple) and isinstance(given, (list, tuple)):
+        return type(view)(_with_unused(v, given[i] if i < len(given) else None) for i, v in enumerate(view))
     return view
 
 
@@ -1137,7 +1140,7 @@ class Harness:
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
-    def _refused(self, run: _Run, t: Tool, args: BaseModel, sent: frozenset) -> str | None:
+    def _refused(self, run: _Run, t: Tool, args: BaseModel, given: dict) -> str | None:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
@@ -1146,16 +1149,16 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, _for_rules(_will_run(args), sent), view)
+            why = self.before_tool(t.name, _with_unused(_will_run(args), given), view)
         except Exception as e:  # noqa: BLE001
-            why = f"the rule for this tool failed ({type(e).__name__})"
+            why = f"the rule for this tool failed ({e if isinstance(e, NotTaken) else type(e).__name__})"
         if why is None:
             return None
         why = str(why) or "a rule does not allow this call"
         self.tracer.event(run.trace_id, "tool_blocked", tool=t.name, reason=why[:300])
         return f"BLOCKED: {why}"
 
-    def _approve(self, run: _Run, t: Tool, raw_args: dict, sent: frozenset) -> str | None:
+    def _approve(self, run: _Run, t: Tool, raw_args: dict, given: dict) -> str | None:
         """None when approved, or the text that tells the model it was not."""
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
                                   description=t.description.split("\n")[0], task=run.task,
@@ -1165,10 +1168,10 @@ class Harness:
                           undo=t.undo)
         asked = time.time()
         try:
-            request.args = _for_rules(raw_args, sent)
+            request.args = _with_unused(raw_args, given)
             ok = ask(self.approver, t.name, request.args, request)
         except Exception as e:  # noqa: BLE001 - approver failure = deny
-            ok = False
+            ok = str(e) if isinstance(e, NotTaken) else False
             self.tracer.event(run.trace_id, "approver_error", tool=t.name, error=str(e))
         finally:
             _waited(asked)
@@ -1371,13 +1374,12 @@ class Harness:
                 settled = self._settle(run, t, args, raw_args, key)
                 if settled is not None:
                     return settled
-        sent = _sent(payload)
-        refused = self._refused(run, t, args, sent)
+        refused = self._refused(run, t, args, payload)
         if refused is not None:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key}, sent)
+            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key}, payload)
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash
