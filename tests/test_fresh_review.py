@@ -14,6 +14,7 @@ from safe_agent_harness.approvers import ApprovalRequest
 from safe_agent_harness.audit import hosts
 from safe_agent_harness.checks import checks, judged, said
 from safe_agent_harness.core import unfinished
+from safe_agent_harness.guards import redact
 from safe_agent_harness.proof import card
 
 
@@ -223,6 +224,9 @@ def test_private_data_does_not_get_out_at_a_cut_or_as_a_name_or_a_number():
     assert "bob" not in json.dumps(record.events) and "alice" not in json.dumps(record.events)
     last = record.events[-1]["args"]
     assert sorted(map(str, last.values())) == ["1", "2", "41111", "[REDACTED:card]"]
+    record.events.clear()
+    run([("run_tests", {})], [Tool("run_tests", "Run.", Title, lambda a: "5 passed" + " a@b.co" * 30 + " 2 failed", Risk.READ)], tracer=Tracer(record))
+    assert record.of("tool_result")[0]["cut"]           # masking made it longer than what is kept
 
 
 def test_an_answer_is_still_what_its_schema_says_after_private_data_was_taken_out():
@@ -233,8 +237,16 @@ def test_an_answer_is_still_what_its_schema_says_after_private_data_was_taken_ou
     for order, at in (("A1", 1798700000), ("A1", 1798700000123), ("A1", 4155550134), ("mail bob@example.com", 1)):
         out = json.loads(check(json.dumps({"order": order, "paid_at": at})))
         assert out["paid_at"] == at and "bob@" not in out["order"]
-    with pytest.raises(OutputRejected):
-        check('{"order": "A1", "paid_at": 4111111111111111}')
+    for card_number in ("4111111111111111", "-4111111111111111", "4111111111111111.0"):
+        with pytest.raises(OutputRejected):
+            check('{"order": "A1", "paid_at": %s}' % card_number)
+
+    class Head(BaseModel):
+        authorization: str
+        shares: dict[str, int] = {}
+    out = json.loads(OutputValidator(schema=Head)('{"authorization": "Bearer abcdefghijklmnop", "shares": {"a@example.com": 1, "b@example.com": 2}}'))
+    assert "abcdef" not in out["authorization"] and sorted(out["shares"].values()) == [1, 2]
+    assert "0521234567" not in redact("call 0521234567")[0] and "123-4567" not in redact("052-123-4567")[0] and redact("at 1798700000")[1] == []
 
 
 def test_nothing_runs_after_a_helper_used_up_the_money_or_the_switch_was_set(monkeypatch):
@@ -271,15 +283,22 @@ def test_a_new_run_does_not_wipe_the_record_of_an_open_payment(tmp_path):
         agent.run("u", "s", "t", checkpoint=file)
     end = agent.run("u", "s", "t", checkpoint=file, structured=True)
     assert len(ran) == 1 and end.status == "degraded" and "resume()" in end.answer and "submitted" in file.read_text()
+    # an outcome that is unknown in another conversation, or in a run that finished, keeps nobody from starting
+    late = Tool("pay", "Pay.", Amount, lambda a: ToolResult(status="environment_failure", unresolved=["see tx-9"]), Risk.IRREVERSIBLE, dollars=2)
+    agent = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k"}), "done", "one", "two", "three"])], ToolRegistry([late]), approver=allow_all)
+    first = agent.run("u", "s", "t", checkpoint=tmp_path / "a", structured=True)
+    assert first.cost == 2 and any("tx-9" in u for u in first.unresolved)
+    assert [agent.run("u", s, "t", checkpoint=tmp_path / f, structured=True).answer for s, f in (("s", "a"), ("s2", "b"), ("s2", "b"))] == ["one", "two", "three"]
 
 
 def test_counts_that_do_not_add_up_are_not_a_pass():
-    for text, how in (("8/10 passed", ""), ("8 of 10 passed", ""), ("3 passed out of 10", ""), ("10/10 passed", "passed"), ("3/10 passed\n10/10 passed", "passed"), ("5 passed, 1 test failed", "failed"),
+    for text, how in (("8/10 passed", ""), ("8 of 10 passed", ""), ("3 passed out of 10", ""), ("10/10 passed", "passed"), ("8/10 passed\n5/5 passed", ""), ("0/0 passed", ""), ('{"passed": 8, "total": 10}', ""), ('{"passed": 10, "total": 10}', "passed"), ("5 passed, 1 test failed", "failed"),
                       ("10 passed, 2 timed out", "failed"), ("('5 passed', 1)", ""), ("('5 passed', 0)", "passed"), ('{"code": 1, "output": "5 passed"}', "failed"), ('{"status": 200, "out": "5 passed"}', "passed")):
         assert said(text) == how, text
     for c in ("./gradlew :app:test", "make TESTS=tests/test_a.py test", 'env PYTEST_ADDOPTS="-k total" pytest', "cargo test -pcore"):
         assert [x["part"] for x in checks(c)] == [True], c
-    assert [x["part"] for x in checks("./gradlew test") + checks("make clean test")] == [False, False]
+    assert [x["part"] for x in checks("./gradlew test") + checks("make clean test") + checks("make CFLAGS=-O2 test")] == [False] * 3
+    assert all(r["part"] for r in judged(checks("make test-a && make test-b"), {"content": "10 passed, 3 deselected"}))
 
 
 def test_an_eval_check_must_give_its_answer():

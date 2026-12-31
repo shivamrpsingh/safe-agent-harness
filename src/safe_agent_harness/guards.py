@@ -11,6 +11,7 @@ import json
 import re
 import socket
 from dataclasses import dataclass, field
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ValidationError
@@ -99,7 +100,7 @@ PII_PATTERNS: dict[str, str] = {
     "email": r"[\w.+-]{1,64}@[\w-]+\.[\w.-]+",       # the limit keeps long unbroken text quick
     "us_ssn": r"\b\d{3}-\d{2}-\d{4}\b",
     "card": r"\b(?:\d[ -]?){13,16}\b",
-    "phone": r"(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d{2}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)",
+    "phone": r"(?<!\d)(?:\+?1[ .-]?)?(?:\(?\d{3}\)?[ .-]|\(\d{3}\)|[02-9]\d{2})\d{3}[ .-]?\d{4}(?!\d)",
     "aws_key": r"\bAKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
     "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
@@ -124,6 +125,44 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
         if n:
             found.append(kind)
     return text, found
+
+
+def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[str], bool] | None = None) -> Any:
+    """Redact inside dicts and lists, so that JSON stays JSON. A value is read together with its name,
+    because `authorization` says what the word beside it is. `number` says which numbers are private."""
+    if isinstance(value, dict):
+        out: dict = {}
+        for k, v in value.items():
+            name = redact(k, kinds)[0] if isinstance(k, str) else k
+            if isinstance(k, str) and isinstance(v, str):
+                clean, found = redact(json.dumps({k: v}, ensure_ascii=False), kinds)
+                try:
+                    (v,) = json.loads(clean).values() if found else (v,)
+                except ValueError:
+                    v = f"[REDACTED:{found[0]}]"
+            while name in out:              # two addresses become one word: keep both values
+                name = f"{name} again"
+            out[name] = redact_values(v, kinds, number)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_values(v, kinds, number) for v in value]
+    if isinstance(value, str):
+        return redact(value, kinds)[0]
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return "[REDACTED:card]" if (not kinds or "card" in kinds) and (number or _card_length)(str(abs(value)).removesuffix(".0")) else value
+    return redact(str(value), kinds)[0]     # an object that json would write out as text
+
+
+def _card_length(digits: str) -> bool:
+    return digits.isdigit() and 13 <= len(digits) <= 16
+
+
+def _is_card(digits: str) -> bool:
+    """13 to 16 digits that begin with 2 to 6, with the check digit that every card number has."""
+    twice = [sum(divmod(int(d) * 2, 10)) for d in digits[-2::-2]] if digits.isdigit() else []
+    return _card_length(digits) and digits[0] in "23456" and (sum(twice) + sum(map(int, digits[-1::-2]))) % 10 == 0
 
 
 @dataclass
@@ -159,28 +198,10 @@ class OutputValidator:
         if self.redact_kinds != []:
             clean, _ = redact(text, self.redact_kinds)
             if clean != text and self.schema is not None:       # value by value, so that it is still JSON
-                clean = json.dumps(self._masked(json.loads(text)), ensure_ascii=False)
+                clean = json.dumps(redact_values(json.loads(text), self.redact_kinds, _is_card), ensure_ascii=False)     # other numbers stay
                 try:
                     self.schema.model_validate_json(clean)
                 except ValidationError as e:
                     raise OutputRejected("private data stands where the schema does not allow it to be taken out", fixable=True) from e
             text = clean
         return text
-
-    def _masked(self, value: Any) -> Any:
-        if isinstance(value, str):
-            return redact(value, self.redact_kinds)[0]
-        if isinstance(value, dict):
-            return {redact(k, self.redact_kinds)[0]: self._masked(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self._masked(v) for v in value]
-        # a number stays one, unless it is a card's: those begin with 2 to 6 and add up
-        if isinstance(value, int) and (self.redact_kinds is None or "card" in self.redact_kinds) and _is_card(str(value)):
-            return "[REDACTED:card]"
-        return value
-
-
-def _is_card(digits: str) -> bool:
-    """13 to 16 digits with the check digit that every card number has."""
-    twice = [sum(divmod(int(d) * 2, 10)) for d in digits[-2::-2]] if digits.isdigit() else []
-    return 13 <= len(digits) <= 16 and digits[0] in "23456" and (sum(twice) + sum(map(int, digits[-1::-2]))) % 10 == 0

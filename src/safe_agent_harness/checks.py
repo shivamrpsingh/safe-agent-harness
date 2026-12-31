@@ -237,7 +237,7 @@ def _script(name: str, rest: list[str], some: bool) -> tuple[str, bool, list[str
         if name in SCRIPTS or name in ("make", "just", "rake", "mix", "deno") or name.startswith(("gradle", "mvn", "dotnet", "swift", "go", "cargo")):
             if not plain:
                 if name in ("make", "just", "gradle", "gradlew", "mvn", "mvnw") and i + 1 < len(rest):
-                    some = some or bool(GIVEN.match(w))   # make TESTS=one.py test
+                    some = some or bool(GIVEN.match(w)) and not BUILDS.match(w)     # make TESTS=one.py test
                     continue                              # make clean test, mvn clean verify
                 return None
             if name in ("go", "cargo", "dotnet", "swift") and plain[1] == "build":
@@ -382,9 +382,11 @@ def said(text: str, status: str | None = None, cut: bool = False) -> str:
     the word of a ToolResult, and `cut` says that the text is not all of it."""
     text = GOOD_LINE.sub("", text)
     passed = PASSED.search(text) or GO_PASSED.search(text)
-    if counts := list(COUNTS.finditer(text)):       # the last one: those before it may be progress
-        m = counts[-1]
-        passed = int(m[1] or m[3]) >= int(m[2] or m[4])
+    counts = [(int(m[1] or m[3]), int(m[2] or m[4])) for m in COUNTS.finditer(text)]
+    if total := re.search(r"[\"']total[\"']\s*:\s*(\d{1,7})", text):       # {"passed": 8, "total": 10}
+        counts += [(int(m[1]), int(total[1])) for m in re.finditer(r"[\"']passed[\"']\s*:\s*(\d{1,7})", text)]
+    if counts:
+        passed = all(done >= of > 0 for done, of in counts)
         cut = cut or not passed
     if FAILED.search(text) or BAD_RESULT.search(text) or BAD_START.match(text) and not passed:
         return "failed"
@@ -432,7 +434,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
         else:
             state = ""
         left = {"part": True, "only": c["only"] or "some were deselected", "doubt": False} if c["tests"] and state == "passed" and SOME_LEFT.search(text) \
-            and (alone or c["name"] in ("pytest", "py.test")) else {}
+            and (alone or c["name"] in ("pytest", "py.test") or not any(o["name"] in ("pytest", "py.test") for o in found)) else {}
         out.append({k: v for k, v in c.items() if k[0] != "_"} | left | {"state": state, "beside": beside})
     return out
 

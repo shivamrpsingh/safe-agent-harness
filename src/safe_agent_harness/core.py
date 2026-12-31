@@ -33,7 +33,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAda
 from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, NotTaken, allow_all, ask
-from .guards import OutputRejected, redact, scan_injection, wrap_tool_output
+from .guards import OutputRejected, redact, redact_values, scan_injection, wrap_tool_output
 
 log = logging.getLogger("safe_agent_harness")
 
@@ -95,26 +95,6 @@ class MemorySink:
         return [e for e in self.events if e["event"] == kind]
 
 
-def _scrub(value: Any) -> Any:
-    """Redact PII and secrets in every string of a trace event."""
-    if isinstance(value, str):
-        return redact(value)[0]
-    if isinstance(value, dict):
-        out: dict = {}
-        for k, v in value.items():
-            name = redact(k)[0] if isinstance(k, str) else k
-            while name in out:              # two addresses become one word: keep both values
-                name = f"{name} again"
-            out[name] = _scrub(v)
-        return out
-    if isinstance(value, (list, tuple)):
-        return [_scrub(v) for v in value]
-    if value is None or isinstance(value, (bool, float)) or isinstance(value, int) and abs(value) < 10**12:
-        return value
-    said = redact(str(value))[0]            # a card number sent as a number, or an object that json would write out as text
-    return value if isinstance(value, int) and said == str(value) else said
-
-
 def _cut(text: str, keep: int) -> str:
     """The start of a text. Masked first and cut after, so half an address at the cut is not left readable."""
     return redact(text)[0][:keep]
@@ -147,7 +127,7 @@ class Tracer:
                                    for p in data["planned"]]
         ids = {k: data.pop(k) for k in ("parent",) if k in data}   # an id is not text to scrub
         if self.redact:
-            data = _scrub(data)
+            data = redact_values(data)
         rec = {"ts": round(time.time(), 3), "trace_id": trace_id, "event": kind, **data, **ids}
         try:
             self.sink(json.dumps(rec, default=str))
@@ -181,7 +161,7 @@ class FailureLog:
     def record(self, trace_id: str, where: str, error: str, context: dict,
                task: str = "") -> None:
         item = {"ts": round(time.time(), 3), "env": self.env, "trace_id": trace_id,
-                "where": where, **(_scrub if self.redact else dict)(
+                "where": where, **(redact_values if self.redact else dict)(
                     {"error": error, "context": context, "task": task})}
         self.items.append(item)
         if self.path:
@@ -1504,11 +1484,7 @@ class Harness:
         if key:
             run.keys.submitted.pop(key, None)
             run.keys.seen.add(key)
-        if t.dollars or t.gpu_minutes:
-            try:
-                self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
-            except BudgetExceeded as e:         # this did happen, so it is written down before the run stops
-                run.over = e
+        self._cost(run, t)
         if t.untrusted_output:  # P5
             run.untrusted = True
             hits = scan_injection(result)
@@ -1518,10 +1494,18 @@ class Harness:
         keep = 2000 if self.tracer.detail == "full" else 300
         if took is not None:
             meta["took"] = took
-        if len(result) > keep:
+        shown = redact(result)[0] if self.tracer.redact else result
+        if len(shown) > keep:
             meta["cut"] = True
-        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=self.tracer.cut(result, keep), **meta)
+        self.tracer.event(run.trace_id, "tool_result", tool=t.name, result=shown[:keep], **meta)
         return result
+
+    def _cost(self, run: _Run, t: Tool) -> None:
+        if t.dollars or t.gpu_minutes:
+            try:
+                self._charge(run, dollars=t.dollars, gpu_minutes=t.gpu_minutes, count_step=False)
+            except BudgetExceeded as e:         # this did happen, so it is written down before the run stops
+                run.over = e
 
     def _was_going(self, run: _Run) -> str:
         """The answer for a write that had been sent when the run was stopped: nobody knows whether it happened."""
@@ -1611,7 +1595,7 @@ class Harness:
                 return f"BLOCKED: the agent was switched off, so '{name}' did not run"
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
-            run.keys.submitted[key] = {"tool": name, "args": raw_args}
+            run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id}
             self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
             self._persist(run)
         elif t.risk is Risk.WRITE:              # the same evidence for a write: `resume` does not send it again
@@ -1643,9 +1627,14 @@ class Harness:
                 t.reconcile or out.status == "environment_failure" or out.category == "transient"):
             # it did not get an answer either: returned or raised, the outcome is as unknown
             settled = self._settle(run, t, args, raw_args, key, error=RuntimeError(out.summary or out.status))
-            if settled is not None:
-                run.failed_result = run.failed_result or settled.startswith("OUTCOME UNKNOWN")
-                return settled
+            if settled is not None and key not in run.keys.submitted:
+                return settled              # looked up: it did happen
+            if settled is not None:         # still unknown: keep what the tool said and what the call cost
+                for item in out.unresolved or ():
+                    run.note(f"{self._label(name, raw_args)}{item}")
+                self._cost(run, t)
+                said = out.model_dump_json(exclude_none=True)
+                return f"{settled} The tool said: {wrap_tool_output(name, said) if t.untrusted_output else said}"
         return self._finish_tool(run, t, raw_args, out, key, round(time.time() - began, 2))
 
     # ------------------------------------------------------------ run state
@@ -1735,7 +1724,10 @@ class Harness:
         """The irreversible action that the run saved here had sent, and never saw confirmed."""
         try:
             state = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
-            return next((str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()), "")
+            going = (state.get("step") or {}).get("going")          # then a helper of it may have sent the action
+            return "" if state.get("status") == "ok" else next((
+                str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
+                if going or c.get("run") in (None, state.get("trace_id"))), "")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return ""                   # not a checkpoint of ours
 
@@ -1988,8 +1980,8 @@ class Harness:
                                   "for production: " + ", ".join(self._ready()))
             if lost := self._left_open(checkpoint):     # a new run here would wipe the only record of it
                 run.note(f"{lost}: outcome unknown")
-                return self._stop(run, "error", f"{checkpoint} holds a run that was stopped while '{lost}' was "
-                                  "going. Continue that one with resume(), or look the action up and delete the file")
+                return self._stop(run, "error", f"{checkpoint} holds an unfinished run in which nobody knows whether "
+                                  f"'{lost}' happened. Continue it with resume(), or look the action up and delete the file")
             if not self.rate.allow(user_id):
                 return self._stop(run, "rate_limited", "rate limit reached, try again shortly")
 

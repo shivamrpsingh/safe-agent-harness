@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -38,7 +39,8 @@ def run_in_sandbox(code: str, *, timeout: int = 10, use_docker: bool = True,
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=tmp)
         except subprocess.TimeoutExpired as e:
             if use_docker:                  # stopping the docker command leaves the container running
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
             raise TransientError(f"sandbox timed out after {timeout}s") from e
         if out.returncode != 0:
             return f"ERROR: {out.stderr.strip()[-500:]}"
