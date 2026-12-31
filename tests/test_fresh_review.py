@@ -818,6 +818,7 @@ JEST = "Test Suites: 3 passed, 3 total\nTests:       20 passed, 20 total\n"
     ("npm run build; echo \"[exit:$?]\"", "[exit:1]", "failed"),
     ("npm run build 2>&1 | tail -n 1", "> Build failed because of webpack errors", "failed"),
     ("npm run build 2>&1 | tail -20", "> shop@1.0.0 build\n> tsc || (echo 'build failed' && exit 1)\n", ""),
+    ("pnpm build | tail -20", "> shop@1.0.0 build /srv/app\n> vite build || echo \"build failed\"\nbuilt in 2s", ""),
     ("make build 2>&1 | tail -5", "make: *** [Makefile:2: build] Error 1", "failed"),
     ("npx mocha --color | tail -20", "\x1b[32m  5 passing\x1b[0m\n\x1b[31m  1 failing\x1b[0m", "failed"),
 ])
