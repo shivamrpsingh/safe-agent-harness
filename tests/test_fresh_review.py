@@ -553,7 +553,7 @@ def test_a_name_that_is_there_twice_and_a_new_line_do_not_hide_private_data():
     with pytest.raises(OutputRejected, match="token"):
         OutputValidator(schema=Head, block_on=["token"], redact_kinds=[])('{"authorization": "\\u0042earer abcdefghijklmnopqrst"}')
     assert json.loads(check('{"note": "x", "mobile_downloads": 5000000, "phone_numbers": [5551234567]}')) == {"note": "x", "mobile_downloads": 5000000, "phone_numbers": ["[REDACTED:phone]"]}
-    for name, private in (("customerPhone", True), ("tel_no", True), ("homephone", True), ("phone2", True), ("faxNumber", True), ("telNo", True), ("homeTel", True), ("customerCell", True), ("faxno", True), ("taxiPhone", True), ("HOME_PHONE", True), ("phone_e164", True), ("phone_backup", True), ("mobile_contact", True), ("usermobile", True), ("telephone_primary", True), ("cellphone_secondary", True), ("fax_other", True), ("mobile_user_phone", True), ("mobile_order_contact_phone", True), ("mobile_payment_amount", False), ("cell_value", False), ("tel_aviv_total", False), ("mobile_order_id", False), ("iPhone", False), ("phone_updated_at", False), ("cell_id", False), ("automobile_id", False), ("mobile_downloads_2025", False), ("phone_home", True), ("iphone_units_sold", False), ("mobile_users", False), ("hotel", False), ("cells", False)):
+    for name, private in (("customerPhone", True), ("tel_no", True), ("homephone", True), ("phone2", True), ("faxNumber", True), ("telNo", True), ("homeTel", True), ("customerCell", True), ("faxno", True), ("taxiPhone", True), ("HOME_PHONE", True), ("phone_e164", True), ("phone_backup", True), ("mobile_contact", True), ("usermobile", True), ("telephone_primary", True), ("cellphone_secondary", True), ("fax_other", True), ("mobile_user_phone", True), ("mobile_order_contact_phone", True), ("home_phone_or_cell_preferred", True), ("phone_cell_data", True), ("phone_number_value", True), ("mobile_payment_amount", False), ("cell_value", False), ("tel_aviv_total", False), ("mobile_order_id", False), ("iPhone", False), ("phone_updated_at", False), ("cell_id", False), ("automobile_id", False), ("mobile_downloads_2025", False), ("phone_home", True), ("iphone_units_sold", False), ("mobile_users", False), ("hotel", False), ("cells", False)):
         assert (redact_values({name: 521234567})[name] != 521234567) is private, name
 
 
@@ -743,6 +743,7 @@ def test_the_exit_wins_over_a_clean_total_and_what_comes_after_the_tests_does_no
         (folder / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
         assert one("npm test 2>&1 | tail -4", last, where=str(folder)) == state, script
     assert one("npm test 2>&1 | tail -40", "\n> shop@1.0.0 test\n> turbo run test\n\n" + last, where=str(folder)) == "passed"      # all of it is there
+    assert one("npm test -- --force 2>&1 | tail -40", "\n> shop@1.0.0 test\n> turbo run test --force\n\n" + last, where=str(folder)) == "passed"
     assert one("npm test 2>&1 | tail -8", "\n> b@1.0.0 test\n> node --test\n\n" + last, where=str(folder)) == ""       # it begins with a later package
     (folder / "package.json").write_text(json.dumps({"scripts": {"test": "mocha -r ts-node/register", "test:all": "npm run test --workspaces"}}))
     assert one("npm test | tail -4", "12 passing", where=str(folder)) == "passed" and one("npm run test:all | tail -4", last, where=str(folder)) == ""
@@ -759,10 +760,10 @@ def test_other_ways_to_change_a_file_and_to_hide_one():
         assert hidden not in _clean(text, 200), text
     assert "98765" not in redact(json.dumps("Call:\n+91 98765 43210"))[0] and "9876" not in redact("+919876543210")[0] and "123456" not in redact("Call +447911 123456")[0]
     assert "12345" not in _clean("mysql -u root -p12345 shop", 99) and "3306" in _clean("mysql -h db -P3306 -u root", 99)
-    assert not _undid("git stash", "No local changes to save") and _undid("git stash && git pull", "No local changes to save\nUpdating a..b") and _undid("git stash", "Saved working directory")
-    for text in ("the password is required", "delta +123456789 bytes", "mysql -h db -P3306 -u root", "docker run --name mysql -p3306:3306 mysql:8", "reset the password to continue", "pass the build +1 2026 10"):
+    assert not _undid("git -C sub stash", "No local changes to save") and not _undid("git stash", "No local changes to save") and _undid("git stash && git pull", "No local changes to save\nUpdating a..b") and _undid("git stash", "Saved working directory")
+    for text in ("the password is required", "delta +123456789 bytes", "delta: +12345.6789", "mysql -h db -P3306 -u root", "docker run --name mysql -p3306:3306 mysql:8", "reset the password to continue", "pass the build +1 2026 10"):
         assert _clean(text, 200) == text
-    for command, moves in (("git checkout -b fix && sed -i s/a/b/ x.py", False), ("git switch -c fix", False), ("git checkout -b fix origin/main", True), ("git checkout -b fix 2>&1 && python gen.py", False), ("git switch -c fix -q && ls", False), ("git switch -c fix origin/main && ls", True), ("git switch main", True), ("git checkout main", True)):
+    for command, moves in (("git checkout -b fix && sed -i s/a/b/ x.py", False), ("git switch -c fix", False), ("git checkout -b fix origin/main", True), ("git checkout -b fix 2>&1 && python gen.py", False), ("git switch -c fix -q && ls", False), ("git switch -c fix --discard-changes", True), ("git checkout -b fix -f", True), ("git switch -c fix origin/main && ls", True), ("git switch main", True), ("git checkout main", True)):
         assert bool(MOVES.search(command)) is moves, command
     assert "hunter2" not in _clean("mysql -u root -phunter2 shop", 200) and "hunter2" not in _clean("docker login -u me -p hunter2 ghcr.io", 200)
 

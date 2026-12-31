@@ -47,8 +47,9 @@ READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 # Git itself writes files for these: they are not the agent's changes.
-MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+-[\w-]+)*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+-[\w-]+)*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
-UNDOES = re.compile(r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
+MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
+GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
+UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
@@ -70,7 +71,7 @@ def _undid(command: str, said: str) -> bool:
     """Whether this command put other files in place. A stash that found nothing to put away did not."""
     line = _plain(command)
     if "No local changes" in said:
-        line = re.sub(r"\bgit\s+stash\b(?!\s+(?:pop|apply))", "", line)
+        line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
     return "up to date" not in said and bool(UNDOES.search(line))
 
 
