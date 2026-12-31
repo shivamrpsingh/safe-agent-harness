@@ -31,8 +31,9 @@ EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patc
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
-NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code)(?:_|$)|edit$|^write$", re.IGNORECASE)      # a tool that changes files, whatever its arguments are called
+NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|script)(?:_|$)|edit$|^write$", re.IGNORECASE)      # a tool that changes files, whatever its arguments are called
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
+CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
 CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
 WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
@@ -309,8 +310,11 @@ def card(events: Iterable[dict], run: str) -> dict | None:
             ok, tool = kind == "tool_result" and e.get("status") in (None, "", "ok"), str(call.get("tool"))
             if ok and EDITS.search(tool.rsplit("__", 1)[-1]):
                 path = next((v for k, v in args.items() if v and isinstance(v, str) and PATH_ARG.fullmatch(k)), None)
+                writes = NAMES_FILE.search(tool.rsplit("__", 1)[-1])
+                if not path and not writes:     # its name does not say so, but what it was given does
+                    path = next((v for v in args.values() if isinstance(v, str) and CODE_FILE.fullmatch(v)), None)
                 changed(path, i)
-                unnamed += not path and not e.get("files") and bool(NAMES_FILE.search(tool))
+                unnamed += not path and not e.get("files") and bool(writes)
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
