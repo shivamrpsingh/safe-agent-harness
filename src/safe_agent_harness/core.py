@@ -19,14 +19,15 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, ValidationError, create_model
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, create_model
 from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, allow_all, ask
@@ -158,56 +159,139 @@ def _names(field: Any) -> list[tuple]:
     return [tuple(a.path) if isinstance(a, AliasPath) else (a,) for a in (field.alias, *also) if a]
 
 
-def _keep(value: Any) -> Any:
-    """Turn values that can be read only once (an `Iterable` argument) into lists, in place. Whoever
-    looks at the arguments first would otherwise leave the tool with nothing."""
-    if isinstance(value, Iterator):
-        return [_keep(v) for v in value]
+def _put(box: Any, path: tuple, value: Any) -> Any:
+    """`box` with `value` at `path`: dicts for names and lists for positions, as the model sent it."""
+    step, *rest = path
+    if isinstance(step, int):
+        box = list(box) if isinstance(box, list) else []
+        at = step if step >= 0 else len(box)        # "the last one" is shown after the others
+        box += [None] * (at + 1 - len(box))
+        box[at] = _put(box[at], tuple(rest), value) if rest else value
+    else:
+        box = dict(box) if isinstance(box, dict) else {}
+        box[step] = _put(box.get(step), tuple(rest), value) if rest else value
+    return box
+
+
+# what pydantic hands the tool for an `Iterable` or `Generator`: checked only while it is read, once
+_LAZY = type(TypeAdapter(Iterable[int]).validate_python([]))
+
+
+class _Items(Iterator):
+    """An `Iterable` argument that was checked already. The tool reads it as it always did; whoever
+    only looks at it reads `items`, and leaves the tool everything."""
+
+    def __init__(self, items: list):
+        self.items, self._left = items, iter(items)
+
+    def __next__(self) -> Any:
+        return next(self._left)
+
+
+def _keep(value: Any, seen: dict | None = None) -> Any:
+    """Make every read-once argument one that can be looked at first, and touch nothing else.
+    Used again before each reader, so each starts from the first item."""
+    seen = {} if seen is None else seen         # an object can point back at itself
+    if isinstance(value, (_LAZY, _Items)):
+        return _Items([_keep(v, seen) for v in (value.items if isinstance(value, _Items) else value)])
+    if id(value) in seen:
+        return seen[id(value)][1]
+    seen[id(value)] = value, value              # holding it keeps its id from being used again
+    if isinstance(value, tuple):
+        new = [_keep(v, seen) for v in value]
+        if any(a is not b for a, b in zip(new, value)):
+            seen[id(value)] = value, type(value)(*new) if hasattr(value, "_fields") else tuple(new)
+        return seen[id(value)][1]
     if isinstance(value, dict):
-        for k, v in value.items():
-            value[k] = _keep(v)
-    elif isinstance(value, list):
-        value[:] = [_keep(v) for v in value]
-    elif isinstance(value, tuple):
-        new = [_keep(v) for v in value]
-        return type(value)(*new) if hasattr(value, "_fields") else tuple(new)
-    elif isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
-        for name in type(value).model_fields if isinstance(value, BaseModel) else [f.name for f in fields(value)]:
-            object.__setattr__(value, name, _keep(getattr(value, name)))    # frozen ones too
+        parts, put = list(value.items()), value.__setitem__
+    elif isinstance(value, (list, deque)):
+        parts, put = list(enumerate(value)), value.__setitem__
+    elif isinstance(value, BaseModel):
+        parts, put = list(value.__dict__.items()), value.__dict__.__setitem__       # frozen ones too
+        _keep(value.model_extra, seen)
+    elif is_dataclass(value) and not isinstance(value, type):
+        parts = [(f.name, getattr(value, f.name, None)) for f in fields(value)]
+        put = partial(object.__setattr__, value)
+    else:
+        return value
+    for name, part in parts:
+        new = _keep(part, seen)
+        if new is not part:
+            put(name, new)
     return value
 
 
-def _will_run(value: Any, plain: bool = False) -> Any:
+class _Shown(dict):
+    """What a rule reads. A name the model sent and the tool does not take must not look merely
+    absent, or `a.get("amount_cents", 0) <= 50` passes. Reading one raises, and a rule that raises
+    refuses the call or asks a person."""
+
+    sent: frozenset = frozenset()
+
+    def _known(self, key: Any) -> bool:
+        there = super().__contains__(key)
+        if not there and key in self.sent:
+            raise KeyError(f"'{key}' was sent, but it is not what the tool receives")
+        return there
+
+    __contains__ = _known
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return self[key] if self._known(key) else default
+
+
+def _sent(value: Any) -> frozenset:
+    """Every name the model used, at any depth."""
+    # shortcut: one set for the whole call, so a rule also raises on a name sent only elsewhere in
+    # it; keep the names per level if that ever refuses a call it should not
+    if isinstance(value, dict):
+        return frozenset(value).union(*map(_sent, value.values()))
+    return frozenset().union(*map(_sent, value)) if isinstance(value, list) else frozenset()
+
+
+def _for_rules(view: Any, sent: frozenset) -> Any:
+    if isinstance(view, dict):
+        out = _Shown((k, _for_rules(v, sent)) for k, v in view.items())
+        out.sent = sent
+        return out
+    if isinstance(view, (list, tuple)) and not hasattr(view, "_fields"):
+        return type(view)(_for_rules(v, sent) for v in view) if type(view) in (list, tuple) else view
+    return view
+
+
+def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
     """What a call will really do: each checked value under its name and all its aliases, defaults
     and hidden fields included, at every depth. A rule sees the same value whichever name it reads,
     and never one the model wrote beside it, not even a key that the tool does not take. The real
     value, not what a serializer makes of it. `plain` is for people and policies: text, numbers,
     lists and dicts only."""
+    if id(value) in inside:
+        return "(itself)"
+    inside += (id(value),)
     if isinstance(value, RootModel):
-        return _will_run(value.root, plain)
+        return _will_run(value.root, plain, inside)
+    if isinstance(value, _Items):
+        return _will_run(value.items, plain, inside)
+    if plain and isinstance(value, Iterator):       # an open file, say: turning it into text would read it
+        return f"({type(value).__name__})"
     if isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
         kind = type(value)
         model = isinstance(value, BaseModel)
         known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
         worked_out = getattr(getattr(kind, "__pydantic_decorators__", None), "computed_fields", {})
-        out = dict(value.model_extra or {}) if model else {}
-        real = {n: _will_run(getattr(value, n), plain)
+        out = _will_run(value.model_extra or {}, plain, inside) if model else {}
+        real = {n: _will_run(value.__dict__[n] if model and n in value.__dict__ else getattr(value, n), plain, inside)
                 for n in (*(known if model else (f.name for f in fields(value))), *worked_out)}
         for name, info in known.items():
-            for *into, last in _names(info) if name in real else ():    # an InitVar is not kept
-                at = out
-                for step in into:
-                    if not isinstance(at.get(step), dict):
-                        at[step] = {}
-                    at = at[step]
-                at[last] = real[name]
+            for path in _names(info) if name in real else ():    # an InitVar is not kept
+                out = _put(out, path, real[name])
         out.update(real)
         return to_jsonable_python(out, fallback=str) if plain else out
     if isinstance(value, dict):
-        return {k: _will_run(v, plain) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        shown = [_will_run(v, plain) for v in value]
-        if plain or isinstance(value, list) or any(isinstance(v, BaseModel) for v in value):
+        return {k: _will_run(v, plain, inside) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
+        shown = [_will_run(v, plain, inside) for v in value]
+        if plain or isinstance(value, (list, deque)) or any(isinstance(v, BaseModel) for v in value):
             return shown
         return value if isinstance(value, (set, frozenset)) else tuple(shown)
     if plain and isinstance(value, bytes):
@@ -1053,7 +1137,7 @@ class Harness:
         raise RuntimeError(f"all models failed: {last}")
 
     # ------------------------------------------------------------ tools
-    def _refused(self, run: _Run, t: Tool, args: BaseModel) -> str | None:
+    def _refused(self, run: _Run, t: Tool, args: BaseModel, sent: frozenset) -> str | None:
         """Ask the before_tool rule. One that breaks refuses: a gate must not fail open."""
         if self.before_tool is None:
             return None
@@ -1062,7 +1146,7 @@ class Harness:
                 "calls": finished_calls([*run.messages, {"tool_calls": run.calls or []},
                                          {"content": run.results}])}
         try:
-            why = self.before_tool(t.name, _will_run(args), view)
+            why = self.before_tool(t.name, _for_rules(_will_run(args), sent), view)
         except Exception as e:  # noqa: BLE001
             why = f"the rule for this tool failed ({type(e).__name__})"
         if why is None:
@@ -1071,7 +1155,7 @@ class Harness:
         self.tracer.event(run.trace_id, "tool_blocked", tool=t.name, reason=why[:300])
         return f"BLOCKED: {why}"
 
-    def _approve(self, run: _Run, t: Tool, raw_args: dict) -> str | None:
+    def _approve(self, run: _Run, t: Tool, raw_args: dict, sent: frozenset) -> str | None:
         """None when approved, or the text that tells the model it was not."""
         request = ApprovalRequest(tool=t.name, args=raw_args, risk=t.risk.value,
                                   description=t.description.split("\n")[0], task=run.task,
@@ -1081,7 +1165,8 @@ class Harness:
                           undo=t.undo)
         asked = time.time()
         try:
-            ok = ask(self.approver, t.name, raw_args, request)
+            request.args = _for_rules(raw_args, sent)
+            ok = ask(self.approver, t.name, request.args, request)
         except Exception as e:  # noqa: BLE001 - approver failure = deny
             ok = False
             self.tracer.event(run.trace_id, "approver_error", tool=t.name, error=str(e))
@@ -1105,7 +1190,7 @@ class Harness:
         sid = run.scope
         if t.reconcile is not None:
             try:
-                found = t.reconcile(args)
+                found = t.reconcile(_keep(args))
             except Exception as e:  # noqa: BLE001 - a failed lookup leaves the outcome unknown
                 self.tracer.event(run.trace_id, "reconcile_error", tool=t.name, error=str(e))
             else:
@@ -1286,12 +1371,13 @@ class Harness:
                 settled = self._settle(run, t, args, raw_args, key)
                 if settled is not None:
                     return settled
-        refused = self._refused(run, t, args)
+        sent = _sent(payload)
+        refused = self._refused(run, t, args, sent)
         if refused is not None:
             return refused
         if t.risk is Risk.IRREVERSIBLE:
             # what will run, defaults included, not what the model happened to write
-            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key})
+            denied = self._approve(run, t, {**_will_run(args, plain=True), "idempotency_key": key}, sent)
             if denied is not None:
                 return denied
             # Record the call as submitted and save it before the action runs, so a crash
@@ -1303,8 +1389,8 @@ class Harness:
         self.tracer.event(trace_id, "tool_call", tool=name, risk=t.risk.value, args=raw_args)
         began, outside = time.time(), _OUTSIDE.set(run.untrusted)
         try:
-            out = (self._retry(run, lambda: t.fn(args), tool=name) if t.risk is Risk.READ
-                   else t.fn(args))
+            out = (self._retry(run, lambda: t.fn(_keep(args)), tool=name) if t.risk is Risk.READ
+                   else t.fn(_keep(args)))
         except NotExecuted as e:
             self._mark(f"tool:{name}", _access_refused(e))
             self._submitted[sid].pop(key, None)

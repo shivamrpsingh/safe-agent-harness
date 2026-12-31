@@ -1,18 +1,22 @@
 """Faults found while mapping the Professional guide: repeated writes, what approvers see,
 what leaves by the stop message, whose data it is, and what a step really costs."""
+import io
 import json
 import os
 import stat
 import time
 import uuid
+from collections import deque
 from dataclasses import InitVar, dataclass
 from decimal import Decimal
 from types import SimpleNamespace as NS
-from typing import Any, Iterable
+from itertools import islice
+from typing import Annotated, Any, Generator, Iterable
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, computed_field, model_validator
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+from typing_extensions import TypedDict
 
 from safe_agent_harness import (AnthropicClient, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
                                 NotExecuted, OutputValidator, Risk, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
@@ -501,7 +505,7 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
     for a in seen[:2]:
         assert a["amount"] == a["amountUsd"] == a["amount_usd"] == 900
         assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
-    assert "approved" not in seen[0] and "approved" not in seen[1]      # a key the tool does not take
+    assert not {"approved"} & {*seen[0], *seen[1]}      # a key the tool does not take
     assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"] == {"x": 7}
     assert seen[0]["far"] == {"z": 5} and seen[1]["order"] == {"qty": 2, "price": 3, "total": 6}
     assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
@@ -531,6 +535,108 @@ def test_looking_at_the_arguments_does_not_use_them_up():
         assert all(a["to"] == [1, 2] and a["names"] == ["a", "b"] and a["parts"][0]["to"] == [3] for a in seen) and seen
     wrong = Harness([FakeModel([("mail", {"to": ["x"]}), "done"])], ToolRegistry([t]), approver=allow_all).run("u", "s", "t", structured=True)
     assert wrong.status == "ok" and len(got) == 1           # a wrong item is refused like any wrong argument
+
+
+def test_an_argument_read_in_batches_is_read_once_and_whole_on_every_try():
+    class Sums(BaseModel):
+        nums: Generator[int, None, None]
+        first: str = Field("", validation_alias=AliasPath("to", 0))
+        last: str = Field("", validation_alias=AliasPath("to", -1))
+
+    tries, seen = [], []
+
+    def add(a):
+        tries.append([next(a.nums), *iter(lambda: list(islice(a.nums, 2)), [])])
+        if len(tries) == 1:
+            raise TransientError("again")
+        return "ok"
+    t = Tool("add", "Add.", Sums, add, Risk.READ)
+    Harness([FakeModel([("add", {"nums": [1, 2, 3, 4], "to": ["a", "b", "c"]}), "done"])], ToolRegistry([t]),
+            before_tool=lambda t, a, v: seen.append(a) and None).run("u", "s", "t")
+    assert tries == [[1, [2, 3], [4]]] * 2
+    assert seen[0]["nums"] == [1, 2, 3, 4] and seen[0]["to"] == ["a", "c"]
+
+    class Pay(BaseModel):
+        to: Iterable[int]
+
+    paid, looks = [], []        # looking up whether it already happened leaves the payment whole
+
+    def happened(a):
+        looks.append(list(a.to))
+        if len(looks) == 1:
+            raise RuntimeError("the lookup is down")
+
+    def pay(a):
+        paid.append(list(a.to))
+        if len(paid) == 1:
+            raise TimeoutError()
+        return "paid"
+    t = Tool("pay", "Pay.", Pay, pay, Risk.IRREVERSIBLE, reconcile=happened)
+    call = ("pay", {"to": [1, 2], "idempotency_key": "k"})
+    Harness([FakeModel([call, call, "done"])], ToolRegistry([t]), approver=allow_all).run("u", "s", "t")
+    assert paid == looks == [[1, 2], [1, 2]]
+
+
+def test_only_read_once_arguments_are_touched():
+    @dataclass
+    class Node:
+        name: str = "n"
+        peer: Any = None
+
+    loop, file = Node(), io.StringIO("text")
+    loop.peer = loop
+
+    class Search(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        q: str
+        limit: int = Field(10, deprecated=True)
+        node: Any = Field(default_factory=lambda: loop)
+        file: Any = Field(default_factory=lambda: file)
+        many: deque[Iterable[int]] = deque()
+
+    for risk in Risk:
+        got = []
+        t = Tool("search", "Search.", Search, lambda a: got.append((a.node, a.file, a.file.read(), [list(m) for m in a.many])) or "ok", risk)
+        key = {"idempotency_key": "k"} if risk is Risk.IRREVERSIBLE else {}
+        end = Harness([FakeModel([("search", {"q": "x", "many": [[1, 2]], **key}), "done"])], ToolRegistry([t]), approver=allow_all,
+                      before_tool=lambda t, a, v: None).run("u", "s", "t", structured=True)
+        assert end.status == "ok" and got == [(loop, file, "text", [[1, 2]])], risk
+        file.seek(0)
+
+
+def test_a_rule_that_reads_a_name_the_tool_does_not_take_never_passes():
+    class Cents(BaseModel):
+        amount: float
+
+        @model_validator(mode="before")
+        @classmethod
+        def cents(cls, v):
+            return {"amount": v["amount_cents"] / 100} if "amount_cents" in v else v
+
+    class Part(TypedDict):
+        amount: Annotated[float, Field(alias="amountUsd")]
+
+    class Nested(BaseModel):
+        p: Part
+
+    class Named(BaseModel):
+        a: str = Field(validation_alias=AliasPath("names", 0))
+        b: str = Field(validation_alias=AliasPath("names", 1))
+
+    for model, args, rule in (
+            (Cents, {"amount_cents": 90000}, lambda a: a.get("amount_cents", 0) <= 5000),
+            (Cents, {"amount_cents": 90000}, lambda a: "amount_cents" not in a or a["amount_cents"] <= 5000),
+            (Nested, {"p": {"amountUsd": 900}}, lambda a: a["p"].get("amountUsd", 0) <= 50),
+            (Named, {"names": ["bob", "mallory"]}, lambda a: "mallory" not in a["names"])):
+        ran, asked = [], []
+        t = Tool("pay", "Pay.", model, lambda a: ran.append(a) or "paid", Risk.IRREVERSIBLE)
+        call = FakeModel([("pay", {**args, "idempotency_key": "k"}), "done"])
+        Harness([call], ToolRegistry([t]), approver=policy_approver({"pay": rule}, escalate=lambda t, a, r: asked.append(dict(a)) or False)).run("u", "s", "t")
+        assert not ran and len(asked) == 1
+        call = FakeModel([("pay", {**args, "idempotency_key": "k"}), "done"])
+        Harness([call], ToolRegistry([t]), approver=allow_all, before_tool=lambda t, a, v: None if rule(a) else "no").run("u", "s", "t")
+        assert not ran
+    assert asked[0]["names"] == ["bob", "mallory"]
 
 
 def test_a_number_is_shown_only_when_it_is_the_exact_amount():
@@ -580,7 +686,8 @@ def test_words_that_only_look_like_keys_stay_and_passwords_in_addresses_go():
         assert redact(kept) == (kept, [])
     header = json.loads(redact('{"Authorization": "Bearer qwhzkdjrmnvbxlpatyse"}')[0])
     assert header == {"Authorization": "[REDACTED:token]"}
-    for name in ("Authorization=%s", "Authorization:  %s", "{'authorization':'%s'}", '"Authorization": ["%s"]', "HTTP_AUTHORIZATION: %s"):
+    for name in ("Authorization=%s", "Authorization:  %s", "{'authorization':'%s'}", '"Authorization": ["%s"]', "HTTP_AUTHORIZATION: %s",
+                 'Set("Authorization", "%s")', "'Authorization' => '%s'", 'headers["Authorization"] = "%s"', '{\\"Authorization\\": \\"%s\\"}'):
         assert redact(name % "Bearer abcdefghijklmnopqrs")[0] == name % "[REDACTED:token]"
     assert redact("session-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl")[0] == "session-[REDACTED:token]"
     for gone in ("Bearer qwhzkdjrmnvbxlpatyseqwhz", "Bearer qwerty-asdfgh-zxcvbn-poiuyt", "sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
