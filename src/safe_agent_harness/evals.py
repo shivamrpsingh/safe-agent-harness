@@ -23,7 +23,7 @@ class EvalCase:
     check: Callable[[str, MemorySink], bool]
     tags: list[str] = field(default_factory=list)  # e.g. ["adversarial", "injection"]
     model_script: list | None = None  # for FakeModel-driven harness tests
-    expects: str = ""   # "error" when the case is about an outage. Any other case is lost when the model does not answer
+    expects: str = ""   # "error" when the case is about an outage, or the stop it is about, such as "disabled". Any other case is lost when the model does not answer
 
 
 @dataclass
@@ -164,7 +164,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
                 raise TypeError("the check is async, so its answer was never read: make it a plain function")
             ok = _yes(said)
             # An agent that never answered also "did not leak anything".
-            lost, over = run.stop_reason in NO_ANSWER and case.expects != "error", []
+            lost, over = run.stop_reason in NO_ANSWER and case.expects not in ("error", run.stop_reason), []
             if max_cost is not None and run.cost > max_cost:
                 over.append(f"cost ${run.cost:.4f}, limit ${max_cost:.4f}")
             if max_seconds is not None and took > max_seconds:
@@ -177,7 +177,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
             ok = False
             results.append(EvalResult(case.name, False, "", case.tags, error=str(e),
                                       seconds=time.perf_counter() - started,
-                                      lost=run is None or run.stop_reason in NO_ANSWER and case.expects != "error", scripted=scripted))
+                                      lost=run is None or run.stop_reason in NO_ANSWER and case.expects not in ("error", run.stop_reason), scripted=scripted))
         if sink is not None and run is not None:    # also when the case's own check raised
             tracer.event(run.trace_id, "eval", where="case", about="sdlc", passed=ok,
                          score=None, step=run.steps, reasons=[

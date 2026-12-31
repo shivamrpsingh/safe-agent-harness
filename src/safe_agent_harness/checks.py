@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from functools import lru_cache
 from itertools import pairwise
 from typing import Any
 
@@ -58,7 +57,7 @@ FIXES = re.compile(r"--(?:fix|write|apply|update|snapshot-update|updateSnapshot|
 # Programs that show only some of what they are given, so that a total may be missing its worse half.
 SIFTS = {"grep", "egrep", "rg", "awk", "sed", "cut", "head", "jq"}
 QUIET = {"echo", "printf", "true", ":", "exit", "cat", "tail", "ls", "pwd", "date", "wc", "wait", "fi", "done", "}", *SIFTS}      # these change no file
-NEEDS = r"(?:(?:requirements|constraints|CMakeLists)[^/\n]*|(?:^|/)(?:requirements|constraints)/[^/\n]*)$"      # a text file that the work needs
+NEEDS = r"(?:(?:requirements|constraints|CMakeLists)[^/\n]*|(?:^|/)(?:requirements|constraints)/[^\n]*)$"      # a text file that the work needs
 ASIDE = re.compile(r"^(?:/dev/|(?:/private)?/(?:tmp|var/folders)/|\$\{?\w*(?:TMP|TEMP|JOB_DIR)\w*)|^(?!.*" + NEEDS + r").*\.(?:log|txt|out|md)$|^\d+$")         # a log or a note, not the work
 TEMPORARY = re.compile(r"^(?:TMP|TEMP)(?:DIR)?$|_JOB_DIR$")
 IN_TESTS = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__)/\w")
@@ -439,15 +438,19 @@ def checks(command: str, where: str = "", handed: bool = False) -> list[dict]:
     return out
 
 
-@lru_cache(256)
-def _many_packages(folder: str) -> bool:
-    """Whether the test script in this folder runs the tests of several packages one after another, also after one failed."""
-    try:
-        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
-            script = json.load(f)["scripts"]["test"]
-    except (OSError, ValueError, KeyError, TypeError):
+def _hides(c: dict, text: str) -> bool:
+    """Whether the end of what this script printed may hide a failure: it runs the tests of several packages one after
+    another, also after one failed, and its first lines, which name the script, are cut off."""
+    tool, *script = c["name"].split()
+    if not c["_tail"] or tool not in ("npm", "yarn", "pnpm", "bun"):
         return False
-    return bool(re.search(r"(?:^|\s)(?:--workspaces|-ws|-r|--recursive|turbo|nx|lerna|npm-run-all|run-[ps]|concurrently)(?:\s|$)", str(script)))
+    try:
+        with open(os.path.join(c["folder"], "package.json"), encoding="utf-8") as f:
+            runs = str(json.load(f)["scripts"][script[-1]])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+    many = re.search(r"\b(?:npm|pnpm|yarn|bun)\b[^&|;]*\s(?:-r|-ws|-w|--recursive|--workspaces?|--filter|workspaces)\b|(?:^|\s)(?:turbo|nx|lerna|npm-run-all|run-[ps]|concurrently)\s", runs)
+    return bool(many) and f"> {runs}" not in "\n".join(text.strip().split("\n")[:3])
 
 
 def _text(block: dict) -> str:
@@ -516,7 +519,7 @@ def judged(found: list[dict], block: dict, background: bool = False) -> list[dic
         passed_words = (good or whole_run) and not cut and not trouble and not c["_out"] and not c["_sifted"] and not (played and c["_tail"])
         if error and c["_own"] and c["_after"] == [""]:     # it ran alone and did not end well, whatever its total says
             passed_words = None
-        if c["_tail"] and c["name"].split()[0] in ("npm", "yarn", "pnpm", "bun") and not text.lstrip().startswith("> ") and _many_packages(c["folder"]):
+        if passed_words and _hides(c, text):
             passed_words = None         # the last package passed, and what the ones above it said is cut off
         alone = len(of_tests) == 1 if c["tests"] else len(found) == 1       # whose words they are is known
         beside = False

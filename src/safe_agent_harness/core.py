@@ -1666,14 +1666,15 @@ class Harness:
                 return text
             if key in run.keys.submitted:     # sent before, never confirmed
                 sent = run.keys.submitted[key]
-                same = sent["tool"] in (name, t.fallback) and _keyless(sent["args"]) == _keyless(raw_args)
-                settled = self._settle(run, *self._sender(sent, t, args), key)
+                by, theirs, was = self._sender(sent, t, args)
+                same = by.name in (name, t.fallback) and (_keyless(was) == _keyless(raw_args) or theirs == args)     # 10 and 10.0 are one amount
+                settled = self._settle(run, by, theirs, was, key)
                 if settled is not None and same:
                     return settled
                 if settled is not None:
                     run.failed_result = True
                     return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
-                              "did not run: send it with a key of its own", USED)
+                              "did not run. Only if it is a different action, send it with a key of its own", USED)
         refused = self._refused(run, t, args, payload)
         if refused is not None:
             if key:
