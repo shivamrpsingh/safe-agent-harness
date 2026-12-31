@@ -21,7 +21,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from decimal import Decimal
 from enum import Enum
 from functools import partial
@@ -429,6 +429,8 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
 
 
 NOT_DONE = "it did not happen"
+DUPLICATE = "ERROR: duplicate idempotency_key"
+USED = "its key was used for another action, so it did not happen"
 UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
@@ -688,6 +690,9 @@ class Tool:
             if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
                 raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
                                 "function, for example one that calls asyncio.run")
+            if inspect.isgeneratorfunction(f):
+                raise TypeError(f"tool '{self.name}': nothing in a function with `yield` runs until someone reads it. "
+                                "Return the whole result")
 
     def takes_key(self) -> bool:
         """True when the args model declares idempotency_key itself."""
@@ -895,6 +900,11 @@ OLD_FAILURE = re.compile(r"ERROR|DENIED|BLOCKED|OUTCOME UNKNOWN|"
                          r'(?:<tool_output [^>]*>\s*)?\{"status": ?"(?:failed|environment_failure)"')
 
 
+def _keyless(raw_args: Any) -> Any:
+    """What a call asks for, without the key: the same work sent again with another key reads the same."""
+    return {k: v for k, v in raw_args.items() if k != "idempotency_key"} if isinstance(raw_args, dict) else raw_args
+
+
 def finished_calls(messages: list[dict]) -> list[dict]:
     """Every tool call that has a result, in order: tool, args, ok, and the text it returned."""
     done = []
@@ -1052,6 +1062,7 @@ class _Keys:
     seen: set[str] = field(default_factory=set)                 # confirmed
     submitted: dict[str, dict] = field(default_factory=dict)    # sent, not confirmed
     held: dict[str, Any] = field(default_factory=dict)          # the run that is acting on it now
+    did: dict[str, str] = field(default_factory=dict)           # what a confirmed key was used for, in this process
 
     def take(self, saved: dict, *owners: str) -> None:
         """What a checkpoint knows of this customer, also when another process wrote it."""
@@ -1373,6 +1384,17 @@ class Harness:
         self.tracer.event(run.trace_id, "approval_granted", tool=t.name)
         return None
 
+    def _sender(self, sent: dict, t: Tool, args: BaseModel, raw_args: dict) -> tuple[Tool, BaseModel, dict]:
+        """Which tool sent the action, and with what: perhaps the backup of `t`. Only that one can look it up."""
+        if sent["tool"] == t.name:
+            return t, args, raw_args
+        by = self.tools.get(sent["tool"])
+        try:
+            return by, _keep(by.args_model(**{k: v for k, v in sent["args"].items()
+                                              if k != "idempotency_key" or by.takes_key()})), sent["args"]
+        except Exception:  # noqa: BLE001 - the tool is gone, or takes other arguments now: nobody can look it up
+            return replace(t, name=sent["tool"], reconcile=None), args, sent["args"]
+
     def _settle(self, run: _Run, t: Tool, args: BaseModel, raw_args: dict, key: str,
                 error: Exception | None = None, denied: bool = False) -> str | None:
         """Decide what happened to a submitted irreversible call (R5).
@@ -1506,7 +1528,10 @@ class Harness:
         if before:      # a call that says it did not work leaves the earlier ones as open as before
             worked = said is None or said.status == "ok"
             run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
-        result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
+        try:
+            result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
+        except ValueError:              # an object or bytes in `data`: the action has happened all the same
+            result = json.dumps(out.model_dump(exclude_none=True), default=str)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.
         told = out if isinstance(out, ToolResult) else None
@@ -1534,6 +1559,8 @@ class Harness:
         if key:
             run.keys.submitted.pop(key, None)
             run.keys.seen.add(key)
+            run.keys.did[key] = same = self._label(t.name, _keyless(raw_args))
+            run.unresolved = [u for u in run.unresolved if u not in (same + NOT_DONE, same + USED)]    # refused, then sent as it should be
         if CHECK_TOOL.search(t.name) and "check" not in meta:      # judged on all of it: the trace keeps only the start
             meta["check"] = judge_result(result[-200_000:], meta.get("status"), len(result) > 200_000)
         if t.untrusted_output:  # P5
@@ -1580,6 +1607,7 @@ class Harness:
         if run.keys.held.setdefault(key, run) is not run:
             run.failed_result = True
             self.tracer.event(run.trace_id, "idempotency_rejected", tool=name, reason="in use")
+            run.note(self._label(name, _keyless(raw_args)) + USED)
             return "ERROR: another call with this idempotency_key is still going. This one did not run"
         try:
             return self._run_one(run, name, raw_args, _depth)
@@ -1590,15 +1618,22 @@ class Harness:
         trace_id = run.trace_id
         t = self.tools.get(name)
         run.failed_result = True                # until the tool has answered
+
+        def no(text: str, why: str = NOT_DONE) -> str:
+            """Refused before it was sent. An irreversible call is then a gap, whatever the answer says."""
+            if t.risk is Risk.IRREVERSIBLE:
+                run.note(self._label(name, _keyless(raw_args)) + why)
+            return text
+
         if t is None:
             self.tracer.event(trace_id, "unknown_tool", tool=str(name)[:80])
             return f"ERROR: unknown tool '{name}'"
         if not self._allowed(t):                # O1
             self.tracer.event(trace_id, "env_blocked", tool=name, env=self.env)
-            return f"ERROR: tool '{name}' is not available in the {self.env} environment"
+            return no(f"ERROR: tool '{name}' is not available in the {self.env} environment")
         if not isinstance(raw_args, dict):      # a small model can send arguments that are not JSON
             self.tracer.event(trace_id, "args_rejected", tool=name)
-            return "ERROR: invalid arguments: send one JSON object that matches the tool's schema"
+            return no("ERROR: invalid arguments: send one JSON object that matches the tool's schema")
         payload = raw_args
         if t.risk is Risk.IRREVERSIBLE and not t.takes_key():
             payload = {k: v for k, v in raw_args.items() if k != "idempotency_key"}
@@ -1606,10 +1641,10 @@ class Harness:
             args = _keep(t.args_model(**payload))   # an item of an Iterable is checked only here
         except ValidationError as e:
             self.tracer.event(trace_id, "args_rejected", tool=name)
-            return f"ERROR: invalid arguments: {e.errors(include_url=False)}"
+            return no(f"ERROR: invalid arguments: {e.errors(include_url=False)}")
         except Exception as e:  # noqa: BLE001 - from a validator that checks while it is read
             self.tracer.event(trace_id, "args_rejected", tool=name, error=self.tracer.cut(str(e), 300))
-            return f"ERROR: invalid arguments: {type(e).__name__}: {str(e)[:300]}"
+            return no(f"ERROR: invalid arguments: {type(e).__name__}: {str(e)[:300]}")
         unsettled = str(raw_args.get("idempotency_key") or "") in run.keys.submitted
         if self._skip(f"tool:{name}") and not unsettled:    # O2: before anything is submitted
             self.tracer.event(trace_id, "tool_skipped", tool=name)
@@ -1621,13 +1656,15 @@ class Harness:
             key = str(raw_args.get("idempotency_key") or "")
             if not key:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="missing")
-                return "ERROR: irreversible tool requires idempotency_key"
+                return no("ERROR: irreversible tool requires idempotency_key")
             if key in run.keys.seen:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="duplicate")
-                return ("ERROR: duplicate idempotency_key: an action with this key was already done for this "
+                text = (DUPLICATE + ": an action with this key was already done for this "
                         "user, so this one did not run. Only for a different action, send a key of its own")
+                same = run.keys.did.get(key) in [self._label(n, _keyless(raw_args)) for n in (name, t.fallback) if n]
+                return text if same else no(text, USED)
             if key in run.keys.submitted:     # sent before, never confirmed
-                settled = self._settle(run, t, args, raw_args, key)
+                settled = self._settle(run, *self._sender(run.keys.submitted[key], t, args, raw_args), key)
                 if settled is not None:
                     return settled
         refused = self._refused(run, t, args, payload)
@@ -1641,13 +1678,13 @@ class Harness:
                 shown = _will_run(args, plain=True)
             except NotTaken as e:
                 self.tracer.event(trace_id, "args_rejected", tool=name, error=self.tracer.cut(str(e), 300))
-                return f"ERROR: invalid arguments: {e}"
+                return no(f"ERROR: invalid arguments: {e}")
             denied = self._approve(run, t, {**shown, "idempotency_key": key}, payload)
             if denied is not None:
                 return denied
             if _killed():                       # switched off while someone was deciding
                 self.tracer.event(trace_id, "tool_blocked", tool=name, reason="switched off")
-                return f"BLOCKED: the agent was switched off, so '{name}' did not run"
+                return no(f"BLOCKED: the agent was switched off, so '{name}' did not run")
             # Record the call as submitted and save it before the action runs, so a crash
             # between here and the reply leaves evidence that it may have happened.
             run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id}
@@ -1729,6 +1766,8 @@ class Harness:
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
         run.unresolved = self._still_open(run)
         if run.began:                   # with what it spent and what it left open
+            for role, text in (("user", run.task), ("assistant", answer)):      # "did that work?" may come next
+                self.memory.add(_own(run.user_id, run.session_id), {"role": role, "content": text})
             try:
                 self._persist(run)
             except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped
@@ -1738,8 +1777,12 @@ class Harness:
 
     @staticmethod
     def _still_open(run: _Run) -> list[str]:
-        """Without the unknown outcomes that a later lookup settled, here or in a helper."""
-        return [u for u in run.unresolved if not (m := UNKNOWN.search(u)) or m[1] in run.keys.submitted]
+        """Without the unknown outcomes that a later lookup settled, here or in a helper, and with
+        every action of this run that was sent and never confirmed, whatever stopped it."""
+        left = [u for u in run.unresolved if not (m := UNKNOWN.search(u)) or m[1] in run.keys.submitted]
+        named = {m[1] for u in left if (m := UNKNOWN.search(u))}
+        return left + [f"{c['tool']}: outcome unknown (idempotency_key {key})" for key, c in run.keys.submitted.items()
+                       if c.get("run") == run.trace_id and key not in named]
 
     def _save(self, path: Path | None, state: dict) -> None:
         if path is None:
@@ -1787,12 +1830,12 @@ class Harness:
         }
 
     @staticmethod
-    def _left_open(path: Path | None, user_id: str, keys: _Keys) -> str:
+    def _left_open(path: Path | None, user_id: str, session_id: str, keys: _Keys) -> str:
         """The irreversible action that the run saved here had sent, and never saw confirmed. What this file
         knows of the customer's keys is taken over, so that a job that is given twice does not pay twice."""
         try:
             state = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
-            keys.take(state, user_id)
+            keys.take(state, *{user_id, session_id})        # as in `resume`
             going = (state.get("step") or {}).get("going")          # then a helper of it may have sent the action
             return "" if state.get("status") == "ok" else next((
                 str(c["tool"]) for calls in (state.get("submitted") or {}).values() for c in calls.values()
@@ -1932,7 +1975,8 @@ class Harness:
                           if not self.tools.get(u.removesuffix(gap))]
         last = {c["tool"]: c for c in finished_calls(run.messages)}
         for name, call in last.items():
-            if not call["ok"] and self.tools.get(name) and not any(
+            again = call["result"].startswith(DUPLICATE)        # the action was done; if it was another one, that is noted
+            if not call["ok"] and not again and self.tools.get(name) and not any(
                     u.startswith((f"{name}:", f"{name} ")) for u in run.unresolved):
                 run.note(name + gap)
         self.memory.add(_own(run.user_id, run.session_id), {"role": "user", "content": run.task})
@@ -2045,7 +2089,7 @@ class Harness:
                 self.tracer.event(run.trace_id, "preflight_failed", findings=self._ready())
                 return self._stop(run, "preflight", "the agent's configuration is not safe "
                                   "for production: " + ", ".join(self._ready()))
-            if lost := self._left_open(checkpoint, user_id, keys):     # a new run here would wipe the only record of it
+            if lost := self._left_open(checkpoint, user_id, session_id, keys):     # a new run here would wipe the only record of it
                 run.note(f"{lost}: outcome unknown")
                 return self._stop(run, "error", "an unfinished run is saved here, and nobody knows whether its "
                                   f"'{lost}' happened. Continue it with resume(), or look the action up and delete the checkpoint")
@@ -2104,7 +2148,7 @@ class Harness:
                     res = self._was_going(run) if run.going else self._run_tool(run, call["name"], call["input"])
                     run.going = None
                     # Shown to people: no wrapper markup, and no text from an untrusted source.
-                    said = _cut(res.split("<tool_output ")[0].strip(), 60) or "finished"
+                    said = _cut(res.split("<tool_output ")[0].strip(), 60) or ("failed" if run.failed_result else "finished")
                     run.done.append(f"{call['name']} -> {said}")
                     run.results.append({"type": "tool_result", "tool_use_id": call["id"],
                                         "content": res, "is_error": run.failed_result})

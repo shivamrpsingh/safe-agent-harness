@@ -576,3 +576,99 @@ def test_what_an_eval_check_may_return():
         assert run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: back)], threshold=0).pass_rate == passed, back
     assert hosts(NS(name="gpt-oss:120b-cloud", client=NS(base_url="http://localhost:11434/v1"))) == ["ollama.com"]
     assert hosts(NS(name="support-cloud", client=NS(base_url="http://llm.internal:8000/v1"))) == ["llm.internal"]
+
+
+# ---- what the next two first-time reviewers found
+def two_banks(script, down=True, backup=None, lookup=True):
+    """pay fails before it is sent, and its backup pays and then gives no answer. Each has its own lookup."""
+    paid, state = [], {"down": down}
+
+    def main(a):
+        if state.pop("down", False):
+            raise NotExecuted("refused")
+        paid.append("main")
+        return "paid"
+
+    def second(a):
+        paid.append("second")
+        raise backup or TimeoutError("no answer")
+
+    def find(a):
+        if not lookup:
+            raise ConnectionError("down too")
+        return "second" in paid and "paid by the second bank" or None
+    tools = ToolRegistry([Tool("pay", "Pay.", Amount, main, Risk.IRREVERSIBLE, reconcile=lambda a: "main" in paid and "paid" or None, fallback="pay_second"),
+                          Tool("pay_second", "Pay.", Amount, second, Risk.IRREVERSIBLE, reconcile=find)])
+    return paid, lambda **kw: Harness([FakeModel(script)], tools, approver=allow_all, **kw)
+
+
+def test_only_the_tool_that_sent_a_payment_can_look_it_up(tmp_path):
+    paid, agent = two_banks([key("k1", amount=5), key("k1", amount=5), "done"], lookup=False)
+    end = agent().run("u", "s", "t", structured=True)
+    assert paid == ["second"] and "pay_second: outcome unknown (idempotency_key k1)" in end.unresolved
+    paid, agent = two_banks([key("k1", amount=5), "done"], backup=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        agent().run("u", "s", "t", checkpoint=tmp_path / "run.json")
+    assert agent().resume(tmp_path / "run.json", structured=True).unresolved == [] and paid == ["second"]
+
+
+def test_a_sent_payment_is_named_whatever_stopped_the_run(tmp_path, monkeypatch):
+    for data in ({"charge": object()}, {"receipt": b"%PDF\xff\xfe"}):
+        end = run([key("k1", amount=5), "done"], [Tool("pay", "Pay.", Amount, lambda a: ToolResult(summary="paid", data=data), Risk.IRREVERSIBLE)], approver=allow_all)
+        assert end.status == "ok" and end.unresolved == []
+
+    def crash(a):
+        raise KeyboardInterrupt
+    path, want = tmp_path / "run.json", ["pay: outcome unknown (idempotency_key k1)"]
+
+    def agent(name):
+        return Harness([FakeModel([key("k1", amount=5), "done"])], ToolRegistry([Tool(name, "Pay.", Amount, crash, Risk.IRREVERSIBLE)]), approver=allow_all)
+    with pytest.raises(KeyboardInterrupt):
+        agent("pay").run("u", "s", "t", checkpoint=path)
+    monkeypatch.setenv("AGENT_KILL_SWITCH", "1")
+    assert agent("pay").resume(path, structured=True).unresolved == want
+    monkeypatch.delenv("AGENT_KILL_SWITCH")
+    assert agent("pay_invoice").resume(path, structured=True).unresolved == want      # renamed in the next release
+
+
+def test_a_refused_payment_is_named_until_it_is_sent_as_it_should_be():
+    class Small(BaseModel):
+        amount: float = Field(le=100)
+        who: str = ""
+    pay = Tool("pay", "Pay.", Small, lambda a: "paid", Risk.IRREVERSIBLE)
+
+    def left(*calls):
+        return run([*[key(k, **args) if k else ("pay", args) for k, args in calls], "All paid."], [pay], approver=allow_all).unresolved
+    good = ("k1", {"amount": 5, "who": "A"})
+    assert left(good, ("k2", {"amount": 500, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 500, "who": "B"}: it did not happen']
+    assert left(good, (None, {"amount": 6, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 6, "who": "B"}: it did not happen']
+    assert left(good, ("k1", {"amount": 6, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 6, "who": "B"}: its key was used for another action, so it did not happen']
+    assert left(good, ("k1", {"amount": 6, "who": "B"}), ("k2", {"amount": 6, "who": "B"})) == []       # with a key of its own
+    assert left((None, {"amount": 6, "who": "B"}), ("k2", {"amount": 6, "who": "B"})) == []
+    assert left(good, good) == []                                   # it was paid, and not paid again
+
+
+def test_a_stopped_run_stays_in_the_conversation():
+    class Down(FakeModel):
+        def step(self, system, messages, *a, **k):
+            seen.append(messages[:])
+            if len(seen) == 2:
+                raise RuntimeError("503")
+            return super().step(system, messages, *a, **k)
+    seen: list = []
+    agent = Harness([Down([key("k1", amount=5), "yes"])], ToolRegistry([Tool("pay", "Pay.", Amount, lambda a: "paid 5", Risk.IRREVERSIBLE)]), approver=allow_all)
+    assert agent.run("u", "s", "pay it", structured=True).status == "degraded"
+    agent.run("u", "s", "did that work?")
+    assert [m["role"] for m in seen[-1]] == ["user", "assistant", "user"] and "pay -> paid 5" in seen[-1][1]["content"]
+
+
+def test_a_tool_written_with_yield_is_refused_and_a_failed_one_is_not_called_finished():
+    def pages(a):
+        yield "page"
+    with pytest.raises(TypeError, match="yield"):
+        Tool("pages", "Read.", Amount, pages, Risk.READ)
+
+    def broken(a):
+        raise ValueError("bad page")
+    end = run([("read", {}), "x"], [Tool("read", "Read.", Amount, broken, Risk.READ, untrusted_output=True)], verifier=lambda a, r: r["done"] == ["read -> ERROR: tool 'read' failed:"])
+    assert end.status == "ok"

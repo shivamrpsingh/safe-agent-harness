@@ -173,7 +173,7 @@ class LiveView:
     def approver(self, tool: str, args: dict, request=None) -> bool:
         """An approver for `Harness(approver=...)`: a person decides on the page."""
         answer = self._decide("approval", getattr(request, "trace_id", ""), tool=tool, args=args,
-                              undo=getattr(request, "undo", ""))
+                              undo=getattr(request, "undo", ""), untrusted=getattr(request, "untrusted", False))
         return bool(answer and answer.get("ok") is True)
 
     def reviewer(self, correction) -> bool | str:

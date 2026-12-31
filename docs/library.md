@@ -167,7 +167,7 @@ A payment needs three things from you:
 - **Read `unresolved`, not only the answer.** Every irreversible call that did not happen is named there, also
   when the model says "all paid".
 - **Use one checkpoint file for each job.** `run()` on a file that exists starts over. It knows the keys that
-  are saved there, so it does not pay again, but it does repeat other writes. To go on, use `resume()`.
+  are saved there, so a payment with the same key is not sent again, but it does repeat other writes. To go on, use `resume()`.
 
 `RateLimiter` lets one user start 10 runs a minute unless you pass your own. A `before_tool` rule holds for the
 agent it is given to: give a helper its own.

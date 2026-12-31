@@ -117,13 +117,22 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **The proof card is harder to fool, and accuses less.** Seen as "only part" or "not shown", where it said "passed": `mvn -Dtest=One test`, `make test FILE=...`, a runner that found no tests, a failed run of which `| tail` kept only "24 passed", and a turn that died at a usage limit. A change after the tests counts however it was made (`sed -i`, `cat >`, `tee`, `git checkout --`, `git stash pop`). A log line such as "Failed to connect, retrying" no longer turns a pass into a failure. Ten more ways to run tests are known; a script it does not know is said to be unknown. Skipped tests are shown. A check in a temporary copy is not counted, and a lint finding is no longer the same red as a failed test.
 - **A test tool of your own is judged on all of its output**, not on the first 300 characters that a trace keeps.
 - **An eval in which the model never answered is lost, not passed.** An agent that is down also "leaks nothing". If a case is about an outage, say so with `EvalCase(expects="error")`. A check that returns a `Verdict` or `{"passed": False}` is read as that; one that returns text is an error.
-- **Private data written in other ways is found:** a phone number as a JSON number, an address or key with `\\u` escapes, a half-quoted password, `curl -u`, a cookie header. An Ollama model that ends in `-cloud` is listed as leaving the computer.
+- **Private data written in other ways is found:** a phone number as a JSON number, an address or key with `\u` escapes, a half-quoted password, `curl -u`, a cookie header. An Ollama model that ends in `-cloud` is listed as leaving the computer.
 - **Every irreversible call that did not happen is named in `unresolved`**, with its arguments. Before, only the last call of a tool was, so one declined card in a batch went unnoticed.
 - **A run is saved when it starts and whenever it stops.** `resume` no longer gives the answer of the job before, and it knows what a stopped run has spent. `resume` of a finished run also says whether it was verified.
 - **`run()` on an existing checkpoint knows the keys saved there**, also in a new process, so a job that is given twice does not pay twice.
 - **A paid tool that breaks costs what it costs.** Only `NotExecuted` and a refused access are free.
 - **What a helper left unknown stays open** when it gets the same work again, until a lookup settles it. A payment that a later lookup found is no longer listed as unknown.
 - **An `async` tool or `reconcile` is refused** when the tool is made. It never ran, and counted as done.
+- **Only the tool that sent a payment is asked about it.** When a payment tool had failed over to its backup, the first
+  tool's lookup said "not found", and the payment was sent again.
+- **A refused payment is named too**: arguments that do not fit, no key, or the key of another action. It is taken off the
+  list when the same work then goes through. A payment that was sent and never confirmed is named whatever stopped the run.
+- **A run that stopped stays in the conversation**, with what it completed, so "did that work?" does not start the work again.
+- **A result that cannot be written as JSON** (an SDK object, bytes) is told as text. Before, it ended the run after the payment.
+- **[examples/mcp_tools.py](examples/mcp_tools.py): an error of a server is no longer "it did not happen"**, except for a tool that only
+  reads. A server can time out after it has paid. If you copied it, change that line.
+- **Before you go back to an earlier version, finish the runs that are open.** It does not know the keys that this one saves.
 - **The example and the scaffold pass the key on** to the payment service and look the payment up by it. If you copied the earlier ones, change your `reconcile`: by the order alone, it takes an earlier refund for this one.
 - **`run()` does not start over on a checkpoint that holds an open payment.** It ends as `error` and points to `resume()`. A run that finished with an open payment keeps nobody from starting the next one.
 - **Private data is masked before a text is shortened**, so half an address is not left at the cut. Names of fields and card numbers sent as numbers are masked too. Ten digits that begin with 0 or 1, such as a timestamp, are no longer taken for a phone number.

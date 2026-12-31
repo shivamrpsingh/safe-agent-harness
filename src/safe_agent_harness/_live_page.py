@@ -516,7 +516,7 @@ function reduce(r, e) {
     case "correction_rejected":
       row(r, e, "info", "Correction not applied", e.reason); break;
     case "decision_requested":
-      r.asks.push({ id: e.id, kind: e.kind, tool: e.tool || "", args: e.args || {}, undo: e.undo || "",
+      r.asks.push({ id: e.id, kind: e.kind, tool: e.tool || "", args: e.args || {}, undo: e.undo || "", untrusted: !!e.untrusted,
                     text: e.text || "", draft: e.text || "", reasons: e.reasons || [], open: true, sent: "", exact: false });
       loadExact();
       break;
@@ -832,7 +832,8 @@ function askCard(all) {
       a.kind === "approval"
         ? [h("div", { class: "what" }, "Run " + a.tool + (a.undo ? "?" : "? It cannot be undone.")),
            h("div", { class: "why mono", tabindex: "0", "aria-label": "Arguments" }, JSON.stringify(a.args, null, 1)),
-           h("div", { class: "why" }, "To reverse it: " + (a.undo || "not stated"))]
+           h("div", { class: "why" }, "To reverse it: " + (a.undo || "not stated")),
+           a.untrusted ? h("div", { class: "why" }, "Careful: the agent has read text from outside, which may have asked for this.") : null]
         : [h("div", { class: "what" }, "Give the agent this correction?"),
            a.reasons.length ? h("div", { class: "why" }, "Why: " + a.reasons.join("; ")) : null,
            h("textarea", { "data-ask": a.id, "aria-label": "Correction text. You can edit it before approving.",
