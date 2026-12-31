@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import SCRIPTS, checks as in_command, edited, paths_removed, said
+from .checks import NEEDS, CHECK_TOOL, SCRIPTS, checks as in_command, edited, paths_removed, said
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -27,7 +27,7 @@ SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\
                   r"|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore")
 ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
 
-EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
+EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save|replace|insert|rename)(?:_|$)|^(?:delete|move|remove)_(?:file|symbol|lines?)")
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
@@ -36,9 +36,10 @@ NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
 CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
-CHECK_TOOL = re.compile(r"(?:^|[^a-z])(?:tests?|pytest|lint|typecheck|build|verify)(?:[^a-z]|$)", re.IGNORECASE)
-WORDS = re.compile(r"\.(?:md|rst|adoc)$|(?:^|/)(?!requirements|constraints|CMakeLists)[^/]*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
+WORDS = re.compile(r"\.(?:md|rst|adoc)$|^(?!.*" + NEEDS + r").*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
+WORKTREE = re.compile(r"/(?:.*/)?\.(?:claude/)?worktrees/[^/]+/")
+LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome|black|prettier|cargo fmt)\b|\blint\b")
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
 OWNER = re.compile(r"/(?:Users|home)/[^/\s]+|\b[A-Za-z]:\\Users\\[^\\\s]+")
 
@@ -197,6 +198,24 @@ def _reach(where: str) -> str:
     return re.sub(r"/(?:tests?|specs?|__tests__)$", "", where)
 
 
+PHASES = ("compile", "test", "package", "verify", "install", "deploy")          # of Maven: each runs those before it
+
+
+def _wider(name: str, was: str) -> bool:
+    """Whether the first command also does all that the second one does."""
+    (a, *does), (b, *did) = name.split(), was.split()
+    does, did = " ".join(does), " ".join(did)
+    if a == b == "cargo":
+        return does in ("test", "nextest", "build") and did in ("check", "build")
+    if a.startswith("mvn") and b.startswith("mvn"):
+        return does in PHASES and did in PHASES and PHASES.index(does) >= PHASES.index(did)
+    if a.startswith("gradle") and b.startswith("gradle"):
+        return does in ("check", "build") and did in ("test", "check")
+    if a == b == "go":
+        return does == "test" and did == "build"
+    return a in SCRIPTS and (b == "tsc" and bool(re.fullmatch(r"type-?check|types?|tsc|check-?types", does)) or b in ("eslint", "biome") and does == "lint")
+
+
 def _holds(one: tuple[str, str], other: tuple[str, str], only_part: bool) -> bool:
     """Whether a full pass of the first check, in its folder, settles the second one too.
 
@@ -206,7 +225,7 @@ def _holds(one: tuple[str, str], other: tuple[str, str], only_part: bool) -> boo
     if before in ("pytest", "py.test", "unittest"):
         return (program == before or program in ("make", "just", "tox", "nox")) and (there + "/").startswith(here + "/")
     js = ("jest", "vitest", "mocha", "ava", "node")
-    return here == there and (program in SCRIPTS and before in js or only_part and program in js and before in SCRIPTS)
+    return here == there and (_wider(name, was) or program in SCRIPTS and before in js or only_part and program in js and before in SCRIPTS)
 
 
 def tasks(events: Iterable[dict]) -> list[str]:
@@ -216,7 +235,7 @@ def tasks(events: Iterable[dict]) -> list[str]:
     return [e["trace_id"] for e in starts if e["parent"] not in known]
 
 
-def card(events: Iterable[dict], run: str) -> dict | None:
+def card(events: Iterable[dict], run: str, _everywhere: bool = False) -> dict | None:
     """The proof card of the task that `run` belongs to, or None when these events do not have its start."""
     events = _sound(events)
     parents = {e["trace_id"]: e["parent"] for e in events if e["event"] == "run_start"}
@@ -243,31 +262,53 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     sent: list[str] = []
     models: list[str] = []
     ended: dict[str, dict | None] = dict.fromkeys(family)
+    guessed = False                         # a command ended well that may be a test
     tests, moved = TestsSoFar(), -1.0       # moved: when git last changed files
+    switched = -1.0                         # when it last went to another branch
+    committed = -1.0
+    stashed: dict[str, float] = {}          # edits that were put away, and those left on another branch, with when
+    left: dict[str, float] = {}
+    elsewhere: dict[str, tuple[str, int]] = {}      # a temporary folder -> how the tests came out there, and when
+
+    def aside(path: str) -> bool:
+        """In a temporary folder: a copy or a note, not the work. Unless the whole task stands in one."""
+        return not _everywhere and bool(SCRATCH.search(path + "/")) and not (folder and (path + "/").startswith(folder + "/"))
 
     def changed(path: Any, at: float) -> None:
         path = _real(str(path or ""))
-        if path and (folder and path.startswith(folder + "/") or not SCRATCH.search(path)):
+        if path and not aside(path):
             files[path] = at
+            stashed.pop(path, None)
+            left.pop(path, None)
 
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
-        row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
+        if aside(where):
+            if not folder or not re.search(rf"(?:^|\s){re.escape(folder)}(?:/|\s|$)", only):
+                if c.get("tests") and (state == "failed" or state == "passed" and not c.get("part") or where not in elsewhere):
+                    elsewhere[where] = (state, began)       # a part that passes there does not take back a failure
+                return
+            where = folder              # cd /tmp && pytest /the/project/tests
+        row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "bad": -1, "failed": set(), "beside": False, "broke": False})
         row.update(runs=row["runs"] + 1, broke=broke, by="")
         if state == "failed":
-            row.update(whole=-1, part=-1, beside=bool(c.get("beside")))
+            row.update(whole=-1, part=-1, bad=began, beside=bool(c.get("beside")))
             row["failed"].add(only)
         elif state != "passed":
             row.update(whole=-1, part=-1)
         elif c.get("part"):                 # a part that passes takes back only its own failure
             row["part"], row["doubt"] = began, bool(c.get("doubt"))
             row["failed"].discard(only)
+        elif only and not c.get("tests") and (left := {f for f in row["failed"] if not f or not all(
+                any(w == o or not (str(c.get("name")).startswith("go") and not o.endswith("...")) and f"{w}/".startswith(o.removesuffix("...").rstrip("/") + "/")        # to Go, ./a is not ./a/b
+                    for o in only.split()) for w in f.split())}):
+            row["failed"] = left            # a lint of one file does not take back what the lint of all found
         else:
-            row["whole"] = began
+            row["whole"], row["skipped"] = began, c.get("skipped")
             row["failed"].clear()
             for (there, name), other in checks.items():
-                if other is not row and other["tests"] and row["tests"] and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
-                    other.update(whole=began, by=str(c.get("name")))
+                if other is not row and (row["tests"] or not other["tests"]) and _holds((where, str(c.get("name"))), (there, name), other["part"] >= 0 and not other["failed"]):
+                    other.update(whole=began, by=str(c.get("name")), skipped=None)
                     other["failed"].clear()
 
     for i, e in enumerate(mine):
@@ -300,8 +341,29 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 asking.pop((e["trace_id"], str(e.get("tool"))), None)       # no call of that tool is open any more
             for name in _words(e.get("files")):
                 changed(name, began - .5 if e.get("early") else i)
+            guessed = guessed or bool(e.get("test_like"))
             if e.get("moved"):
                 moved = began - .5 if e.get("early") else i
+            when, edit = began - .5 if e.get("early") else i, max(files.values(), default=-1)
+            its = {path: at for path, at in files.items() if f"{path}/".startswith(_real(str(e.get("git_in") or "/")).rstrip("/") + "/")} if e.get("git") else {}
+            for step in _words(e.get("git")):
+                if step == "commit":
+                    committed = when
+                elif step == "stash":
+                    stashed = {path: when for path, at in its.items() if at > committed} | stashed
+                elif step == "pop":         # the latest one
+                    latest = max((at for path, at in stashed.items() if path in its), default=-1)
+                    stashed = {path: at for path, at in stashed.items() if path not in its or at < latest}
+                elif step == "merge":       # a pull too: it may bring what was merged elsewhere
+                    left.clear()
+                elif step == "switch":      # shortcut: the second one is taken for the way back. Ask for the branch when that is not enough
+                    left = {path: at for path, at in left.items() if path not in its} | {path: when for path, at in its.items() if at <= committed and path not in left}
+            if e.get("switched"):               # to another branch: what passed there, with no edit there, is not about the edits before it
+                passed = max((max(row["whole"], row["part"]) for row in checks.values()), default=-1)
+                here = bool(e.get("checks")) and not e.get("early")         # it checks first and switches then
+                if edit > -1 and (edit < switched < passed or here and (edit < switched or e["switched"] > 1)):
+                    moved = i
+                switched = began - .5 if e.get("early") else i
             if e.get("doubt"):                  # tests failed in a command this does not know: no earlier pass stands
                 for row in checks.values():
                     row.update({"whole": -1, "part": -1} if row["tests"] else {})
@@ -315,33 +377,42 @@ def card(events: Iterable[dict], run: str) -> dict | None:
                 if not path and not writes:     # its name does not say so, but what it was given does
                     path = next((v for v in args.values() if isinstance(v, str) and CODE_FILE.fullmatch(v)), None)
                 changed(path, i)
-                unnamed += not path and not e.get("files") and bool(writes)
+                unnamed += not path and not e.get("files") and bool(writes or "symbol" in tool.rsplit("__", 1)[-1].lower())
             if ok and call.get("risk") == "irreversible":
                 sent.append(OWNER.sub("~", str(args.get("description") or args.get("command") or tool.replace("_", " "))))
             for c in _dicts(e.get("checks")):
                 checked(c, str(c.get("state") or ""), began)
             if "check" not in call and CHECK_TOOL.search(tool):       # a tool of your own: its name says what it is
                 broke = kind == "tool_failed" or e.get("status") == "environment_failure"      # it did not get to a result
-                of_tests = "test" in tool.lower()
+                of_tests = bool(re.search("jest|test", tool, re.IGNORECASE))
                 one = _chosen(args, folder) if of_tests else ""
                 checked({"name": tool.replace("_", " "), "tests": of_tests, "part": bool(one), "only": one},
-                        "" if broke else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
+                        "" if broke else str(e["check"]) if ok and "check" in e else said(str(e.get("result") or ""), e.get("status"), bool(e.get("cut"))) if ok else "failed", began, broke)
 
+    if elsewhere and not files and not checks:          # the whole task was done in a temporary copy or worktree
+        return card(events, run, True)
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
     def under(path: str, where: str) -> bool:
-        return not where or not path.startswith("/") or path.startswith(_reach(where) + "/")
+        if not where or not path.startswith("/"):
+            return True
+        reach = _reach(where)           # another checkout inside the project has tests of its own
+        return path.startswith(reach + "/") and not WORKTREE.match(path[len(reach):])
 
     rows, covered = [], set()
     for (where, name), c in checks.items():
         last = max([moved, *(at for path, at in code.items() if under(path, where))])
-        state = "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
+        old = bool(c["failed"]) and last > c["bad"]          # it failed, and nobody ran it again after the change that followed
+        state = "stale" if old else "failed" if c["failed"] else "passed" if c["whole"] > last else "part" if c["part"] > last else \
             "stale" if max(c["whole"], c["part"]) >= 0 else "unknown"
+        without = state in ("passed", "part") and c["tests"] and any(under(path, where) and max(c["whole"], c["part"]) > gone[path] for gone in (stashed, left) for path in code if path in gone)
+        if without:
+            state = "stale"
         if state == "passed" and c["tests"]:
             covered |= {path for path in code if under(path, where)}
         rows.append({"name": name + (f" in {_short(where, folder)}" if where and where != folder else ""), "tests": c["tests"], "runs": c["runs"], "state": state, "broke": c["broke"],
-                     "says": "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
-                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state],
+                     "old": old, "without": without, "says": "failed, then files changed again" if old else "passed, but these changes were stashed or on another branch" if without else "failed, or ran in one command with something that did" if state == "failed" and c["beside"] else f"passed in {c['by']}" if state == "passed" and c.get("by") else
+                     "passed, with an option that may leave tests out" if state == "part" and c.get("doubt") else SAYS[state] + (f", {c['skipped']} skipped" if state == "passed" and isinstance(c.get("skipped"), int) else ""),
                      "doubt": state == "part" and bool(c.get("doubt"))})
     states = {r["state"] for r in rows}
     of_tests = {r["state"] for r in rows if r["tests"]}
@@ -351,17 +422,20 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     answer = str((end or {}).get("answer") or "")
     helpers = [rid for rid in family if rid != root]
 
+    lint = [r for r, (_, name) in zip(rows, checks) if r["state"] == "failed" and not r["tests"] and LINT.search(name)]     # style, not a break
     level = "warn"
-    if "failed" in states:
+    if any(r["state"] == "failed" and r not in lint for r in rows):
         level, verdict = "bad", "Checks failed"
+    elif any(r["old"] and r["tests"] for r in rows):
+        verdict = "Checks failed, then files changed"
     elif not rows:
         level, verdict = ("warn", "No check was seen") if files else ("none", "No changed files were seen")
     elif not of_tests:
-        verdict = "Checked, but no tests were seen" if "passed" in states else "Changed since the last check" if "stale" in states else "Result not shown"
+        verdict = "A lint check did not pass" if lint else "Checked, but no tests were seen" if "passed" in states else "Changed since the last check" if "stale" in states else "Result not shown"
     elif "unknown" in of_tests:
         verdict = "Not every result was shown" if len(of_tests) > 1 else "Result not shown"
     elif "stale" in of_tests:
-        verdict = "Changed since the tests passed"
+        verdict = "The tests ran without these changes" if all(r["without"] for r in rows if r["tests"] and r["state"] == "stale") else "Changed since the tests passed"
     elif "part" in of_tests:
         verdict = "Passed, but maybe not all the tests" if all(r["doubt"] for r in rows if r["tests"] and r["state"] == "part") else "Only part of the tests passed"
     elif weaker:
@@ -371,6 +445,15 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     else:
         level, verdict = "good", "Checks passed" if states == {"passed"} else "Tests passed"
 
+    if lint and level == "good":
+        level, verdict = "warn", "Tests passed, but a lint check did not"
+    if level == "good" and any(r["old"] for r in rows):
+        level, verdict = "warn", "Tests passed, but an earlier failure was not checked again"
+    if level == "good" and any(r["state"] == "unknown" and not r["broke"] for r in rows):
+        level, verdict = "warn", "Tests passed, but another result was not shown"
+    worse = [where for where, (state, at) in elsewhere.items() if state == "failed" and at > max((c["whole"] for c in checks.values() if c["tests"]), default=-1)]
+    if worse and level == "good":
+        level, verdict = "warn", "Tests passed, but not in a temporary folder"
     if unnamed and level == "good":
         level, verdict = "warn", "Passed, but not every changed file is known"
     if level == "good" and end is not None and (end.get("unresolved") or end.get("status") != "ok"):
@@ -380,13 +463,15 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     names = {e["trace_id"]: str(e.get("agent") or "An agent") for e in mine if e["event"] == "run_start"}
     still = [f"{names.get(rid, 'An agent')} asks to run {tool.replace('_', ' ')}" + (f". To undo it later: {undo}" if undo else "") for (rid, tool), undo in asking.items()]
     still += weaker
+    still += ["The last tests in a temporary folder failed" + ("" if where.startswith("/tmp/made") else f": {OWNER.sub('~', where)}") for where in worse]
     if unnamed:
         still.append(f"{_n(unnamed, 'change')} whose file name was not recorded")
     still += [f"What {tool.replace('_', ' ')} read contained orders for the agent. It was passed on marked as data" for tool in dict.fromkeys(flagged)]
     if of_tests == {"passed"} and missed:
         still.append(f"{_n(len(missed), 'changed file')} outside the folders whose tests passed: " + ", ".join(_short(p, folder) for p in missed[:4]))
     if not states & {"passed", "part", "stale"} and CLAIM.search(re.sub(r"[\"“`][^\"”`\n]*[\"”`]", "", answer)):
-        still.append("The agent's answer says checks passed, but none was seen passing in this task")
+        still.append("The agent's answer says checks passed, but none was seen passing in this task" if not guessed else
+                     "The agent's answer says checks passed. A command that looks like a test ran, but it is not one this card knows, so its result was not read")
     if end is None:
         still.append("The task is still running")
     elif end.get("status") != "ok":

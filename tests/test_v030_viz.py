@@ -666,3 +666,14 @@ def test_the_figures_show_what_was_done_whether_it_passed_and_who_waits(tmp_path
     assert got["ticks"] == ["run,ok", False, False, False, "left", False] and got["freed"] and got["old"] and got["still2"]
     assert "52k in context" in got["parts"] and got["task"] == "Do it <b>now</b>"
     assert got["during"] == [True, 0] and got["after"] == [None, 47, 1] and got["wheel"] == [None, False]
+
+
+def test_a_port_that_is_taken_does_not_stop_the_page():
+    first, second = LiveView(), LiveView()
+    try:
+        port = int(first.serve(port=0).rsplit(":", 1)[1].strip("/"))
+        url = second.serve(port=port)
+        assert url != first.url and urllib.request.urlopen(url, timeout=5).status == 200
+    finally:
+        first.close()
+        second.close()

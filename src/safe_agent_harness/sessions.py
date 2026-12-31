@@ -24,6 +24,7 @@ known for a subscription, so it is shown as 0.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -38,25 +39,52 @@ from pathlib import Path
 from typing import Any
 
 from .alerts import ASKS, asked
-from .checks import REFUSED, checks, doubtful, judged, last_words, outward, told
+from .checks import REFUSED, _text, checks, doubtful, judged, last_words, outward, paths_removed, test_like, told
 from .guards import redact
-from .proof import TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
+from .proof import CODE_FILE, LEFTOVERS, TEST_FILE, TEST_SETTINGS, TestsSoFar, test_changes
 
 READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet", "TaskList", "TaskOutput",
          "ListMcpResourcesTool", "ReadMcpResourceTool", "Skill", "Agent", "Task", "AskUserQuestion"}
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
+GIT = r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+"       # with the options that may stand before its command
 # Git itself writes files for these: they are not the agent's changes.
-MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
+MOVES = re.compile(GIT + r"(switch(?!\s+-[cC]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|checkout(?!\s+-[bB]\s+[^\s;&|]+(?:\s+(?:-q|--quiet|-t|--(?:no-)?track))*\s*(?:$|[;&|\n]|\d?>))|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b(?!-)")
+UNDOES = re.compile(GIT + r"(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
+                    r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
+SWITCHES = re.compile(GIT + r"(?:switch\s+|checkout\s+(?!\.|[\w./-]*\.[a-z]\w{0,5}(?:\s|$)))(?!(?:[^\n;&|]{0,200}\s)?(?:-[bBcC]\b|--(?:force-)?create\b|--(?:\s|$)))")       # to a branch that was there
+# What takes edits away and what brings them back.
+STEPS = re.compile(GIT + r"(?:(?P<commit>commit\b)|(?P<pop>stash\s+(?:pop|apply)\b)|(?P<stash>stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b))|(?P<merge>(?:merge|pull|rebase|cherry-pick|am)\b(?!-)))"
+                   r"|(?P<switch>" + SWITCHES.pattern + ")")
+# Where source stands, and a folder that is made again, not written: deleting that one changes nothing that was tested.
+# Known by its name. Of any other folder, git is asked whether it ever kept it.
+SOURCE = re.compile(r"(?:^|/)(?:src|lib|libs|apps?|packages|pkg|internal|cmd|crates|modules|components|pages|routes|api|server|client|backend|frontend|migrations|tests?|specs?|__tests__)(?:/|$)", re.IGNORECASE)
+BUILT = re.compile(r"\$|(?:^|/)(?:\.(?!\.?(?:/|$))[^/]*|node_modules|dist|build|builds|out|output|target|bin|obj|coverage|htmlcov|reports?|test-results|playwright-report|storybook-static|__pycache__|cache|tmp|temp|logs?|venv|env|Pods|DerivedData|[^/]*\.egg-info)(?:/|$)", re.IGNORECASE)
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
 # What a command line or a prompt may carry that `redact` does not know: a header, a named value, a password in an address.
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
-                    r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential)[\w-]*[\"']?\s*[=:]\s*\S+"
-                    r"|[\w-]*key[\w-]*=\S+"
+                    r"|(?<![\w-])[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
+                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d{1,5}:\d{1,5}(?:[\s;&|)`\"']|$))[^\s:\"']+:[^\s\"']+)"
+                    r"|\bcookie\s*:\s*(?:(?:[^\"'\s=;]+;\s*)*[^\"'\s=;]+=(?:\"[^\"]*\"|[^\"'\s]*)\s*)+"
+                    r"|\bpass(?:word|phrase|code)\s*(?:is|are|to|->|=>|:)\s+(?=\S*[\d!@#$%^&*])\S{6,}"
+                    r"|(?<=[?&])(?:sig|signature|code|sas|key|auth)=[^\s&\"']+|\bhttps://(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[^\s\"']+"
+                    r"|(?<![\w-])[\w-]*key[\w-]*=\S+"
+                    r"|\b(?:mysql\w*|mariadb[\w-]*)\b[^|;&]{0,200}?\s(?-i:-p)(?!\d+:\d+(?:\s|$))[^\s-]\S*|\bdocker\s+login\b[^|;&]{0,200}?\s-p[ =]?\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
+
+
+def _git_did(command: str, said: str) -> str:
+    """The command without what git said it had nothing to do for."""
+    line = _plain(command)
+    if "No local changes" in said:
+        line = re.sub(GIT + r"stash\b(?!\s+(?:pop|apply))", "", line)
+    # not "Your branch is up to date with", which a stash says too
+    if len(re.findall(r"Already up.to.date|Current branch \S+ is up to date", said)) >= len(re.findall(GIT + r"(?:pull|merge|rebase)\b(?!-)", line)):
+        line = re.sub(GIT + r"(?:pull|merge|rebase)\b(?!-)", "", line)
+    return line
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -84,14 +112,26 @@ def _plain(command: str) -> str:
     return re.sub(r"\"[^\"]*\"|'[^']*'", "''", "\n".join(lines))[:4000]
 
 
-def _written(folder: str, tops: dict[str, str]) -> list[tuple[str, float]]:
+def _kept(path: str, wait: float) -> bool:
+    """Whether git ever kept this folder, which is gone now: it was source then, not something that is made again. `rev-list` runs no program of the repository's."""
+    there = os.path.dirname(path)
+    while not os.path.isdir(there) and there != os.path.dirname(there):
+        there = os.path.dirname(there)
+    try:
+        return bool(subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", there, "rev-list", "-1", "HEAD", "--", "./" + os.path.relpath(path, there)], capture_output=True, timeout=max(.01, wait),
+                                   check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}).stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _written(folder: str, tops: dict[str, str], wait: float = 2.0) -> list[tuple[str, float]]:
     """The files of the repository a folder is in, with the time each was last written.
 
     Only the list of names is asked of git. `status` and `log` would run programs named in the repository's own settings."""
     def git(*args: str) -> str:
         return subprocess.run(["git", "-c", "core.fsmonitor=false", *args], capture_output=True, encoding="utf-8", errors="replace",
-                              timeout=2, check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
-    found = []
+                              timeout=max(.01, until - time.monotonic()), check=False, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+    found, until = [], time.monotonic() + wait
     try:
         if folder not in tops:
             tops[folder] = git("-C", folder, "rev-parse", "--show-toplevel").strip()
@@ -248,26 +288,50 @@ class Session:
                     if found:
                         rows = judged(found, b, bool(record.get("backgroundTaskId") or record.get("interrupted")))
                         done["check"], done["checks"] = told(rows), [{**c, "folder": _clean(c["folder"], 200), "only": _clean(c["only"], 120)} for c in rows]
-                    elif command and doubtful(b):
+                    elif command and doubtful(b, command):
                         done["doubt"] = True
-                    moves = bool(MOVES.search(_plain(command)))
+                    elif command and not b.get("is_error") and test_like(command):
+                        done["test_like"] = True
+                    did = _git_did(command, _prompt(b.get("content")))
+                    moves = bool(MOVES.search(did))
+                    ran = not b.get("is_error") or not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content"))
                     if b.get("is_error") or moves:              # what was edited is not known, or is git's doing; what was deleted is
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]]} for c in test_changes(None, "", None, command)] \
-                            if not REFUSED.match(_prompt(b.get("content"))) and "No such file" not in _prompt(b.get("content")) else []
+                            if ran else []
                     else:
                         done["tests"] = [{**c, "file": _clean(c["file"], 160), "gone": [_clean(n, 60) for n in c["gone"]], "new": [_clean(n, 60) for n in c["new"]]}
                                          for c in test_changes(record, name, self._edits.get(str(b.get("tool_use_id"))), command)]
                     self._edits.pop(str(b.get("tool_use_id")), None)
                     diff = record.get("bashEditDiff")
-                    names = diff.get("changedFiles") if isinstance(diff, dict) else None
-                    if isinstance(names, list) and names:       # the tool's own record of what the command changed
+                    names = [n for k in ("changedFiles", "deletedFiles") for n in (diff.get(k) if isinstance(diff.get(k), list) else ())] if isinstance(diff, dict) else []
+                    if names:       # the tool's own record of what the command changed
                         if moves:
                             done["moved"] = True                # git's doing: not the agent's work, but not what was checked either
                         else:
-                            done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:50]
+                            done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:200]
                                              if not os.path.isdir(os.path.join(where, str(n)))]      # a repository inside this one is told as one name
+                    elif command and not isinstance(diff, dict) and not b.get("is_error") and UNDOES.search(did):
+                        done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
+                        folders = re.search(r"\brm\s+(?:-\S+\s+)*-\w*[rR]", did)
+                        away = [n for n in map(os.path.expanduser, paths_removed(command)) if (CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n))
+                                     or folders and "." not in n.rstrip("/").rsplit("/", 1)[-1] and not BUILT.search(n.removeprefix(where + "/")))
+                                and not (b.get("is_error") and (os.path.lexists(os.path.join(where, n)) or glob.glob(os.path.join(glob.escape(where), n))))]    # it failed before it came to that
+                        gone = [_clean(os.path.normpath(os.path.join(where, n)), 160) for n in away if CODE_FILE.fullmatch(re.sub(r"[^\w./$`\\-]", "x", n)) or SOURCE.search(n.removeprefix(where + "/"))]
+                        if len(gone) < len(away) and ran:
+                            done["_gone"] = [os.path.normpath(os.path.join(where, n)) for n in away[:20]]
+                        if not gone and re.search(GIT + r"rm(?=\s)(?![^;&|\n]*\s(?:-\w*n\w*|--dry-run|--cached)(?![\w-]))", did):      # it says what it deleted, from the top of the repository
+                            gone = [_clean(os.path.join(where, n), 160) for n in re.findall(r"^rm '(.+)'$", _text(b), re.MULTILINE)]
+                        if gone and ran:                        # git lists only what is still there
+                            done["files"] = gone[:200]
+                    if command and not isinstance(diff, dict) and not b.get("is_error"):
+                        done["switched"] = len(SWITCHES.findall(_plain(command)))
+                        done["git"] = [m.lastgroup for m in STEPS.finditer(did)][:50]
+                        # shortcut: the folder it ran in stands for the repository, and is known by the first cd or -C. Edits outside it are not followed.
+                        if done["git"]:
+                            to = re.match(r"\s*cd\s+([^\s;&|]+)", command) or re.search(r"\bgit\s+-C\s+([^\s;&|]+)", command)
+                            done["git_in"] = _clean(os.path.normpath(os.path.join(where, os.path.expanduser(to[1].strip("'\"")) if to else "")), 200)
                     if found and last_words(command):
                         done["early"] = True                    # what it changed, it changed before it checked
                     out.append(done)
@@ -333,6 +397,8 @@ class Session:
                 call["check"] = bool(checks(command))
                 self._shell[str(b.get("id"))] = (command, here, os.path.join(here, os.path.expanduser(into.group(1).strip("\"'"))) if into else here, ts)
             out.append(call)
+        if e.get("isApiErrorMessage"):          # the coding tool's own notice, such as a usage limit: the turn died
+            return out + self._end(ts, "degraded", "error")
         if message.get("stop_reason") in ENDS and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             out += self._end(ts)
         return out
@@ -371,12 +437,13 @@ class Watcher:
     """Follows the sessions of one folder and gives their events to `sink`, one JSON line each.
 
     Of a session met for the first time only the latest `keep` turns are given, with the
-    sub-agents those turns started. After that, what is new.
+    sub-agents those turns started. After that, what is new. In each step git may take `wait` seconds in all to say
+    which files a command changed: a view that must go on gives less.
     """
 
     def __init__(self, folder: str | Path, sink: Callable[[str], None], hours: float = 8.0, keep: int = 3,
-                 root: Path | None = None) -> None:
-        self.folder, self.sink, self.hours, self.keep, self.root = Path(folder).resolve(), sink, hours, keep, root
+                 root: Path | None = None, wait: float = 30.0) -> None:
+        self.folder, self.sink, self.hours, self.keep, self.root, self.wait = Path(folder).resolve(), sink, hours, keep, root, wait
         self.owners: dict[str, str] = {}
         self.open: dict[Path, Session] = {}     # a session is always in here before its sub-agents
         self.skip: set[Path] = set()            # sessions of a folder whose name only looks alike
@@ -454,20 +521,26 @@ class Watcher:
             session.fresh = session.fresh and not session.offset
             events += [(e, session) for e in new]
         disk: dict[str, list[tuple[str, float]]] = {}       # git is asked once for each repository, not for each command
-        until = time.monotonic() + 2                        # and no longer than this: the view goes on without
+        until = time.monotonic() + self.wait                # and no longer than this: a view goes on without
         for event, session in sorted(events, key=lambda pair: pair[0]["ts"]):
             where, began = event.pop("_wrote", ("", 0.0))
+            for name in event.pop("_gone", ()):
+                if (left := until - time.monotonic()) > 0 and _clean(name, 160) not in event.get("files", ()) and _kept(name, left):
+                    event["files"] = [*event.get("files", ()), _clean(name, 160)]
             if where and event["trace_id"] in self.told:
                 top = self.tops.get(where, where)
-                if top not in disk and time.monotonic() < until:
-                    listed = _written(where, self.tops)     # which also learns the repository
+                if top not in disk and (left := until - time.monotonic()) > 0:
+                    listed = _written(where, self.tops, left)       # which also learns the repository
                     top = self.tops.get(where, where)
                     disk[top] = listed
                 # shortcut: two commands at work at once in one folder both name its files. Tell them apart when who changed
                 # a file is shown as a fact; the pictures show it for the file.
-                wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:20]
+                wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:200]
                 if wrote:
-                    event["files"] = [_clean(name, 160) for name in wrote]
+                    event["files"] = list(dict.fromkeys([*event.get("files", ()), *(_clean(name, 160) for name in wrote)]))
+                    told = {c["file"] for c in event.get("tests", ())}
+                    event["tests"] = [*event.get("tests", ()), *({"file": n, "gone": [], "new": [], "skips": 0, "asserts": 0, "settings": 0, "unseen": 1}
+                                                                 for n in event["files"] if TEST_FILE.search(n) and not LEFTOVERS.search(n) and n not in told)]
             if event["event"] in ("run_start", "run_resumed") and event["agent"]:   # a session not yet named keeps the name it has
                 name, n = event["agent"], 1
                 while self.named.setdefault(event["agent"], session) is not session:

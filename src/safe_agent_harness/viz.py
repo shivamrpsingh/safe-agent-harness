@@ -173,7 +173,7 @@ class LiveView:
     def approver(self, tool: str, args: dict, request=None) -> bool:
         """An approver for `Harness(approver=...)`: a person decides on the page."""
         answer = self._decide("approval", getattr(request, "trace_id", ""), tool=tool, args=args,
-                              undo=getattr(request, "undo", ""))
+                              undo=getattr(request, "undo", ""), untrusted=getattr(request, "untrusted", False))
         return bool(answer and answer.get("ok") is True)
 
     def reviewer(self, correction) -> bool | str:
@@ -381,7 +381,12 @@ class LiveView:
                 except OSError:                         # the browser tab went away
                     pass
 
-        self._server = ThreadingHTTPServer((host, port), Handler)
+        try:
+            self._server = ThreadingHTTPServer((host, port), Handler)
+        except OSError:                     # another page, or another program, is there: take any free port, `url` says which
+            if remote or not port:          # others were given that address
+                raise
+            self._server = ThreadingHTTPServer((host, 0), Handler)
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, daemon=True,
                          name="liveview-server").start()
@@ -591,10 +596,7 @@ def live(agent, store: str | Path | None = "runs.jsonl", port: int = 8765,
     view.detail = cfg["watch"]
     agent.tracer.default_sink = agent.tracer.default_sink and store is None
     view.attach(agent)
-    try:
-        view.serve(port=port, open_browser=open_browser)
-    except OSError:                         # the port is taken: take any free one
-        view.serve(port=0, open_browser=open_browser)
+    view.serve(port=port, open_browser=open_browser)
     return view
 
 
@@ -606,7 +608,7 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
     """
     view = LiveView()
     url = view.serve(port=port, open_browser=open_browser)
-    print(f"Live view: {url}  (Ctrl+C to stop)")
+    print(f"Live view: {url}  (Ctrl+C to stop)" + ("" if f":{port}/" in url or not port else f"  Port {port} cannot be used, so this is another one."))
     try:
         if trace:
             print(f"Following {trace}")
@@ -615,7 +617,7 @@ def watch(trace: str | None = None, port: int = 8765, open_browser: bool = True,
                 time.sleep(1)
         elif code:
             from .sessions import Watcher
-            watcher = Watcher(code, view)
+            watcher = Watcher(code, view, wait=2)
             print(f"Watching {watcher.step()} coding session(s) in {watcher.folder}. "
                   "Nothing is saved and nothing leaves this machine.")
             watcher.follow(threading.Event())

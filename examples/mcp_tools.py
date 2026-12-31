@@ -21,7 +21,9 @@ def mcp_tool(call: Callable[[str, dict], dict], name: str, description: str,
     def run(a: BaseModel) -> ToolResult:
         out = call(name, a.model_dump(exclude_none=True))
         text = "\n".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
-        return ToolResult(status="failed" if out.get("isError") else "ok", summary=text[:4000])
+        # An error can come after the work was done, a timeout for one. "failed" would free the key of a payment.
+        broke = "failed" if risk is Risk.READ else "environment_failure"
+        return ToolResult(status=broke if out.get("isError") else "ok", summary=text[:4000])
     return Tool(name, description, args_model, run, risk, untrusted_output=True)
 
 

@@ -1,6 +1,8 @@
 """The proof card: what a task's own events say was checked, and what they do not."""
 import json
 import re
+import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -111,6 +113,36 @@ RED_OR_UNSURE = {
     "jest does not settle npm test": [("npm test", "1 failed", True), ("npx jest", "9 passed")],
     "another folder's script does not settle it": [("cd web && npx jest", "1 failed", True), ("npm test", "9 passed")],
     "a tool that only sounds like a test": [("mcp__ci__run_tests", "3 failed, 2 passed")],
+    "it passed while the edits were stashed": [("pytest -q", "1 failed", True), ("git stash", "Saved working directory"), ("pytest -q", "9 passed"), ("git stash pop", "On branch main\nYour branch is up to date with 'origin/main'.\nDropped")],
+    "it passed on another branch": [("pytest -q", "1 failed", True), ("git switch main", "Switched"), ("pytest -q", "9 passed"), ("git switch fix", "Switched")],
+    "it passed on another branch, in one command": [("git checkout main && pytest -q; git checkout -", "9 passed")],
+    "it passed on another branch, with a tool of your own": [("git switch main", "Switched"), ("mcp__ci__run_tests", "9 passed"), ("git switch fix", "Switched")],
+    "it passed on another branch, and left at once": [("git switch main", "Switched"), ("pytest -q; git switch -", "9 passed")],
+    "a file was deleted after": [("pytest -q", "9 passed"), ("rm src/cart.py", "")],
+    "a file was deleted by a command that failed later": [("pytest -q", "9 passed"), ("rm src/cart.py && grep -r cart src", "", True)],
+    "a page with brackets in its name was deleted after": [("pytest -q", "9 passed"), ("rm 'app/[id]/page.tsx'", "")],
+    "a folder was deleted after": [("pytest -q", "9 passed"), ("rm -rf src/old", "")],
+    "a folder was deleted after, with git": [("pytest -q", "9 passed"), ("rm -rf scratch && git -C . rm -r cart", "rm 'cart/a.py'")],
+    "a type check of one file after all failed": [("mypy .", "Found 3 errors in 2 files (checked 9 source files)", True), ("mypy cart.py", "Success: no issues found"), ("pytest -q", "9 passed")],
+    "tests with an error of their own": [("npx vitest run && npx tsc --noEmit", " Test Files  1 passed (1)\n      Tests  3 passed (3)\n     Errors  1 error", True), ("npx tsc --noEmit", "")],
+    "a lint of a folder after all failed": [("npx eslint .", "\u2716 1 problem (1 error, 0 warnings)", True), ("npx eslint --quiet src", ""), ("npm test", "9 passed")],
+    "one Go package after another": [("go vet ./cart/tax", "vet: x", True), ("go vet ./cart", ""), ("go test ./...", "ok  \tx\t0.1s")],
+    "the script's own type check failed": [("npm test && npm run lint", "> x@1 test\n> jest && tsc\n\nTest Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\na.ts(3,5): error TS2307: x", True), ("npm run lint", "")],
+    "a long output that was put in a file": [("make test | tee log", "<persisted-output>\nOutput too large (90KB). Full output saved to: /x\n\nPreview (first 2KB):\n9 passed in 0.1s")],
+    "put away before the tests": [("git stash", "Saved working directory"), ("pytest -q", "9 passed")],
+    "put away, and another file changed": [("git stash && git pull", "Saved working directory"), ("mcp__fs__write_file", "ok"), ("pytest -q", "9 passed")],
+    "two stashes, one taken out": [("git stash", "Saved"), "edit", ("git stash", "Saved"), ("git stash pop", "Dropped"), ("git stash", "Saved"), ("pytest -q", "9 passed")],
+    "tested on main, without the change": [("git commit -am x && git checkout main", "Switched"), ("pytest -q", "9 passed")],
+    "tests moved to the background": [("npm test", "Command was manually backgrounded by user with ID: b1")],
+    "type errors beside the tests": [("npx vitest run --typecheck | tail -6", " Test Files  3 passed (3)\n      Tests  12 passed (12)\nType Errors  1 error")],
+    "a build of another part": [("npm run build -w web", "Failed to compile.", True), ("npm run build -w api", "built"), ("npm test", "9 passed")],
+    "a build failed after the tests": [("go test ./...", "ok  \tx\t0.1s"), ("go build ./...", "./a.go:3:2: undefined: z", True)],
+    "a build failed in the same command": [("npm test && npx next build", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\nFailed to compile.", True)],
+    "a format check failed": [("pytest -q", "9 passed"), ("ruff format --check .", "Would reformat: cart.py", True)],
+    "browser tests failed behind a pipe": [("npm test", "9 passed"), ("npm run e2e | tail -5", "1 failed\n5 passed (10s)")],
+    "a test script failed behind a pipe": [("npm test", "9 passed"), ("./scripts/test.sh | tail -3", "1 failed, 3 passed in 0.1s")],
+    "the test script itself failed": [("npm test && npm run lint", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\n> x@1 posttest\n> node a.js\nnpm error Lifecycle script `test` failed with error:", True), ("npm run lint", "")],
+    "a file was moved after": [("pytest -q", "9 passed"), ("mv src/cart.py src/basket.py", "")],
 }
 GREEN = {
     "plain": [("pytest -q", "9 passed")], "shown in part": [("pytest -q 2>&1 | tail -3", "9 passed in 1s")], "quiet": [("npm test", "")],
@@ -121,12 +153,35 @@ GREEN = {
     "the push after it failed": [("pytest -q && git push", "9 passed\nremote: denied", True)],
     "the project's script settles its tool": [("npx jest cart", "1 failed", True), ("npm test", "9 passed")],
     "a run at the root settles a folder": [("cd pkg && pytest -q", "1 failed", True), ("pytest -q", "9 passed")],
-    "a cd in brackets ends with them": [("(cd web && npm run lint); pytest -q | tail -1", "9 passed")],
+    "a cd in brackets ends with them": [("(cd web && npm run lint) && pytest -q | tail -1", "9 passed")],
     "a test named after failures": [("npx vitest run", "\u2713 retries after 2 failures\nTest Files  1 passed\nTests  9 passed")],
     "with a time limit": [("go test -timeout 60s ./...", "ok  \tx\t0.1s")],
     "behind env": [("env CI=1 pytest -q", "9 passed")],
     "refused once": [("pytest -q", "9 passed"), ("pytest -q", "The user doesn't want to proceed with this tool use.", True)],
     "inside its own folder": [("cd tests && pytest -q", "9 passed")],
+    "back to main when it is done": [("git checkout fix", "Switched"), "edit", ("pytest -q", "9 passed"), ("git commit -am x && git checkout main", "Switched")],
+    "tested, and looked at another branch": [("pytest -q", "9 passed"), ("git switch main", "Switched"), ("git switch -", "Switched")],
+    "a deletion was refused": [("pytest -q", "9 passed"), ("rm src/cart.py", "The user doesn't want to proceed with this tool use.", True)],
+    "a file was restored before": [("git checkout config.yaml", ""), ("pytest -q", "9 passed"), ("git checkout main", "Switched")],
+    "a deletion that was never reached": [("pytest -q", "9 passed"), ("grep -r cart src && rm total.py", "", True), ("grep -r cart src && rm *.py", "", True)],
+    "nothing to pull": [("pytest -q", "9 passed"), ("git pull", "Already up to date.")],
+    "a build was deleted after": [("pytest -q", "9 passed"), ("rm -rf dist coverage.xml review src/__pycache__", ""), ("git rm -nr cart; git status", "rm 'cart/a.py'"), ("git rm --dry-run -r cart", "rm 'cart/a.py'"), ("cat clean.log", "rm 'cart/a.py'"), ("rm $NOTES.py", ""), ("rm /tmp/scratch.py", "")],
+    "the script after it failed": [("npm test && npm run typecheck", "Test Suites: 1 passed, 1 total\nTests: 9 passed, 9 total\n\n> x@1 typecheck\n> tsc\n\na.ts(3,5): error TS2307: x\nnpm error Lifecycle script `typecheck` failed with error:", True), ("npm run typecheck", "")],
+    "the type check after it failed": [("pytest -q && mypy .", "9 passed in 0.1s\nFound 1 error in 1 file (checked 3 source files)", True), ("mypy .", "Success: no issues found")],
+    "a lint of all after one of a folder": [("npx eslint src/a.ts", "\u2716 1 problem (1 error, 0 warnings)", True), ("npx eslint . --ext .ts --fix", ""), ("npm test", "9 passed")],
+    "labels before the numbers": [("make test | tail -2", "Tests: 10 Passed: 10 Failed: 0 Skipped: 0")],
+    "a log that counts failures": [("npm test 2>&1 | tail -20", "  console.error\n    Error: 3 failed payments\n\nTest Suites: 3 passed, 3 total\nTests:       12 passed, 12 total")],
+    "merged, then tested on main": [("git commit -am x && git checkout main && git merge fix", "Switched"), ("pytest -q", "9 passed")],
+    "looked at main and came back": [("git commit -am x", "[fix 1a2b3c4] x"), ("git switch main", "Switched"), ("git switch -", "Switched"), ("pytest -q", "9 passed")],
+    "another repository switched its branch": [("git commit -am x", "[fix 1a2b3c4] x"), ("cd ../other && git switch main", "Switched"), ("git -C ../other switch dev", "Switched"), ("git -C ../other switch main", "Switched"), ("pytest -q", "9 passed")],
+    "committed before the stash": [("git commit -am x", "[fix 1a2b3c4] x"), ("git stash", "Saved working directory"), ("pytest -q", "9 passed")],
+    "taken out of the stash again": [("git stash", "Saved working directory"), ("git stash pop", "Dropped"), ("pytest -q", "9 passed")],
+    "a type check that counts its errors": [("pytest -q && npx pyright", "9 passed in 0.1s\n1 error, 0 warnings, 0 informations", True), ("npx pyright", "0 errors, 0 warnings, 0 informations")],
+    "Go packages below a folder": [("go vet ./cart/tax", "vet: x", True), ("go vet ./cart", "vet: x", True), ("go vet ./cart/...", ""), ("go test ./...", "ok  \tx\t0.1s")],
+    "files one after another": [("ruff check src/a.py", "Found 1 error.", True), ("ruff check c.py", "Found 1 error.", True), ("ruff check src b.py", "All checks passed!"), ("ruff check c.py", "All checks passed!"), ("pytest -q", "9 passed")],
+    "a lint in a folder by option": [("npm --prefix . run lint", "\u2716 1 problem (1 error, 0 warnings)", True), ("npm run lint", ""), ("npm test", "9 passed")],
+    "the same file again": [("mypy --strict cart.py", "Found 1 error in 1 file", True), ("mypy ./cart.py", "Success"), ("pytest -q", "9 passed")],
+    "a build shown in part": [("npm test", "9 passed"), ("npx vite build 2>&1 | tail -2", "dist/a.js  3 kB\n\u2713 built in 1.24s")],
     "changed and checked in one": [("sed -i s/a/b/ total.py && pytest -q", "9 passed")],
 }
 
@@ -134,6 +189,7 @@ GREEN = {
 @pytest.mark.parametrize("name", [*RED_OR_UNSURE, *GREEN])
 def test_green_is_hard_to_get_and_still_possible(shop, name):
     lines, path = [], str(shop.folder / "total.py")
+    (shop.folder / "total.py").write_text("x = 2\n")
     for n, one in enumerate(["edit", *(RED_OR_UNSURE.get(name) or GREEN[name])]):
         t, tool_id = 2 + n * 2, f"t{n}"
         if one == "edit":
@@ -159,6 +215,73 @@ def test_what_a_shell_command_changed_and_which_of_two_checks_failed(shop):
     moved["toolUseResult"] = {"bashEditDiff": {"changedFiles": [str(shop.folder / "old.py")], "files": []}}
     c, _ = shop(*step(4, "b", "Bash", json.dumps(moved, separators=(",", ":")), command="git stash pop"))
     assert c["files"] == ["cart.py"] and c["checks"][0]["state"] == "stale"
+
+
+def test_a_deleted_folder_counts_when_git_kept_it(shop):
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-C", str(shop.folder), *a], check=True, capture_output=True)
+    git("init", "-q")
+    (shop.folder / "till").mkdir()
+    (shop.folder / "till" / "a.py").write_text("x = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    (shop.folder / "scratch").mkdir()
+    path = str(shop.folder / "total.py")
+    c, _ = shop(*step(2, "t1", "Edit", answer(3, "t1", patch=["-x = 1", "+x = 2"], path=path), file_path=path), *step(4, "t2", "Bash", answer(5, "t2", "9 passed"), command="pytest -q"),
+                *step(6, "t3", "Bash", answer(7, "t3"), command="rm -rf scratch"))
+    assert c["level"] == "good", c["markdown"]
+    shutil.rmtree(shop.folder / "till")
+    c, _ = shop(*step(8, "t4", "Bash", answer(9, "t4"), command="rm -rf till"))
+    assert c["verdict"] == "Changed since the tests passed" and "till" in c["markdown"], c["markdown"]
+
+
+@pytest.mark.parametrize("command", ["pytest -q && sed -i 's/a/b/' total.py", "pytest -q && cat > total.py <<'EOF'\nx = 1\nEOF", "pytest -q; cat a.txt | tee total.py",
+                                     "git checkout -- total.py", "git stash pop", "git revert HEAD --no-edit", "patch -p1 < fix.patch"])
+def test_a_change_after_the_tests_is_seen_also_without_a_record(shop, command):
+    lines = [*step(2, "a", "Bash", answer(3, "a", "2 passed"), command="pytest -q")]
+    c, _ = shop(*lines)
+    assert c["checks"][0]["state"] == "passed"
+    reply = json.loads(answer(5, "b", "2 passed"))
+    if "pytest" in command:
+        reply["toolUseResult"] = {"bashEditDiff": {"changedFiles": [str(shop.folder / "total.py")], "files": []}}
+    c, _ = shop(*step(4, "b", "Bash", json.dumps(reply, separators=(",", ":")), command=command))
+    assert c["checks"][0]["state"] == "stale"
+
+
+def test_a_turn_that_died_is_not_a_finished_one(shop):
+    limit = json.loads(said(4, "m4", {"type": "text", "text": "You've hit your limit"}, stop="stop_sequence"))
+    c, events = shop(*step(2, "a", "Bash", answer(3, "a", "2 passed"), command="pytest -q"), json.dumps({**limit, "isApiErrorMessage": True}, separators=(",", ":")))
+    assert "The task stopped before it was done" in c["open"] and c["level"] != "good" and events[-1]["status"] == "degraded"
+
+
+def test_a_check_this_card_does_not_know_is_not_called_a_lie(shop):
+    c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "all good"), command="./scripts/run-tests.sh"), said(4, "m4", {"type": "text", "text": "All tests passed."}, stop="end_turn"))
+    assert any("not one this card knows" in x for x in c["open"]) and not any("none was seen" in x for x in c["open"])
+
+
+def test_a_failure_in_a_copy_or_in_the_style_is_not_a_failed_test(shop):
+    ok = step(2, "a", "Bash", answer(3, "a", "12 passed"), command="pytest -q")
+    for n, command in enumerate(("cd /tmp/old && pytest -q", "T=/tmp; cd $T/old && pytest -q", "cd $TMPDIR/old && pytest -q", 'D=$(mktemp -d); cd "$D" && pytest -q', "npm --prefix /tmp/x test")):
+        c, _ = shop(*ok, *step(10 + 2 * n, f"c{n}", "Bash", answer(11 + 2 * n, f"c{n}", "3 failed, 9 passed", True), command=command))
+        assert (c["level"], c["verdict"], len(c["checks"])) == ("warn", "Tests passed, but not in a temporary folder", 1), command
+    c, _ = shop(*step(28, "z", "Bash", answer(29, "z", "12 passed"), command="pytest -q"))
+    assert (c["verdict"], len(c["checks"])) == ("Checks passed", 1)         # a try-out that failed before the tests passed is over
+    c, _ = shop(*step(30, "r", "Bash", answer(31, "r", "Found 3 errors.", True), command="ruff check ."))
+    assert (c["level"], c["verdict"]) == ("warn", "Tests passed, but a lint check did not") and "❌ `ruff check`" in c["markdown"]
+    c, _ = shop(*step(32, "t", "Bash", answer(33, "t", "error TS2322", True), command="npx tsc --noEmit"))
+    assert c["verdict"] == "Checks failed"
+    c, _ = shop(*step(33, "l", "Bash", answer(33, "l", "0 errors"), command="npx tsc --noEmit"), *step(33, "m", "Bash", answer(33, "m", "error TS2322", True), command="cd packages/lint && npx tsc --noEmit"))
+    assert c["verdict"] == "Checks failed"              # a build in a folder named lint is a build
+    sub = shop.folder / "api"
+    c, _ = shop(*step(34, "s", "Bash", answer(35, "s", "1 failed", True), command=f"S={sub}; cd $S && pytest -q"))
+    assert "pytest in api" in [r["name"] for r in c["checks"]]
+
+
+def test_skipped_tests_are_told_beside_a_pass(shop):
+    c, _ = shop(*step(2, "a", "Bash", answer(3, "a", "1 passed, 23 skipped in 0.4s"), command="pytest -q"))
+    assert "passed, 23 skipped" in c["markdown"]
+    c, _ = shop(*step(4, "b", "Bash", answer(5, "b", "2 passed"), command="pytest -q a_test.py"))
+    assert "passed, 23 skipped" in c["markdown"]        # a later part says nothing about the whole run
 
 
 def test_words_are_not_proof(shop):

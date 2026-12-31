@@ -176,7 +176,7 @@ production unless the page sits behind your own sign-in.
 
 The same file sets how much is done. `detail lite|standard|full` sets three things at once,
 and `watch`, `trace`, and `eval` set one each: `trace lite` keeps tool arguments, tool
-results, tool error text, and answers out of trace events, which is the setting for a shared
+results, tool error text, record ids, a verifier's reasons, and answers out of trace events, which is the setting for a shared
 machine (a question waiting for approval still shows its arguments); `eval lite` checks a
 run once, when it ends; `eval full` adds a `Judge` on each step and costs tokens. `checks
 task model system` picks what the free checks may flag. `settings(root)` reads the file and

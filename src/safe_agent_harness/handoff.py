@@ -112,7 +112,7 @@ def written(h: Harness) -> str:
     out += ["## Lost when the process restarts", "",
             *(f"- {what}" + ("" if ours else ": kept by your own class, not known here") for what, ours in kept
               if what != "Which services are paused" or h.breaker is not None),
-            "- So run one instance for each session, or a second one can repeat an action. A run started with "
+            "- So run one instance for each user, or a second one can repeat an action. A run started with "
             "`checkpoint=` can be continued.", "",
             "## How a run can end, and what to do first", ""]
     out += _table(["`stop_reason`", "First action"], [[f"`{k}`", v] for k, v in STOPS.items()])

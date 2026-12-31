@@ -56,6 +56,9 @@ def tests_first(tool, args, view):                # and never before the tests p
 
 `safe-agent-harness new "invoice helper"` writes a working agent with its tests, and needs no key.
 
+Build an agent once and keep it. Which actions were already done is remembered in the `Harness` object, so a new one for
+each request can do the same action twice. See [Production](docs/production.md).
+
 ## Read more
 
 | | |
