@@ -307,6 +307,20 @@ def test_another_calls_answer_does_not_close_an_open_question():
 @pytest.mark.parametrize("args, whole", [
     ({"files": ["tests/test_login.py"]}, False), ({"command": "pytest tests/test_login.py -q"}, False),
     ({"path": "tests/unit"}, False), ({"k": "login"}, False), ({"command": "python -m pytest -q"}, True),
+    ({"test_file": "tests/test_login.py"}, False), ({"test_name": "a.py::test_x"}, False), ({"command": "pytest -m smoke"}, False),
+    ({"command": "python manage.py test"}, True), ({"name": "all tests"}, True),
     ({"config": "jest.config.js"}, True), ({"path": "./tests/"}, True)])
 def test_a_test_tool_told_what_to_run_is_a_part(args, whole):
     assert (_task(*_ran("run_tests", **args))["level"] == "good") is whole
+
+
+@pytest.mark.parametrize("name", ["filename", "target_file", "filePath", "uri", "where"])
+def test_an_edit_after_the_tests_is_noticed_whatever_the_argument_is_called(name):
+    assert _task(*_ran("run_tests"), *_ran("edit_file", **{name: "a.py"}))["level"] == "warn"
+
+
+def test_two_open_questions_are_both_kept():
+    ask = [("tool_call", {"tool": t, "call_id": t, "args": {}}) for t in ("Bash", "Write")]
+    ask += [("approval_requested", {"tool": t, "permission": True}) for t in ("Bash", "Write")]
+    c = _task(*ask, ("approval_granted", {"tool": "Write", "permission": True}), end=False)
+    assert c["verdict"] == "Waiting for your answer" and "Bash" in repr(c)

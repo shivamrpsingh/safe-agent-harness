@@ -28,6 +28,8 @@ jobs:
           git show "origin/$BASE:.github/agent-review/check_findings.py" > "$RUNNER_TEMP/check.py"
           # Outside the checkout, so a link in the pull request cannot stand in for it, and
           # --text, so .gitattributes cannot hide code by calling it binary.
+          # shortcut: images arrive as raw bytes and cost tokens; leave their folders out with
+          # ':!assets' once you have some.
           git diff --text --no-ext-diff --no-textconv "origin/$BASE...HEAD" > "$RUNNER_TEMP/pr.diff"
           test -s "$RUNNER_TEMP/pr.diff"
         env:

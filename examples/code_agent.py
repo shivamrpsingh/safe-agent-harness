@@ -24,19 +24,20 @@ def failed(summary: str, category: str = "validation") -> ToolResult:
 def code_tools(root: Path, most: int = 50) -> list[Tool]:
     root = root.resolve()
 
+    def visible(p: Path) -> bool:       # where a link leads counts, and so does its own name
+        return all(at.is_relative_to(root) and not any(
+            part.startswith(".") for part in at.relative_to(root).parts) for at in (p, p.resolve()))
+
     def inside(path: str) -> Path:
         full = (root / path).resolve()
-        if not full.is_relative_to(root) or any(
-                part.startswith(".") for part in full.relative_to(root).parts):
+        if not visible(full):
             raise PermissionError(f"{path} is hidden or outside the project")
         return full
 
     def files(pattern: str = "**/*") -> list[Path]:
         if pattern.startswith("/") or ".." in pattern:
             raise PermissionError(f"{pattern} is outside the project")
-        return sorted(p for p in root.glob(pattern)
-                      if p.is_file() and p.resolve().is_relative_to(root)
-                      and not any(part.startswith(".") for part in p.relative_to(root).parts))
+        return sorted(p for p in root.glob(pattern) if p.is_file() and visible(p))
 
     @tool
     def find_files(pattern: str) -> ToolResult:

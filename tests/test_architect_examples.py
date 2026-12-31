@@ -55,6 +55,9 @@ def test_a_link_out_of_the_project_and_hidden_files_stay_shut(use, tmp_path, tmp
     (outside / "secret.txt").write_text("TOPSECRET")
     (tmp_path / "link").symlink_to(outside)
     assert use("search_code", text="TOPSECRET", pattern="link/*").data["matches"] == []
+    (tmp_path / ".env").write_text("KEY=TOPSECRET")
+    (tmp_path / "notes.txt").symlink_to(tmp_path / ".env")
+    assert use("search_code", text="TOPSECRET", pattern="*").data["matches"] == []
     for path in (".env", ".GIT/config", "link/secret.txt"):
         with pytest.raises(PermissionError):
             use("read_file", path=path)

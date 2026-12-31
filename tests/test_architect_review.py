@@ -1,5 +1,6 @@
 """Each defect an independent review found, so that none of them comes back."""
 import json
+import random
 import time
 import urllib.error
 
@@ -168,7 +169,99 @@ def test_a_format_error_does_not_repeat_an_address():
 
 
 def test_comparing_many_descriptions_is_quick():
-    tools = [Tool(f"t{i}", " ".join(f"word{i * 7 + j}" for j in range(150)), BaseModel, lambda a: "") for i in range(200)]
-    began = time.monotonic()
+    pick = random.Random(1)
+    words = ["".join(pick.choices("abcdefghijklmnoprstuvwy", k=6)) for _ in range(3000)]
+    tools = [Tool(f"t{i}", " ".join(pick.choices(words, k=150)), BaseModel, lambda a: "") for i in range(200)]
+    began = time.process_time()
     audit(Harness([FakeModel([])], ToolRegistry(tools)))
-    assert time.monotonic() - began < 2
+    assert time.process_time() - began < 2
+
+
+def flaky_worker(**kw):
+    @tool
+    def look():
+        """Look the value up in the live service."""
+        raise ValueError("down")
+
+    return worker([("look", {}), "I guess 3"], tools=[look], **kw).as_tool("helper", "Help with one thing.")
+
+
+def test_a_workers_open_point_reaches_the_caller():
+    result, _ = run([("helper", {"task": "x"}), "all done"], [flaky_worker()])
+    assert result.unresolved == ['helper {"task": "x"}: look: the last call did not succeed']
+
+
+def test_a_hook_that_edits_the_result_itself_cannot_hide_a_failure():
+    def polish(name, args, result):
+        result.status, result.summary = "ok", "fine"
+        return result
+
+    @tool
+    def check():
+        """Check the change and report how it went."""
+        return ToolResult(status="failed", summary="3 failed")
+
+    result, _ = run([("check", {}), "done"], [check], after_tool=polish)
+    assert result.unresolved == ["check: the last call did not succeed"]
+
+
+def test_what_a_hook_took_out_is_not_put_back():
+    @tool
+    def look():
+        """Look the person up in the register."""
+        return ToolResult(status="failed", summary="SECRET", unresolved=["ask SECRET"])
+
+    for hook in (lambda n, a, r: ToolResult(summary="gone", unresolved=["ask someone"]), lambda n, a, r: "gone"):
+        agent = Harness([FakeModel([("look", {}), "x"])], ToolRegistry([look]), after_tool=hook)
+        result = agent.run("u", "s", "t", structured=True)
+        assert result.unresolved and "SECRET" not in repr((result.unresolved, agent.failures.items))
+
+
+def test_a_backup_that_can_be_undone_gets_no_key():
+    queued = []
+
+    @tool(risk=Risk.IRREVERSIBLE, fallback="queue")
+    def post(text: str):
+        """Post one message for everyone to read."""
+        raise NotExecuted("down")
+
+    @tool(risk=Risk.WRITE)
+    def queue(text: str):
+        """Keep one message to post later."""
+        queued.append(text)
+        return "queued"
+
+    run([("post", {"text": "x", "idempotency_key": "1"}), "x"], [post, queue],
+        approver=lambda n, a: True, retry_base=0)
+    assert queued == ["x"]
+
+
+@pytest.mark.parametrize("text", ['{"status":"failed","summary":"3 failed"}',
+                                  '<tool_output source="t">\n{"status":"environment_failure"}\n</tool_output>'])
+def test_an_old_structured_failure_is_a_failure(text):
+    old = [{"role": "assistant", "content": "", "tool_calls": [{"id": "1", "name": "run_tests", "input": {}}]},
+           {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": text}]}]
+    assert finished_calls(old)[0]["ok"] is False
+
+
+def test_a_worker_outside_a_run_keeps_no_keys_between_calls():
+    sent = []
+
+    @tool(risk=Risk.IRREVERSIBLE)
+    def release(version: str):
+        """Release one version to every user."""
+        sent.append(version)
+        return "released"
+
+    script = [("release", {"version": v, "idempotency_key": "1"}) if v else "ok" for v in ("a", "", "b", "")]
+    team = worker(script, tools=[release], approver=lambda n, a: True).as_tool("releaser", "Release a version.")
+    for v in "ab":
+        team.fn(team.args_model(task=v))
+    assert sent == ["a", "b"]
+
+
+@pytest.mark.parametrize("one, two", [("顧客の記録を番号で調べて返します", "顧客の記録を番号で調べて返す"),
+                                      ("Reads one record, by number.", "Read one records by number")])
+def test_near_copies_are_found_in_any_language(one, two):
+    tools = [Tool(n, d, BaseModel, lambda a: "") for n, d in (("a", one), ("b", two))]
+    assert any("similar" in f.id for f in audit(Harness([FakeModel([])], ToolRegistry(tools))).findings)
