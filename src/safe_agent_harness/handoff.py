@@ -63,7 +63,7 @@ def decides(h: Harness, t: Tool) -> str:
     if h.default_approver:
         return first + _who(deny_all)
     rules, beyond = rules_of(h.approver), getattr(h.approver, "escalate", None)
-    if beyond is None:
+    if beyond is None or not isinstance(getattr(h.approver, "rules", None), dict):      # your own approver
         return first + _who(h.approver)
     return first + (f"the approval rule, else {_who(beyond)}" if t.name in rules else _who(beyond))
 

@@ -19,13 +19,13 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, get_type_hints
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, ValidationError, create_model
 from pydantic_core import to_jsonable_python
 
 from .approvers import ApprovalRequest, Approver, allow_all, ask
@@ -151,24 +151,32 @@ class FailureLog:
 
 
 # ---------------------------------------------------------------- memory
-def _names(field: Any) -> set[str]:
-    """Every other name a value of this field can be given under."""
+def _names(field: Any, inside: bool = False) -> set[str]:
+    """Every other name a value of this field can be given under. `inside`: the names of the
+    larger values it is taken out of (AliasPath)."""
     also = getattr(field.validation_alias, "choices", [field.validation_alias])
+    if inside:
+        return {a.path[0] for a in also if isinstance(a, AliasPath) and isinstance(a.path[0], str)}
     return {a for a in (field.alias, *also) if isinstance(a, str)}
 
 
 def _will_run(value: Any, given: dict | None = None, plain: bool = False) -> Any:
     """What a call will really do: each checked value under its name and all its aliases, defaults
     and hidden fields included, at every depth. A rule sees the same value whichever name it reads,
-    and never one the model wrote beside it. `plain` is for people and policies: text, numbers,
+    and never one the model wrote beside it, not even a key that the tool does not take. The real
+    value, not what a serializer makes of it. `plain` is for people and policies: text, numbers,
     lists and dicts only."""
-    if isinstance(value, BaseModel):
+    if isinstance(value, BaseModel) or is_dataclass(value) and not isinstance(value, type):
         kind = type(value)
-        out = {**(given or {}), **(value.model_extra or {})}
-        real = {n: _will_run(getattr(value, n), None, plain)
-                for n in (*kind.model_fields, *kind.model_computed_fields)}
-        for name, field in kind.model_fields.items():
-            out.update(dict.fromkeys(_names(field), real[name]))
+        model = isinstance(value, BaseModel)
+        known = kind.model_fields if model else getattr(kind, "__pydantic_fields__", {})
+        out = dict(value.model_extra or {}) if model else {}
+        real = {n: _will_run(getattr(value, n), None, plain) for n in (
+            (*known, *kind.model_computed_fields) if model else (f.name for f in fields(value)))}
+        for name, info in known.items():
+            out.update({k: given[k] for k in _names(info, inside=True) if k in (given or {})})
+        for name, info in known.items():
+            out.update(dict.fromkeys(_names(info), real[name]))
         out.update(real)
         return to_jsonable_python(out, fallback=str) if plain else out
     if isinstance(value, dict):

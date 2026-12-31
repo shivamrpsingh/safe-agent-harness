@@ -65,11 +65,16 @@ def test_the_audit_looks_inside_a_worker_and_at_the_names_in_a_policy():
     class Own:                              # an approver of your own, with its own idea of rules
         rules = [{"tool": "refund", "max": 50}]
 
+        def escalate(self):
+            """Something else entirely."""
+
         def __call__(self, tool, args, request):
             return False
     assert make(approver=Own()).run("u", "s", "t") and "`Own`" in page(make(approver=Own()))
     assert "nobody: it always goes through" in page(make(approver=policy_approver({}, escalate=allow_all)))
     lead = make(tools=[make(approver=allow_all, preflight_ignore=["P4.allow-all"]).as_tool("helper", "Helps.")])
+    top = make(tools=[lead.as_tool("mid", "Leads the helper.")])
+    assert "P4.allow-all@helper@mid" in [f.id for f in top.audit().advice]
     assert not lead.audit().blocking        # accepted for the worker, so still named but not blocking
     # one approver for the whole team: its rules apply to whoever has the tool
     team = policy_approver({"refund": lambda a: True, "look": lambda a: True, "refnud": lambda a: True})

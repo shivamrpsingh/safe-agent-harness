@@ -236,7 +236,7 @@ def audit(harness: Harness, ignore: list[str] | tuple[str, ...] = ()) -> AuditRe
         for f in audit(t.worker).findings:
             if f.id.startswith("P4.rule-for-unknown-tool"):
                 continue                    # looked at above, for the whole team
-            if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5"):
+            if f.severity == "blocking" or f.pointer in ("P3", "P4", "P5", "R5") or "@" in f.id:
                 accepted = f.id in t.worker.preflight_ignore        # someone decided that for the worker
                 add(f"{f.id}@{t.name}", "advice" if accepted else f.severity, f"In the worker {t.name}: {f.message}", f.fix)
 

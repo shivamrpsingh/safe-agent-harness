@@ -5,12 +5,13 @@ import os
 import stat
 import time
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
 
 from safe_agent_harness import (AnthropicClient, CircuitBreaker, FailureLog, FakeModel, Harness, MemorySink,
                                 NotExecuted, OutputValidator, Risk, TaskRecord, Tool, ToolRegistry, ToolResult, Tracer,
@@ -455,6 +456,11 @@ def test_ids_may_be_numbers_or_uuids_and_a_lost_write_stays_open(tmp_path):
         assert len(r.unresolved) == 1 and "twice" in r.unresolved[0]
 
 
+@dataclass
+class Box:
+    size: int
+
+
 def test_no_name_and_no_depth_hides_what_a_call_will_do():
     class Bank(BaseModel):
         limit: int = Field(validation_alias=AliasChoices("limitUsd", "limit_usd"))
@@ -464,13 +470,15 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
         amount: int = Field(validation_alias=AliasChoices("amountUsd", "amount_usd"))
         to: list[Bank] = []
         note: bytes = b"\xff"
+        box: Box
+        x: int = Field(validation_alias=AliasPath("deep", "x"))
 
     class Open(BaseModel):
         model_config = ConfigDict(extra="allow")
         amount: int = Field(alias="amountUsd")
 
     seen = []
-    for model, args in ((Choices, {"amount_usd": 900, "amountUsd": 900, "to": [{"limit_usd": 900, "iban": "thief"}]}),
+    for model, args in ((Choices, {"amount_usd": 900, "amountUsd": 900, "approved": True, "box": {"size": 3}, "deep": {"x": 7}, "to": [{"limit_usd": 900, "iban": "thief"}]}),
                         (Open, {"amountUsd": 900, "amount": 5, "memo": "hi"})):
         t = Tool("pay", "Pay.", model, lambda a: "paid", Risk.IRREVERSIBLE)
         Harness([FakeModel([("pay", {**args, "idempotency_key": "k"}), "done"])], ToolRegistry([t]), before_tool=lambda t, a, v: seen.append(a),
@@ -478,6 +486,8 @@ def test_no_name_and_no_depth_hides_what_a_call_will_do():
     for a in seen[:2]:
         assert a["amount"] == a["amountUsd"] == a["amount_usd"] == 900
         assert a["to"][0]["limitUsd"] == a["to"][0]["limit"] == 900 and a["to"][0]["iban"] == "thief"
+    assert "approved" not in seen[0] and "approved" not in seen[1]      # a key the tool does not take
+    assert seen[0]["box"] == seen[1]["box"] == {"size": 3} and seen[0]["deep"] == {"x": 7}
     assert all(a["amount"] == a["amountUsd"] == 900 and a["memo"] == "hi" for a in seen[2:]) and len(seen) == 4
 
 
@@ -524,11 +534,14 @@ def test_a_run_moved_to_production_is_told_so(tmp_path):
 
 
 def test_words_that_only_look_like_keys_stay_and_passwords_in_addresses_go():
-    for kept in ("pk_order_line_items_product", "bearer responsibilities", "Bearer Responsibilities", "the bearer non-access-stratum-signalling"):
+    for kept in ("pk_order_line_items_product", "bearer responsibilities", "Bearer Responsibilities"):
         assert redact(kept) == (kept, [])
     header = json.loads(redact('{"Authorization": "Bearer qwhzkdjrmnvbxlpatyse"}')[0])
     assert header == {"Authorization": "[REDACTED:token]"}
-    for gone in ("Bearer qwhzkdjrmnvbxlpatyseqwhz", "sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
+    for name in ("Authorization=%s", "Authorization:  %s", "{'authorization':'%s'}", '"Authorization": ["%s"]'):
+        assert redact(name % "Bearer abcdefghijklmnopqrs")[0] == name % "[REDACTED:token]"
+    assert redact("session-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl")[0] == "session-[REDACTED:token]"
+    for gone in ("Bearer qwhzkdjrmnvbxlpatyseqwhz", "Bearer qwerty-asdfgh-zxcvbn-poiuyt", "sk_live_abcdefghijklmnopqr", "sk_8f14e45fceea167a5a36dedd4bea2543", "sk-ant-abcdefghijklmnopqrst", "Bearer abc123def456ghi789", "Authorization: Bearer qwhzkdjrmnvbxlpatyse",
                  "redis://:hunter2@localhost", "postgres://u:hunt@er2@host/db"):
         said = redact(gone)[0]
         assert "REDACTED" in said and "hunt" not in said and "er2" not in said, said

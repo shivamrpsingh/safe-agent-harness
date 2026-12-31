@@ -104,11 +104,10 @@ PII_PATTERNS: dict[str, str] = {
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
     "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
                 r"|\bgithub_pat_\w{30,}|\bglpat-[\w-]{20,}|\bxox[abeoprs]-[\w-]{10,}|\bAIza[\w-]{30,}"),
-    "token": (r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"                # a signed web token
-              # named as a header, or on its own when it is not a word: "bearer responsibilities"
-              r"|(?i:(?:(?<=authorization: )|(?<=authorization:)|(?<=authorization\": \")|(?<=authorization\":\")"
-              r"|(?<=authorization': '))bearer\s+)[\w.~+/-]{16,}=*"
-              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[A-Za-z]{24}[\w.~+/-]*)=*"),
+    "token": (r"\beyJ(?:(?!-eyJ)[\w-]){8,}\.[\w-]{8,}\.[\w-]*"    # a signed web token
+              r"|(?P<keep>(?i:\bauthorization\W{1,8}(?=bearer)))(?i:bearer\s+)[\w.~+/-]{16,}=*"
+              # on its own it must be long or mixed: "bearer responsibilities" is not one
+              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
     "private_key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     "url_password": r"(?<=://)[^\s:/@]*:[^\s/]+(?=@)",
 }
@@ -120,7 +119,7 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
     for kind, pat in PII_PATTERNS.items():
         if kinds and kind not in kinds:
             continue
-        text, n = re.subn(pat, f"[REDACTED:{kind}]", text)
+        text, n = re.subn(pat, lambda m: f"{m.groupdict().get('keep') or ''}[REDACTED:{kind}]", text)  # noqa: B023
         if n:
             found.append(kind)
     return text, found
