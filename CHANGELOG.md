@@ -124,6 +124,14 @@ Towards the skills in the public Claude Certified Architect – Professional gui
 - **A paid tool that breaks costs what it costs.** Only `NotExecuted` and a refused access are free.
 - **What a helper left unknown stays open** when it gets the same work again, until a lookup settles it. A payment that a later lookup found is no longer listed as unknown.
 - **An `async` tool or `reconcile` is refused** when the tool is made. It never ran, and counted as done.
+- **A check that ran alone and ended with an error is red, whatever its total says**: a coverage limit, or a lint after the tests in
+  one npm script. A push or a deploy that fails after `pytest &&` no longer makes the tests red.
+- **`| tail` with several packages is "not shown"** when the last package passed: an earlier one may have failed above the cut.
+- **A card number, key or SSN at the start of a line is masked in a structured result too.** Also masked now: "the password is ...",
+  webhook addresses, `?code=`, `mysql -p`, npm, Hugging Face, SendGrid, Google and Telegram keys, phone numbers such as +91 98765 43210.
+- **`git checkout FILE` and `git stash` undo a check**, a change in another worktree is not covered by tests of the main folder, and edits by
+  symbol tools (`replace_symbol_body`) count as edits.
+- **An attack case in which the model said nothing at all is lost**: switched off, not ready, over the rate limit, an empty reply.
 - **Only the tool that sent a payment is asked about it.** When a payment tool had failed over to its backup, the first
   tool's lookup said "not found", and the payment was sent again.
 - **A refused payment is named too**: arguments that do not fit, no key, or the key of another action. It is taken off the

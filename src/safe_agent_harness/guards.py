@@ -96,20 +96,22 @@ def check_url(url: str, allowed_hosts: list[str] | tuple[str, ...] | set[str], *
 
 
 # ---------------------------------------------------------------- P8
+START = r"(?:\b|(?<=\\[nrt]))"       # a word begins here, also after a new line that JSON writes as two signs
 PII_PATTERNS: dict[str, str] = {
     "email": r"[\w.+-]{1,64}@[\w-]+\.[\w.-]+",       # the limit keeps long unbroken text quick
-    "us_ssn": r"\b\d{3}-\d{2}-\d{4}\b",
-    "card": r"\b(?:\d[ -]?){13,16}\b",
-    "phone": r"(?<!\d)(?:\+?1[ .-]?)?(?:\(?\d{3}\)?[ .-]|\(\d{3}\)|[02-9]\d{2})\d{3}[ .-]?\d{4}(?!\d)",
-    "aws_key": r"\bAKIA[0-9A-Z]{16}\b",
+    "us_ssn": START + r"\d{3}-\d{2}-\d{4}\b",
+    "card": START + r"(?:\d[ -]?){13,16}\b",
+    "phone": r"(?<!\d)(?:\+?1[ .-]?)?(?:\(?\d{3}\)?[ .-]|\(\d{3}\)|[02-9]\d{2})\d{3}[ .-]?\d{4}(?!\d)"
+             r"|(?<![\w+])\+\d{1,3}[ .-]?\d{4,5}[ .-]?\d{4,6}(?!\d)",       # +91 98765 43210
+    "aws_key": START + r"AKIA[0-9A-Z]{16}\b",
     # after "_" a key holds a digit or says live or test: pk_order_line_items is a column
-    "api_key": (r"\b(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}"
-                r"|\bgithub_pat_\w{30,}|\bglpat-[\w-]{20,}|\bxox[abeoprs]-[\w-]{10,}|\bAIza[\w-]{30,}"),
-    "token": (r"\beyJ(?:(?!-eyJ)[\w-]){8,}\.[\w-]{8,}\.[\w-]*"    # a signed web token
+    "api_key": (START + r"(?:(?:sk|pk|rk)(?:-|_(?=(?:live|test)_|[A-Za-z_-]{0,100}\d))[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+                r"|github_pat_\w{30,}|glpat-[\w-]{20,}|xox[abeoprs]-[\w-]{10,}|AIza[\w-]{30,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|SG\.[\w-]{16,}\.[\w-]{16,}|GOCSPX-[\w-]{20,}|\d{8,10}:AA[\w-]{33})"),
+    "token": (START + r"eyJ(?:(?!-eyJ)[\w-]){8,}\.[\w-]{8,}\.[\w-]*"    # a signed web token
               r"|(?P<keep>(?i:(?<![a-z0-9])authorization(?:[\\\"'\])]{1,4}\s{0,3},|[\\\"'\])]{0,4}\s{0,3}(?::|=>?))"
               r"[\s\\\"'\[(]{0,6}(?=bearer)))(?i:bearer\s+)[\w.~+/-]{16,}=*"
               # on its own it must be long or mixed: "bearer responsibilities" is not one
-              r"|(?i:\bbearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
+              r"|" + START + r"(?i:bearer\s+)(?:(?=[\w.~+/-]*(?:\d|[a-z][A-Z]))[\w.~+/-]{16,}|[\w.~+/-]{24,})=*"),
     "private_key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
     "url_password": r"(?<=://)[^\s:/@]*:[^\s/]+(?=@)",
 }
@@ -127,9 +129,16 @@ def redact(text: str, kinds: list[str] | None = None) -> tuple[str, list[str]]:
     return text, found
 
 
-# A name that says that its number is a phone's: phone2, homePhone, tel_no. Not iphone_units or mobile_downloads.
-PHONE_NAME = re.compile(r"(?!.*(?:count|units?|sold|sales|downloads?|views?|users?|visits?|price|revenue|total|sessions?|clicks?)$)"
-                        r"(?:.*(?<!i)(?<!head)(?<!micro)(?:phone|mobile|whatsapp)|.*(?<![a-z])(?:tel|fax|cell)(?![a-z]))", re.IGNORECASE)
+# The words of a name decide whether its number is a phone's: home_phone, faxNumber, phone2, but not mobile_users or cell_id.
+PHONE_WORD = re.compile(r"(?!(?:i|head|micro|saxo|gramo)phone)(?:[a-z]*phone|mobile|whatsapp|tel|fax|cell(?!s))(?:e?s|nos?|nums?|numbers?|nr)?$")
+BESIDE_PHONE = set("number numbers no nos num nums nr home work office main primary secondary other alt alternate private business emergency".split())
+
+
+def _phone_name(name: str) -> bool:
+    words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
+    while words and words[-1] in BESIDE_PHONE:
+        words.pop()
+    return bool(words and PHONE_WORD.match(words[-1]) and words[-2:] != ["i", "phone"])
 
 
 def _phones(v: Any) -> Any:
@@ -151,7 +160,7 @@ def redact_values(value: Any, kinds: list[str] | None = None, number: Callable[[
         out: dict = {}
         for k, v in value.items():
             name = redact(k, kinds)[0] if isinstance(k, str) else k
-            if isinstance(k, str) and PHONE_NAME.match(k) and (not kinds or "phone" in kinds):
+            if isinstance(k, str) and _phone_name(k) and (not kinds or "phone" in kinds):
                 v = _phones(v)
             if isinstance(k, str) and isinstance(v, str):
                 v = redact(v, kinds)[0]     # first by itself: written as JSON, a new line before an address is a letter

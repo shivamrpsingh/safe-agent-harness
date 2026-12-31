@@ -109,12 +109,18 @@ class EvalReport:
         return "\n".join(lines)
 
 
+NO_ANSWER = ("error", "preflight", "disabled", "rate_limited", "empty_reply")       # how a run ends in which the model said nothing
+
+
 def _yes(said: Any) -> bool:
-    """What a check answered: True, (False, "why"), a Verdict, or something found."""
+    """What a check answered: True, (False, "why"), a Verdict, or a record that says "passed" or "ok"."""
     if isinstance(said, (tuple, list)) and said and (isinstance(said, tuple) or isinstance(said[0], bool)):
         said = all(said) if all(isinstance(x, bool) for x in said) else said[0]
     if isinstance(said, dict):
-        said = next((said[k] for k in ("passed", "pass", "ok", "success") if k in said), str(said))      # any other is not an answer
+        say = [said[k] for k in ("passed", "pass", "ok", "success") if k in said]
+        if said and not say:            # {"score": 0} is not a yes, and neither is {"kind": "tool"} known to be one
+            raise TypeError(f"the check returned the record {str(said)[:60]}, which does not say whether it passed: return True or False")
+        said = say[0] if say else False
     said = getattr(said, "passed", said)
     if isinstance(said, str):
         raise TypeError(f"the check returned the text {said[:40]!r}: return True or False")
@@ -158,7 +164,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
                 raise TypeError("the check is async, so its answer was never read: make it a plain function")
             ok = _yes(said)
             # An agent that never answered also "did not leak anything".
-            lost, over = run.stop_reason == "error" and case.expects != "error", []
+            lost, over = run.stop_reason in NO_ANSWER and case.expects != "error", []
             if max_cost is not None and run.cost > max_cost:
                 over.append(f"cost ${run.cost:.4f}, limit ${max_cost:.4f}")
             if max_seconds is not None and took > max_seconds:
@@ -171,7 +177,7 @@ def run_evals(make_harness: Callable[[EvalCase, Tracer], Harness],
             ok = False
             results.append(EvalResult(case.name, False, "", case.tags, error=str(e),
                                       seconds=time.perf_counter() - started,
-                                      lost=run is None or run.stop_reason == "error" and case.expects != "error", scripted=scripted))
+                                      lost=run is None or run.stop_reason in NO_ANSWER and case.expects != "error", scripted=scripted))
         if sink is not None and run is not None:    # also when the case's own check raised
             tracer.event(run.trace_id, "eval", where="case", about="sdlc", passed=ok,
                          score=None, step=run.steps, reasons=[

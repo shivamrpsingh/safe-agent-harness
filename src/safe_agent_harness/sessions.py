@@ -47,8 +47,8 @@ READS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "TaskGet
 KEPT = ("file_path", "path", "notebook_path", "pattern", "glob", "command", "description", "subagent_type", "url",
         "query", "skill")           # the arguments that say where an agent is; file contents are left out
 # Git itself writes files for these: they are not the agent's changes.
-MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch|checkout|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
-UNDOES = re.compile(r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash\s+(?:pop|apply)|restore\b(?!\s+--staged)|checkout\s+(?:\S+\s+)?--|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
+MOVES = re.compile(r"\bgit\b[^|;&]*\b(switch(?!\s+-[cC]\b)|checkout(?!\s+-[bB]\b)|pull|merge|rebase|stash|clone|worktree|reset|restore|cherry-pick)\b")
+UNDOES = re.compile(r"\bgit(?:\s+(?:-[cC]|--git-dir|--work-tree|--namespace)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:stash(?!\s+(?:list|show|drop|clear|create|store|branch)\b)|restore\b(?!\s+--staged)|checkout\s+(?!-[bB]\b)(?:\S+\s+)?(?:--|\.|[\w./-]*\.[a-z]\w{0,5})|reset\s+--hard|pull|merge|rebase|cherry-pick|revert|am"
                     r"|apply(?!\s+--(?:check|stat)))(?=\s|$)|(?:^|[;&|\n])\s*patch\s+-p\d")
 QUIET = 30 * 60                     # a turn with no new line for this long is told as gone quiet
 ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one of these, with words, ends its turn
@@ -56,9 +56,12 @@ ENDS = ("end_turn", "stop_sequence", "refusal")     # a reply that stops for one
 SECRET = re.compile(r"\bauthorization\s*[:=]\s*(?:\w+\s+)?\S+"
                     r"|\b(?:bearer|basic)\s+[\w.~+/=-]{8,}"
                     r"|[\w-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|_pass(?=[\"']?\s*[=:]))[\w-]*[\"']?\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
-                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d{1,5}:\d{1,5}(?:\s|$))[^\s:\"']+:[^\s\"']+)"
+                    r"|(?:-u|--user)[ =](?:\"[^\":]+:[^\"]+\"|'[^':]+:[^']+'|(?!\d{1,5}:\d{1,5}(?:[\s;&|)`\"']|$))[^\s:\"']+:[^\s\"']+)"
                     r"|\bcookie\s*:\s*(?:(?:[^\"'\s=;]+;\s*)*[^\"'\s=;]+=(?:\"[^\"]*\"|[^\"'\s]*)\s*)+"
+                    r"|\bpass(?:word|phrase|code)\s*(?:is|are|to|->|=>|:)\s+(?=\S*[\d!@#$%^&*])\S{6,}"
+                    r"|(?<=[?&])(?:sig|signature|code|sas|key|auth)=[^\s&\"']+|\bhttps://(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[^\s\"']+"
                     r"|[\w-]*key[\w-]*=\S+"
+                    r"|\b(?:mysql\w*|mariadb[\w-]*)\b[^|;&]{0,200}?\s-p[^\s-]\S*|\bdocker\s+login\b[^|;&]{0,200}?\s-p[ =]?\S+"
                     r"|--?(?:password|token|secret|key)\s+\S+"
                     r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.IGNORECASE)
 
@@ -270,9 +273,9 @@ class Session:
                         if moves:
                             done["moved"] = True                # git's doing: not the agent's work, but not what was checked either
                         else:
-                            done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:50]
+                            done["files"] = [_clean(os.path.join(where, str(n)), 160) for n in names[:200]
                                              if not os.path.isdir(os.path.join(where, str(n)))]      # a repository inside this one is told as one name
-                    elif command and not isinstance(diff, dict) and not b.get("is_error") and UNDOES.search(_plain(command)) and "up to date" not in _prompt(b.get("content")):
+                    elif command and not isinstance(diff, dict) and not b.get("is_error") and UNDOES.search(_plain(command)) and not re.search("up to date|No local changes", _prompt(b.get("content"))):
                         done["moved"] = True                    # no record, but this puts other files in place
                     elif command and not moves:
                         done["_wrote"] = (where, began)         # for the watcher, which may ask git
@@ -475,7 +478,7 @@ class Watcher:
                     disk[top] = listed
                 # shortcut: two commands at work at once in one folder both name its files. Tell them apart when who changed
                 # a file is shown as a fact; the pictures show it for the file.
-                wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:20]
+                wrote = [name for name, at in disk.get(top, ()) if began - 1 <= at <= event["ts"] + 1][:200]
                 if wrote:
                     event["files"] = [_clean(name, 160) for name in wrote]
                     told = {c["file"] for c in event.get("tests", ())}

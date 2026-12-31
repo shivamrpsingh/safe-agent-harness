@@ -47,10 +47,11 @@ def hosts(model: Any) -> list[str]:
     # `_client` is the HTTP client inside a provider's own one, which is where Ollama keeps the address
     urls = (getattr(client, "base_url", None), getattr(getattr(client, "_client", None), "base_url", None),
             getattr(model, "host", None))
-    names = [urlsplit(str(u) if "://" in str(u) else f"//{u}").hostname for u in urls if u]
+    read = [at for at in (urlsplit(str(u) if "://" in str(u) else f"//{u}") for u in urls if u) if at.hostname]
+    names = [at.hostname for at in read]
     name = str(getattr(model, "name", ""))
     if names and not names[0].endswith("ollama.com") and (isinstance(model, OllamaClient) and re.search(r"[:-]cloud$", name)
-                                                         or names[0] in ("localhost", "127.0.0.1", "::1") and re.search(r":(?:[\w.]+-)?cloud$", name)):
+                                                         or (names[0] in ("localhost", "127.0.0.1", "::1") or read[0].netloc.endswith(":11434")) and re.search(r":(?:[\w.]+-)?cloud$", name)):
         names = ["ollama.com"]      # gpt-oss:120b-cloud: a local Ollama passes the work on
     return list(dict.fromkeys(n for n in names if n))
 

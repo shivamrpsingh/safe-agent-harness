@@ -430,7 +430,7 @@ def _will_run(value: Any, plain: bool = False, inside: tuple = ()) -> Any:
 
 NOT_DONE = "it did not happen"
 DUPLICATE = "ERROR: duplicate idempotency_key"
-USED = "its key was used for another action, so it did not happen"
+USED = "its key was used before, so it was not sent"
 UNKNOWN = re.compile(r"outcome unknown \(idempotency_key (.+)\)$", re.S)
 MAYBE = "it may have happened: no answer came back"
 TWICE = "it may have happened twice: the first call got no answer, and the second worked"
@@ -690,7 +690,7 @@ class Tool:
             if any(map(inspect.iscoroutinefunction, (f, getattr(f, "__call__", None)))) or inspect.isasyncgenfunction(f):
                 raise TypeError(f"tool '{self.name}': an async function would never be awaited here. Write a plain "
                                 "function, for example one that calls asyncio.run")
-            if inspect.isgeneratorfunction(f):
+            if any(map(inspect.isgeneratorfunction, (f, getattr(f, "__call__", None)))):
                 raise TypeError(f"tool '{self.name}': nothing in a function with `yield` runs until someone reads it. "
                                 "Return the whole result")
 
@@ -1384,10 +1384,8 @@ class Harness:
         self.tracer.event(run.trace_id, "approval_granted", tool=t.name)
         return None
 
-    def _sender(self, sent: dict, t: Tool, args: BaseModel, raw_args: dict) -> tuple[Tool, BaseModel, dict]:
+    def _sender(self, sent: dict, t: Tool, args: BaseModel) -> tuple[Tool, BaseModel, dict]:
         """Which tool sent the action, and with what: perhaps the backup of `t`. Only that one can look it up."""
-        if sent["tool"] == t.name:
-            return t, args, raw_args
         by = self.tools.get(sent["tool"])
         try:
             return by, _keep(by.args_model(**{k: v for k, v in sent["args"].items()
@@ -1531,7 +1529,7 @@ class Harness:
         try:
             result = out.model_dump_json(exclude_none=True) if isinstance(out, ToolResult) else str(out)
         except ValueError:              # an object or bytes in `data`: the action has happened all the same
-            result = json.dumps(out.model_dump(exclude_none=True), default=str)
+            result = json.dumps({**out.model_dump(exclude_none=True, exclude={"data"}), "data": _cut(repr(out.data), 4000)}, default=str)
         # What happened is the tool's word, and a hook can only make it worse. The words are the
         # hook's, because it may have taken something private out of them.
         told = out if isinstance(out, ToolResult) else None
@@ -1661,12 +1659,21 @@ class Harness:
                 self.tracer.event(trace_id, "idempotency_rejected", tool=name, reason="duplicate")
                 text = (DUPLICATE + ": an action with this key was already done for this "
                         "user, so this one did not run. Only for a different action, send a key of its own")
-                same = run.keys.did.get(key) in [self._label(n, _keyless(raw_args)) for n in (name, t.fallback) if n]
-                return text if same else no(text, USED)
+                if run.keys.did.get(key) not in [self._label(n, _keyless(raw_args)) for n in (name, t.fallback) if n]:
+                    return no(text, USED)
+                done = self._label(name, _keyless(raw_args)) + USED     # it was going in another run, and is done now
+                run.unresolved = [u for u in run.unresolved if u != done]
+                return text
             if key in run.keys.submitted:     # sent before, never confirmed
-                settled = self._settle(run, *self._sender(run.keys.submitted[key], t, args, raw_args), key)
-                if settled is not None:
+                sent = run.keys.submitted[key]
+                same = sent["tool"] in (name, t.fallback) and _keyless(sent["args"]) == _keyless(raw_args)
+                settled = self._settle(run, *self._sender(sent, t, args), key)
+                if settled is not None and same:
                     return settled
+                if settled is not None:
+                    run.failed_result = True
+                    return no(f"{settled}\nThis is about the call that was sent with this key before. '{name}' as asked for now "
+                              "did not run: send it with a key of its own", USED)
         refused = self._refused(run, t, args, payload)
         if refused is not None:
             if key:
@@ -1766,8 +1773,10 @@ class Harness:
         answer = redact(self.degrade(run.trace_id, reason, done))[0]
         run.unresolved = self._still_open(run)
         if run.began:                   # with what it spent and what it left open
-            for role, text in (("user", run.task), ("assistant", answer)):      # "did that work?" may come next
-                self.memory.add(_own(run.user_id, run.session_id), {"role": role, "content": text})
+            own, turn = _own(run.user_id, run.session_id), [("user", run.task), ("assistant", answer)]
+            if [(m["role"], m["content"]) for m in self.memory.history(own)[-2:]] != turn:      # not again for a `resume` that got no further
+                for role, text in turn:                 # "did that work?" may come next
+                    self.memory.add(own, {"role": role, "content": text})
             try:
                 self._persist(run)
             except Exception as wrong:  # noqa: BLE001 - a full disk must not hide why it stopped

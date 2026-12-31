@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .checks import CHECK_TOOL, SCRIPTS, checks as in_command, edited, paths_removed, said
+from .checks import NEEDS, CHECK_TOOL, SCRIPTS, checks as in_command, edited, paths_removed, said
 
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)s?\.\w+$|[a-z]Tests?\.(?:java|kt|cs|swift)$")
 TEST_SETTINGS = re.compile(r"(?:^|/)(?:pyproject\.toml|pytest\.ini|setup\.cfg|tox\.ini|conftest\.py|package\.json|[Mm]akefile|[Jj]ustfile|noxfile\.py|(?:jest|vitest|playwright)\.config\.\w+)$")
@@ -27,7 +27,7 @@ SKIP = re.compile(r"\b(?:mark|pytest|unittest)\.(?:skip|xfail)|@skip|\bskipTest\
                   r"|\bt\.Skip|@Disabled\b|@Ignore\b|#\[ignore")
 ASSERT = re.compile(r"\bassert|\bexpect\(|\.should\b|\bt\.(?:Error|Fatal)|\brequire\.[A-Z]")
 
-EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save)(?:_|$)")
+EDITS = re.compile(r"^(?:Edit|Write|MultiEdit|NotebookEdit)$|^(?:edit|write|patch|apply|create|update|save|replace|insert|rename)(?:_|$)|^(?:delete|move|remove)_(?:file|symbol|lines?)")
 ONE_TEST = re.compile(r"::|\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php)$")
 PICKS = re.compile(r"^(?:k|m|tests?|(?:tests?_?)?(?:paths?|files?|names?)|filters?|match|grep|pattern|target|select|only|modules?|suites?)$", re.IGNORECASE)
 WHOLE = {"", ".", "./", "*", "**", "all", "test", "tests", "src", "spec", "__tests__"}
@@ -36,8 +36,9 @@ NAMES_FILE = re.compile(r"(?:^|_)(?:edit|patch|files?|diff|code|document|module|
 A_FILTER = re.compile(r"-(?:k|t|-?grep|-filter|-testNamePattern)(?:=|$)")
 CODE_FILE = re.compile(r"[\w./\\-]+\.(?:py|[jt]sx?|mjs|go|rs|rb|java|kt|cs|php|c|h|cpp|swift|scala|sh|sql|html|css|vue|svelte|json|ya?ml|toml)")
 PATH_ARG = re.compile(r"(?:file|notebook|target)?_?(?:path|file)|file_?name|uri", re.IGNORECASE)
-WORDS = re.compile(r"\.(?:md|rst|adoc)$|^(?!.*(?:requirements|constraints|CMakeLists)[^\n]*$).*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
+WORDS = re.compile(r"\.(?:md|rst|adoc)$|^(?!.*" + NEEDS + r").*\.txt$", re.IGNORECASE)      # changing one of these does not undo a check
 SCRATCH = re.compile(r"^(?:/private)?/(?:tmp|var/folders)/|/\.claude/(?!worktrees/)")      # the agent's own notes, not the work
+WORKTREE = re.compile(r"/(?:.*/)?\.(?:claude/)?worktrees/[^/]+/")
 LINT = re.compile(r"^(?:eslint|flake8|pylint|ruff|biome)\b|\blint\b")
 CLAIM = re.compile(r"\b(?:tests?|checks?|suite|build|lint)\b(?:(?!\bnot\b|n't|\bfail)[^.]){0,40}\b(?:pass(?:ed|es|ing)?|green)\b", re.IGNORECASE)
 OWNER = re.compile(r"/(?:Users|home)/[^/\s]+|\b[A-Za-z]:\\Users\\[^\\\s]+")
@@ -258,7 +259,7 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     def checked(c: dict, state: str, began: int, broke: bool = False) -> None:
         where, only = _real(str(c.get("folder") or "")), str(c.get("only") or "")
         if aside(where):
-            if not folder or folder + "/" not in only + "/":
+            if not folder or not re.search(rf"(?:^|\s){re.escape(folder)}(?:/|\s|$)", only):
                 return
             where = folder              # cd /tmp && pytest /the/project/tests
         row = checks.setdefault((where, str(c.get("name"))), {"tests": bool(c.get("tests")), "runs": 0, "whole": -1, "part": -1, "failed": set(), "beside": False, "broke": False})
@@ -340,7 +341,10 @@ def card(events: Iterable[dict], run: str) -> dict | None:
     code = {path: at for path, at in files.items() if not WORDS.search(path)}
 
     def under(path: str, where: str) -> bool:
-        return not where or not path.startswith("/") or path.startswith(_reach(where) + "/")
+        if not where or not path.startswith("/"):
+            return True
+        reach = _reach(where)           # another checkout inside the project has tests of its own
+        return path.startswith(reach + "/") and not WORKTREE.match(path[len(reach):])
 
     rows, covered = [], set()
     for (where, name), c in checks.items():

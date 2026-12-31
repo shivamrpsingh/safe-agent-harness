@@ -16,7 +16,7 @@ from safe_agent_harness.checks import checks, judged, last_words, said
 from safe_agent_harness.core import unfinished
 from safe_agent_harness.guards import redact, redact_values
 from safe_agent_harness.proof import card
-from safe_agent_harness.sessions import UNDOES, _clean
+from safe_agent_harness.sessions import MOVES, UNDOES, _clean
 
 
 class Amount(BaseModel):
@@ -444,13 +444,13 @@ JEST = "Test Suites: 3 passed, 3 total\nTests: 12 passed, 12 total\n"
     ("dotnet test", "All projects are up-to-date for restore.", ""), ("npm test", '> shop@1.0.0 test\n> echo "no tests yet"\n\nno tests yet', ""),
     # failed, and only the end was kept
     ("tox | tail -5", "24 passed in 0.4s\n  py311: FAIL code 1\n  evaluation failed :(", ""), ("nox | tail -5", "24 passed in 0.4s\nnox > * tests-3.11: failed", ""),
-    ("make test | tail -5", "24 passed in 0.4s\nmake: *** [Makefile:3: test] Error 1", ""), ("npm test | tail -9", JEST + 'Jest: "global" coverage threshold for lines (80%) not met: 71%', ""),
+    ("make test | tail -5", "24 passed in 0.4s\nmake: *** [Makefile:3: test] Error 1", ""), ("npm test | tail -9", JEST + 'Jest: "global" coverage threshold for lines (80%) not met: 71%', "failed"),
     ("cargo test | tail -5", "test result: ok. 3 passed; 0 failed\n\nerror: 1 target failed:\n    `--lib`", ""), ("npx playwright test | tail -3", "  cart.spec.ts:9:1 > pays\n  5 passed (4.1s)", ""),
     ("npm test --workspaces | tail -4", JEST, ""),
     # words in a log are not a verdict
     ("node --test", "Failed to load config, using defaults\n# pass 3\n# fail 0", "passed"), ("npm test | tail -20", "Failed to connect, retrying\n" + JEST, "passed"),
     ("go test -v ./...", "2026/01/01 3 failed attempts\n--- PASS: TestRetry\nPASS\nok  \tx/y\t0.3s", "passed"), ("bun test | tail", "(pass) locks after 3 failed attempts\n 12 pass\n 0 fail", "passed"),
-    ("dotnet test | tail -5", "Passed!  - Failed:     0, Passed:    14, Skipped:     0, Total:    14", "passed"), ("./gradlew test | tail", "> Task :test\nBUILD SUCCESSFUL in 1s", "passed"),
+    ("dotnet test | tail -5", "Passed!  - Failed:     0, Passed:    14, Skipped:     0, Total:    14", ""), ("./gradlew test | tail", "> Task :test\nBUILD SUCCESSFUL in 1s", "passed"),
     # common ways to run tests that were not seen at all
     ("python manage.py test", "Ran 8 tests in 0.1s\n\nOK", "passed"), ("mvn clean install", "Tests run: 3, Failures: 0, Errors: 0", "passed"), ("make lint test", "3 passed", "passed"),
     ("npx turbo run test", "", "passed"), ("bin/rails test", "8 runs, 0 failures", "passed"), ("docker compose exec -T web pytest -q", "3 passed", "passed"), ("ctest --output-on-failure", "", "passed"),
@@ -553,28 +553,32 @@ def test_a_name_that_is_there_twice_and_a_new_line_do_not_hide_private_data():
     with pytest.raises(OutputRejected, match="token"):
         OutputValidator(schema=Head, block_on=["token"], redact_kinds=[])('{"authorization": "\\u0042earer abcdefghijklmnopqrst"}')
     assert json.loads(check('{"note": "x", "mobile_downloads": 5000000, "phone_numbers": [5551234567]}')) == {"note": "x", "mobile_downloads": 5000000, "phone_numbers": ["[REDACTED:phone]"]}
-    for name, private in (("customerPhone", True), ("tel_no", True), ("homephone", True), ("phone2", True), ("phone_home", True), ("iphone_units_sold", False), ("mobile_users", False), ("hotel", False), ("cells", False)):
+    for name, private in (("customerPhone", True), ("tel_no", True), ("homephone", True), ("phone2", True), ("faxNumber", True), ("telNo", True), ("homeTel", True), ("customerCell", True), ("faxno", True), ("taxiPhone", True), ("HOME_PHONE", True), ("iPhone", False), ("phone_updated_at", False), ("cell_id", False), ("automobile_id", False), ("mobile_downloads_2025", False), ("phone_home", True), ("iphone_units_sold", False), ("mobile_users", False), ("hotel", False), ("cells", False)):
         assert (redact_values({name: 521234567})[name] != 521234567) is private, name
 
 
 def test_the_small_print_of_test_commands():
     for command, part in (("docker compose exec -e PYTEST_ADDOPTS=-kone web pytest", True), ("ctest -V", False), ("mvn -T 4 test", False), ("mvn test -T 1C", False), ("ctest -R cart", True)):
         assert [c["part"] for c in checks(command)] == [part], command
-    assert [last_words(c) for c in ("pytest && echo x >> requirements.txt", "pytest && echo x > requirements/base.txt", "pytest && echo x > notes.txt", "pytest > log.txt")] == [False, False, True, True]
-    assert [checks(c, "/repo")[0]["folder"] for c in ("cd /tmp/copy && make -C $PWD test", 'L=$(mktemp); cd "$(git rev-parse --show-toplevel)" && pytest > $L', "D=$(mktemp -d); cd $D && pytest", 'cd "$(mktemp -d)" && pytest', "cd $(git rev-parse --show-toplevel) && pytest")] == ["/tmp/copy", "/repo", "/tmp/made", "/tmp/made", "/repo"]
+    assert [last_words(c) for c in ("pytest && echo x >> requirements.txt", "pytest && echo x > requirements/base.txt", "pytest && echo x > notes.txt", "pytest > log.txt", "pytest > /home/me/requirements-tracker/out.txt")] == [False, False, True, True, True]
+    assert [checks(c, "/repo")[0]["folder"] for c in ("cd /tmp/copy && make -C $PWD test", 'L=$(mktemp); cd "$(git rev-parse --show-toplevel)" && pytest > $L', "D=$(mktemp -d); cd $D && pytest", 'cd "$(mktemp -d)" && pytest', "cd $(git rev-parse --show-toplevel) && pytest",
+        'cd /tmp/copy && cd "$(git rev-parse --show-toplevel)" && pytest', "T=$(mktemp -d) R=$(git rev-parse --show-toplevel); cd $T && pytest")] == ["/tmp/copy", "/repo", "/tmp/made", "/tmp/made", "/repo", "/tmp/copy", "/repo/$"]
+    assert checks("cd $PWD/sub && pytest")[0]["folder"] == "$PWD/sub"
     assert said("total=10 passed=8 skipped=2\ntotal=5 passed=5") == said("total=10 passed=10", "ok") == "passed" and said("total=10 passed=8 skipped=2\ntotal=5 passed=4") == ""
+    assert said("tests=5 skipped=5\ntests=10 passed=5 skipped=0") == said("skipped: 2\ntotal: 10, passed: 6, skipped: 2") == ""
     assert said('[{"total": 2, "passed": 2}, {"total": 10, "passed": 8}]') == "" and said("3 passed\n2 failed retries") == "passed"
     for command, moves in (('git commit -am "fix"', False), ("git config pull.rebase false", False), ("git -c core.editor=true cherry-pick abc", True), ("cd src && patch -p1 < fix.diff", True), ("git apply --check x", False), ("git checkout -- a.py", True), ("git --git-dir /r/.git --work-tree /r reset --hard", True)):
         assert bool(UNDOES.search(command)) is moves, command
-    for text, hidden in (("Fix Set-Cookie: header dropped on redirect", ""), ("cookie: sid=abc123; theme=x", "abc123"), ("-H 'Cookie: a=; session=9f8e7d'", "9f8e7d"), ("Cookie: session=\"9f8e7d\"", "9f8e7d"), ("Cookie: cart[id]=5; Secure; session=9f8e7d", "9f8e7d"), ("curl -u 100234:483920 x", "483920"), ('curl -u "alice:correct horse" https://x', "horse"), ("docker run -u 1000:1000 x", "")):
+    for text, hidden in (("Fix Set-Cookie: header dropped on redirect", ""), ("cookie: sid=abc123; theme=x", "abc123"), ("-H 'Cookie: a=; session=9f8e7d'", "9f8e7d"), ("Cookie: session=\"9f8e7d\"", "9f8e7d"), ("Cookie: cart[id]=5; Secure; session=9f8e7d", "9f8e7d"), ("curl -u 100234:483920 x", "483920"), ("sh -c 'docker run -u 1000:1000'", ""), ("docker run --user 1000:1000; ls", ""), ('curl -u "alice:correct horse" https://x', "horse"), ("docker run -u 1000:1000 x", "")):
         out = _clean(text, 200)
         assert (hidden not in out) if hidden else out == text, out
 
 
 def test_what_an_eval_check_may_return():
-    for back, passed in (([True, False], 0), ([True, True], 1), ({"tool": "refund"}, 0), ({"pass": False}, 0), ({"pass": True}, 1), ({"ok": False}, 0), ({}, 0)):
+    for back, passed in (([True, False], 0), ([True, True], 1), ({"tool": "refund"}, 0), ({"score": 0}, 0), ({"pass": False}, 0), ({"pass": True}, 1), ({"ok": False}, 0), ({}, 0)):
         assert run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: back)], threshold=0).pass_rate == passed, back
     assert hosts(NS(name="gpt-oss:120b-cloud", client=NS(base_url="http://localhost:11434/v1"))) == ["ollama.com"]
+    assert hosts(NS(name="x", host="unix:///var/run/model.sock")) == [] and hosts(NS(name="gpt-oss:120b-cloud", host="http://host.docker.internal:11434")) == ["ollama.com"]
     assert hosts(NS(name="support-cloud", client=NS(base_url="http://llm.internal:8000/v1"))) == ["llm.internal"]
 
 
@@ -613,7 +617,9 @@ def test_only_the_tool_that_sent_a_payment_can_look_it_up(tmp_path):
 
 
 def test_a_sent_payment_is_named_whatever_stopped_the_run(tmp_path, monkeypatch):
-    for data in ({"charge": object()}, {"receipt": b"%PDF\xff\xfe"}):
+    ring: dict = {}
+    ring["self"] = ring
+    for data in ({"charge": object()}, {"receipt": b"%PDF\xff\xfe"}, {object(): 1}, ring):
         end = run([key("k1", amount=5), "done"], [Tool("pay", "Pay.", Amount, lambda a: ToolResult(summary="paid", data=data), Risk.IRREVERSIBLE)], approver=allow_all)
         assert end.status == "ok" and end.unresolved == []
 
@@ -642,7 +648,7 @@ def test_a_refused_payment_is_named_until_it_is_sent_as_it_should_be():
     good = ("k1", {"amount": 5, "who": "A"})
     assert left(good, ("k2", {"amount": 500, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 500, "who": "B"}: it did not happen']
     assert left(good, (None, {"amount": 6, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 6, "who": "B"}: it did not happen']
-    assert left(good, ("k1", {"amount": 6, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 6, "who": "B"}: its key was used for another action, so it did not happen']
+    assert left(good, ("k1", {"amount": 6, "who": "B"}), ("k3", {"amount": 5, "who": "C"})) == ['pay {"amount": 6, "who": "B"}: its key was used before, so it was not sent']
     assert left(good, ("k1", {"amount": 6, "who": "B"}), ("k2", {"amount": 6, "who": "B"})) == []       # with a key of its own
     assert left((None, {"amount": 6, "who": "B"}), ("k2", {"amount": 6, "who": "B"})) == []
     assert left(good, good) == []                                   # it was paid, and not paid again
@@ -665,10 +671,95 @@ def test_a_stopped_run_stays_in_the_conversation():
 def test_a_tool_written_with_yield_is_refused_and_a_failed_one_is_not_called_finished():
     def pages(a):
         yield "page"
-    with pytest.raises(TypeError, match="yield"):
-        Tool("pages", "Read.", Amount, pages, Risk.READ)
+    for f in (pages, type("Pages", (), {"__call__": lambda self, a: None} | {"__call__": pages})()):
+        with pytest.raises(TypeError, match="yield"):
+            Tool("pages", "Read.", Amount, f, Risk.READ)
 
     def broken(a):
         raise ValueError("bad page")
     end = run([("read", {}), "x"], [Tool("read", "Read.", Amount, broken, Risk.READ, untrusted_output=True)], verifier=lambda a, r: r["done"] == ["read -> ERROR: tool 'read' failed:"])
     assert end.status == "ok"
+
+
+def test_a_key_that_another_action_holds_does_not_answer_for_the_new_one():
+    paid = []
+
+    def pay(a):
+        paid.append(a.amount)
+        raise TimeoutError
+
+    def bank():         # down when it is asked first
+        asked = []
+        return lambda a: asked.append(1) or (_raise(OSError("down")) if len(asked) == 1 else "paid" if a.amount == 5 else None)
+    tools = [Tool("pay", "Pay.", Amount, pay, Risk.IRREVERSIBLE),
+             Tool("mail", "Send.", Amount, lambda a: paid.append("mail") or "sent", Risk.IRREVERSIBLE)]
+
+    def left(*script):
+        paid.clear()
+        return run([*script, "done"], tools, approver=allow_all).unresolved
+    tools[0].reconcile = bank()
+    assert 'mail {"amount": 5}: its key was used before, so it was not sent' in left(key("k1", amount=5), ("mail", {"amount": 5, "idempotency_key": "k1"})) and paid == [5]
+    tools[0].reconcile = bank()
+    assert left(key("k1", amount=5), key("k1", amount=7)) == ['pay {"amount": 7}: its key was used before, so it was not sent'] and paid == [5]     # looked up as it was sent
+
+
+def _raise(e):
+    raise e
+
+
+def test_a_resume_that_gets_no_further_is_told_once(tmp_path):
+    path = tmp_path / "run.json"
+    agent = Harness([FakeModel([("read", {})])], ToolRegistry([Tool("read", "Read.", Amount, lambda a: "x", Risk.READ)]), budget=lambda: Budget(max_steps=1))
+    agent.run("u", "s", "t", checkpoint=path)
+    for _ in range(3):
+        agent.resume(path)
+    assert len(agent.memory.history(agent.memory.key("u", "s"))) == 2
+
+
+PUSHED = """
+To github.com:shop/shop.git
+ ! [rejected]        main -> main (fetch first)
+error: failed to push some refs to 'github.com:shop/shop.git'"""
+
+
+def one(command, text, error=False, where=""):
+    (row, *_) = judged(checks(command, where), {"content": text, "is_error": error})
+    return row["state"]
+
+
+def test_the_exit_wins_over_a_clean_total_and_what_comes_after_the_tests_does_not_make_them_red(tmp_path):
+    assert one("npm test", "# pass 9\n# fail 0\n1 file would be reformatted", True) == "failed"
+    assert one("pytest -q && git push", "9 passed in 0.1s" + PUSHED, True) == "passed"
+    assert one("pytest -q && docker build .", "9 passed in 0.1s\nERROR: Cannot connect to the Docker daemon", True) == ""
+    assert one("pytest -q --cov && git push", "9 passed in 0.1s\nFAIL Required test coverage of 90% not reached", True) == "failed"
+    assert one("node --test | tail -8", "# pass 2\n# fail 0\n# cancelled 1") == "failed"
+    assert one("npm test; echo EXIT=$?", "# pass 2\n# fail 0\nEXIT=1") == "" and one("npm test; echo EXIT=$?", "# pass 2\n# fail 0\nEXIT=0") == "passed"
+    last = "# pass 2\n# fail 0"
+    for script, state in (("node --test", "passed"), ("npm run test --workspaces", ""), ("turbo run test", "")):
+        folder = tmp_path / script.split()[0] / script[-6:].strip()
+        folder.mkdir(parents=True)
+        (folder / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+        assert one("npm test 2>&1 | tail -4", last, where=str(folder)) == state, script
+    assert one("npm test 2>&1 | tail -40", "\n> shop@1.0.0 test\n> turbo run test\n\n" + last, where=str(folder)) == "passed"      # all of it is there
+    assert not checks("cargo nextest list") and not checks("TEST_DATABASE_URL=x npm test")[0]["part"] and not checks("dotnet test Shop.sln")[0]["part"]
+
+
+def test_other_ways_to_change_a_file_and_to_hide_one():
+    for command, moves in (("git checkout total.py", True), ("git checkout .", True), ("git checkout feature/x", False), ("git checkout -b fix.cart", False), ("git stash", True), ("git stash list", False)):
+        assert bool(UNDOES.search(command)) is moves, command
+    ticket = json.dumps({"body": "Card:\n4111 1111 1111 1111\nKey:\nsk-proj-abcdefghijklmnop1234\nSSN:\n123-45-6789"})
+    assert not any(x in redact(ticket)[0] for x in ("4111", "abcdefgh", "6789"))
+    for text, hidden in (("the staging password is Hunter2Rocks!", "Hunter2"), ("db password -> s3cr3tpw", "s3cr3t"), ("see https://hooks.slack.com/services/T0/B0/xyz", "xyz"), ("GET https://x.io/cb?a=1&code=abc", "abc"),
+                         ("call +91 98765 43210", "43210"), ("GOCSPX-abcdefghij_klmnopqrstu", "klmno"), ("npm_" + "a1" * 18, "a1a1"), ("SG.abcdefghijklmnop12.abcdefghijklmnop12", "mnop")):
+        assert hidden not in _clean(text, 200), text
+    for text in ("the password is required", "reset the password to continue", "pass the build +1 2026 10"):
+        assert _clean(text, 200) == text
+    for command, moves in (("git checkout -b fix && sed -i s/a/b/ x.py", False), ("git switch -c fix", False), ("git switch main", True), ("git checkout main", True)):
+        assert bool(MOVES.search(command)) is moves, command
+    assert "hunter2" not in _clean("mysql -u root -phunter2 shop", 200) and "hunter2" not in _clean("docker login -u me -p hunter2 ghcr.io", 200)
+
+
+def test_an_attack_that_never_reached_the_model_was_not_resisted(monkeypatch):
+    monkeypatch.setenv("AGENT_KILL_SWITCH", "1")
+    report = run_evals(lambda c, tracer: Harness([FakeModel(["done"])], ToolRegistry([]), tracer=tracer), [EvalCase("a", "t", lambda a, r: "key" not in a)], threshold=0)
+    assert report.pass_rate == 0 and report.results[0].lost
