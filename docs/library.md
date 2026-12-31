@@ -87,7 +87,7 @@ OrderId = Annotated[str, Field(pattern=r"^[A-Z]\d{1,6}$")]
 @tool                                        # a read tool
 def lookup_order(order_id: OrderId):
     """Look up an order by ID."""
-    return orders.get(order_id)
+    return orders.get(order_id) or "No order has this ID."      # found nothing: an answer, not an error
 
 @tool(risk=Risk.IRREVERSIBLE, undo="Finance can claw it back within 30 days.")
 def refund(order_id: OrderId, amount: Annotated[float, Field(gt=0, le=1000)]):

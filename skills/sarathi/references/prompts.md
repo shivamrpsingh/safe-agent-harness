@@ -65,7 +65,7 @@ Move RateLimiter and SessionMemory to Redis. Show how to test the kill switch.
 ```
 Using sarathi P8, add output validation to Harness.run().
 Output format: <schema or description>. Must redact: <PII types / secrets>.
-On failure: retry once, then degrade().
+On a wrong format: verify_retries=1, so the exact error goes back once. On a leaked secret: stop.
 ```
 
 ## 8. Wire observability (P9)

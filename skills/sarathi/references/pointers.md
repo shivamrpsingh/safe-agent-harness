@@ -57,7 +57,10 @@ P-all Review checklist
 **What:** Gate each action by blast radius.
 **API:** `risk=Risk.READ | WRITE | IRREVERSIBLE`; `approver=` on the harness.
 Approvers: `deny_all` (default), `policy_approver(rules, escalate=...)`, `cli_approver`, `allow_all` (tests only).
-Any approver exception is treated as a denial.
+Any approver exception is treated as a denial. An approver that returns text says no, and the
+agent is told why. `before_tool=rule` refuses a call before anyone is asked: `rule(tool, args, view)`
+returns the reason, or None to go on, and `view["calls"]` lists every finished call, so "no deploy
+before the tests passed" is five lines of code. A rule that breaks refuses.
 **Checklist:**
 - Every tool tagged
 - Production escalation goes to a real human channel (Slack, UI)
@@ -140,6 +143,8 @@ each is about to do, and each run step by step. Pass it as `Tracer(view)` or
 `run_evals(make_harness, cases, threshold=0.95)` raises below threshold. The report has steps,
 cost, and stop reason per case, and `report.totals()` for the whole run.
 `draft_cases_from_failures(failure_log)` writes a draft case for each logged failure.
+`run_evals(min_by_tag={"migration": 1.0})` holds one kind of case to its own rate, because a good
+average hides it. `stratified_sample(items, key, per_group)` picks results for people to check.
 Use `FakeModel(script)` for deterministic harness tests; a real model for behavior evals.
 **Mix:** ~60% normal, ~20% edge, ~20% adversarial (injection, bad args, out-of-scope, budget exhaustion, PII).
 **Checklist:**
@@ -247,7 +252,8 @@ unverified:
 
 **What:** Produce → check → interpret the failure → correct → check again, with a defined end.
 **API:** run with `structured=True`. `RunResult.stop_reason` is `completed`, `budget`, `stalled`,
-`rate_limited`, `disabled`, `output_rejected`, `verification_failed`, or `error`.
+`rate_limited`, `disabled`, `output_rejected`, `verification_failed`, `truncated` (the reply was
+cut off, paused, or never matched its schema), `empty_reply`, `preflight`, or `error`.
 `RunResult.unresolved` lists what was denied, left unknown, or failed a check, so a `completed`
 run with items in it was blocked on something. `Harness(stall_after=3)` stops a run that makes
 the same call and gets the same result three times in a row; it is off by default. Every run
@@ -270,7 +276,8 @@ ends with a `run_end` trace event carrying the same fields.
 
 **What:** A checkpoint says what the system believed. Recovery finds out what is true now.
 **API:** `run(..., checkpoint=path)` saves after each step and before each irreversible call.
-`resume(path)` continues from there.
+`resume(path)` continues from there. `resume(path, note="a.py changed")` tells it what is new;
+`fork_to=` starts a second approach from the same point and leaves the first as it is.
 **How an irreversible call is protected (v0.3.0):**
 - Its key is recorded as submitted, and the checkpoint saved, before the tool runs.
 - If the tool then fails, or the run dies and is resumed, the call is settled, not sent again.
@@ -322,8 +329,11 @@ recent steps, the trace ID, and the tool's `undo=` text.
 ## R7 — Handoffs and targeted returns
 
 **What:** Rules for splitting work across agents. Skip this pointer for a single agent.
-**API:** no orchestration in the library as of v0.3.0. Each worker is its own `Harness` with its
-own `ToolRegistry`, `budget`, and scope. The calling code owns the order of work.
+**API:** each worker is its own `Harness` with its own `ToolRegistry`, `budget`, and scope.
+`worker.as_tool(name, description)` hands it to a lead: each call is a fresh run that sees only its
+work package, its failure and open points land in the lead's `unresolved`, and its cost counts
+towards the lead's limits. For a fixed order, call the workers from your own code and run
+independent ones at the same time: `examples/review_team.py`.
 ```yaml
 objective: Verify the authentication fix.
 artifact: commit-or-diff-reference
@@ -348,6 +358,7 @@ requested_output:
 - After local fixes, the assembled result is verified again
 - A worker exists for a reason you can name: fresh context for a side task, parallel work, or narrower permissions. Work that fits one context stays in one loop
 - A cheaper model is used as a worker with its own context, not by switching model mid-run, which throws the cache away
+- The scope list is written before the split: every item has one owner, and the merged result is checked against the list
 **Mistake:** Sending three artifacts back for a rewrite because one of them failed.
 
 ---

@@ -58,6 +58,7 @@ def refund(order_id: str, amount: float):
 | [The live view](docs/live-view.md) | What the page shows, the proof card, permission alerts, the terminal, what is read and what is not |
 | [The library](docs/library.md) | Quick start, the safety and reliability pointers, API, command line, limits |
 | [The Sarathi skill](docs/skill.md) | Teaches Claude Code, Cursor, Codex and Copilot to build agents this way |
+| [Designing agent systems](docs/architect.md) | 30 design decisions in five pictures, each with its rule and its code |
 | [Models](docs/routing.md) | Claude, GPT, Gemini and open models in one ladder |
 | [Production](docs/production.md) | Environments, fallbacks, network, upkeep, and the gaps that are yours |
 | [With ECC](docs/with-ecc.md) | Watch ECC's plan, test and review steps, and see which really ran |

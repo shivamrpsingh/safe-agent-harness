@@ -29,9 +29,10 @@ and then `safe-agent-harness init`. Safe to rerun: it won't duplicate entries.
 <details><summary>Claude Code</summary>
 
 ```bash
-mkdir -p .claude/skills .claude/commands
+mkdir -p .claude/skills .claude/commands .claude/rules
 cp -r skills/sarathi .claude/skills/
 cp commands/*.md .claude/commands/
+cp adapters/claude-rule.md .claude/rules/sarathi.md
 cat adapters/CLAUDE.md.snippet >> CLAUDE.md
 ```
 
