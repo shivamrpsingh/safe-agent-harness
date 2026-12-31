@@ -786,6 +786,22 @@ def test_the_same_payment_with_a_new_key_waits_for_the_first():
     assert len(ran) == 1        # the same amount, written another way
 
 
+def test_what_was_true_of_the_first_try_is_not_told_of_the_second():
+    ran = []
+
+    def pay(a):
+        ran.append(a)
+        return ToolResult(status="failed", summary="refused") if len(ran) == 1 else _raise(TimeoutError())
+    one = ("pay", {"amount": 5, "idempotency_key": "k1"})
+    end = run([one, one], [Tool("pay", "Pay.", Amount, pay, Risk.IRREVERSIBLE)], approver=allow_all)
+    assert len(ran) == 2 and end.unresolved == ["pay: outcome unknown (idempotency_key k1)"], end.unresolved
+    # The first payment is found later: the second, equal one was still never sent.
+    looks = []
+    end = run([one, ("pay", {"amount": 5, "idempotency_key": "k2"}), one],
+              [Tool("pay", "Pay.", Amount, lambda a: _raise(TimeoutError()), Risk.IRREVERSIBLE, reconcile=lambda a: looks.append(1) or (_raise(OSError()) if len(looks) < 3 else "paid"))], approver=allow_all)
+    assert len(end.unresolved) == 1 and "this one was not sent" in end.unresolved[0], end.unresolved
+
+
 def test_a_later_job_and_its_approver_hear_of_the_open_payment():
     asked = []
     h = Harness([FakeModel([("pay", {"amount": 5, "idempotency_key": "k1"}), "I do not know.", ("pay", {"amount": 5, "idempotency_key": "k2"}), "Paid."])], ToolRegistry([

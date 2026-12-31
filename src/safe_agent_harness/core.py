@@ -1539,9 +1539,8 @@ class Harness:
         label = self._label(t.name, raw_args)
         before = {u for u in run.unresolved if u in (label + MAYBE, label + TWICE)}
         # Nor does the same work given to a helper again settle what the helper left unknown.
-        twin = self._label(t.name, _keyless(raw_args)) + TWIN       # now it is sent
-        run.unresolved = [u for u in run.unresolved if u != twin and (unknown or not u.startswith(label)
-                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE)))]
+        run.unresolved = [u for u in run.unresolved if unknown or not u.startswith(label) or u == label + TWIN
+                          or t.worker is not None and any(w in u for w in ("outcome unknown", MAYBE, TWICE))]
         if before:      # a call that says it did not work leaves the earlier ones as open as before
             worked = said is None or said.status == "ok"
             run.note(label + (TWICE if worked or label + TWICE in before else MAYBE))
@@ -1734,6 +1733,8 @@ class Harness:
             # between here and the reply leaves evidence that it may have happened.
             run.keys.submitted[key] = {"tool": name, "args": raw_args, "run": trace_id, "job": run.job}
             run.keys.sent.add(key)
+            before = [self._label(n, raw_args) + NOT_DONE for n in (name, t.fallback) if n] + [self._label(name, _keyless(raw_args)) + TWIN]
+            run.unresolved = [u for u in run.unresolved if u not in before]       # true until now
             self.tracer.event(trace_id, "tool_submitted", tool=name, key=key)
             self._persist(run)
         elif t.risk is Risk.WRITE:              # the same evidence for a write: `resume` does not send it again
